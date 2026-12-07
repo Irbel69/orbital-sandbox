@@ -1,7 +1,9 @@
 /** Hard cap on the steps of one prediction. */
 export const MAX_PREDICT_STEPS = 20_000;
-/** Fewest steps a prediction takes, whatever the work budget says. */
-const MIN_PREDICT_STEPS = 100;
+/** Below this many affordable steps a prediction is not worth computing (see `tooExpensive`). */
+const MIN_PREDICT_STEPS = 10;
+/** Shortest interval between two predict requests sent to the worker (ms), on top of one in flight. */
+export const MIN_PREDICT_INTERVAL_MS = 100;
 /** Points a prediction aims for (the sampling interval is chosen to stay at or below it). */
 const TARGET_POINTS = 600;
 /** Steps per period at least, so a tight orbit is still integrated accurately (Yoshida-4 at T/200). */
@@ -33,13 +35,16 @@ export interface PredictionSettings {
   dt: number;
   steps: number;
   sampleEvery: number;
+  /** The budget allows fewer than 10 steps: do not predict (steps is 0). */
+  tooExpensive: boolean;
 }
 
 /**
  * Settings for one trajectory prediction: about two periods of the orbit around the dominant body at the
  * scenario's dt (or period/200 if that is finer), at most MAX_PREDICT_STEPS and at most what the work
- * budget allows for `massiveCount` massive bodies (plus the new one), never fewer than 100 steps; and a
- * sampling interval that gives at most ~600 points. An unbound orbit (period Infinity) gets the cap.
+ * budget allows for `massiveCount` massive bodies (plus the new one); and a sampling interval that gives
+ * at most ~600 points. An unbound orbit (period Infinity) gets the cap. The budget always wins: if it
+ * allows fewer than 10 steps (more than ~260 massive bodies), the result is `tooExpensive` with 0 steps.
  */
 export function predictionSettings(opts: { period: number; baseDt: number; massiveCount: number }): PredictionSettings {
   const { period, baseDt, massiveCount } = opts;
@@ -47,16 +52,32 @@ export function predictionSettings(opts: { period: number; baseDt: number; massi
   const dt = bound ? Math.min(baseDt, period / STEPS_PER_PERIOD) : baseDt;
   const m = massiveCount + 1;
   const pairsPerStep = 3 * ((m * (m - 1)) / 2) + m;
-  const budget = Math.max(MIN_PREDICT_STEPS, Math.floor(PREDICT_WORK_BUDGET / pairsPerStep));
+  const budget = Math.floor(PREDICT_WORK_BUDGET / pairsPerStep);
+  if (budget < MIN_PREDICT_STEPS) return { dt, steps: 0, sampleEvery: 1, tooExpensive: true };
   const wanted = bound ? Math.ceil((2 * period) / dt) : MAX_PREDICT_STEPS;
   const steps = Math.min(wanted, MAX_PREDICT_STEPS, budget);
-  return { dt, steps, sampleEvery: Math.max(1, Math.ceil(steps / TARGET_POINTS)) };
+  return { dt, steps, sampleEvery: Math.max(1, Math.ceil(steps / TARGET_POINTS)), tooExpensive: false };
 }
 
+/** Time source and timer for `PredictionThrottle`, injectable for tests. */
+export interface ThrottleClock {
+  now(): number;
+  setTimer(fn: () => void, ms: number): void;
+}
+
+const realClock: ThrottleClock = {
+  now: () => performance.now(),
+  setTimer: (fn, ms) => {
+    setTimeout(fn, ms);
+  },
+};
+
 /**
- * Keeps at most one prediction request in flight. A request made while one is in flight is held, replacing
- * any held earlier, and sent when the response arrives. `receive` says whether a response is fresh: newer
- * than any delivered and than the last `cancel`/`reset`. Pure, so the client's logic can be tested.
+ * Keeps at most one prediction request in flight, and sends at most one every MIN_PREDICT_INTERVAL_MS.
+ * A request that cannot go out yet is held, replacing any held earlier, and sent when the answer arrives
+ * and the interval has passed (a timer covers the rest of the interval). `receive` says whether a response
+ * is fresh: newer than any delivered and than the last `cancel`/`reset`. Pure apart from the injected
+ * clock, so the client's logic can be tested.
  */
 export class PredictionThrottle<R extends { requestId: number }> {
   private nextId = 1;
@@ -64,31 +85,27 @@ export class PredictionThrottle<R extends { requestId: number }> {
   private queued: R | null = null;
   /** Responses with an id at or below this are stale. */
   private floor = 0;
+  private lastSentAt = -Infinity;
+  private timerPending = false;
 
-  constructor(private readonly send: (req: R) => void) {}
+  constructor(
+    private readonly send: (req: R) => void,
+    private readonly clock: ThrottleClock = realClock,
+  ) {}
 
-  /** Builds a request with a new id (sent now if idle, else held) and returns the id. */
+  /** Builds a request with a new id (sent now if allowed, else held) and returns the id. */
   request(build: (requestId: number) => R): number {
     const req = build(this.nextId++);
-    if (this.inFlight === null) {
-      this.inFlight = req.requestId;
-      this.send(req);
-    } else {
-      this.queued = req;
-    }
+    this.queued = req;
+    this.pump();
     return req.requestId;
   }
 
-  /** A response arrived: sends the held request if this one was in flight. Returns true if it is fresh. */
+  /** A response arrived: frees the slot if it was in flight. Returns true if it is fresh. */
   receive(requestId: number): boolean {
     if (requestId === this.inFlight) {
       this.inFlight = null;
-      const next = this.queued;
-      this.queued = null;
-      if (next) {
-        this.inFlight = next.requestId;
-        this.send(next);
-      }
+      this.pump();
     }
     if (requestId <= this.floor) return false;
     this.floor = requestId;
@@ -105,5 +122,26 @@ export class PredictionThrottle<R extends { requestId: number }> {
   reset(): void {
     this.cancel();
     this.inFlight = null;
+  }
+
+  /** Sends the held request if nothing is in flight and the interval has passed; else arms one timer. */
+  private pump(): void {
+    if (this.inFlight !== null || !this.queued) return;
+    const wait = this.lastSentAt + MIN_PREDICT_INTERVAL_MS - this.clock.now();
+    if (wait > 0) {
+      if (!this.timerPending) {
+        this.timerPending = true;
+        this.clock.setTimer(() => {
+          this.timerPending = false;
+          this.pump();
+        }, wait);
+      }
+      return;
+    }
+    const req = this.queued;
+    this.queued = null;
+    this.inFlight = req.requestId;
+    this.lastSentAt = this.clock.now();
+    this.send(req);
   }
 }

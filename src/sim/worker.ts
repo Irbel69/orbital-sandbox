@@ -3,7 +3,7 @@ import { predictTrajectory } from '../physics/predict';
 import { Simulation } from '../physics/simulation';
 import { Kind, type BodyState } from '../physics/state';
 import { loadScenario } from '../scenarios';
-import { nextName, templateById, type BodyTemplate, type TemplateId } from '../scenarios/templates';
+import { nextName, templateById, type BodyTemplate } from '../scenarios/templates';
 import { circularVelocity, dominantBodyAt, velocityForSpeed } from './inspect';
 import { orbitPeriod, predictionSettings } from './prediction';
 import {
@@ -40,30 +40,55 @@ let baseDt = 3600;
 /** Every name given in this scenario, including bodies since removed, so new names are never reused. */
 let names: string[] = [];
 
-function requireTemplate(id: TemplateId): BodyTemplate {
-  const t = templateById(id);
-  if (!t) throw new RangeError(`unknown template ${String(id)}`);
-  return t;
+/** A checked addBody/predict request. */
+interface CreateRequest {
+  template: BodyTemplate;
+  position: Vec3;
+  velocity: Vec3 | 'circular';
 }
 
-/** The new body's velocity: as given, or circular around the dominant body (from the published parents). */
-function resolveVelocity(s: BodyState, t: BodyTemplate, p: Vec3, velocity: Vec3 | 'circular'): Vec3 {
-  if (velocity !== 'circular') return [velocity[0], velocity[1], velocity[2]];
-  const center = dominantBodyAt(s, publisher.parents, p[0], p[1], p[2]);
-  const v = circularVelocity(s, publisher.parents, center, p[0], p[1], p[2], t.mass);
-  return [v.vx, v.vy, v.vz];
+const isFiniteVec3 = (v: unknown): v is Vec3 =>
+  Array.isArray(v) && v.length === 3 && v.every((c) => typeof c === 'number' && Number.isFinite(c));
+
+/** Checks the template id, the position and the velocity of addBody/predict; throws RangeError naming the field. */
+function checkCreate(msg: { template: unknown; position: unknown; velocity: unknown }): CreateRequest {
+  const template = templateById(String(msg.template));
+  if (!template) throw new RangeError(`unknown template ${JSON.stringify(msg.template)}`);
+  if (!isFiniteVec3(msg.position)) throw new RangeError(`position must be 3 finite numbers, got ${JSON.stringify(msg.position)}`);
+  const { velocity } = msg;
+  if (velocity !== 'circular' && !isFiniteVec3(velocity)) {
+    throw new RangeError(`velocity must be 'circular' or 3 finite numbers, got ${JSON.stringify(velocity)}`);
+  }
+  return { template, position: msg.position, velocity };
 }
 
-/** The period of the new body around the dominant body at its position, or Infinity (unbound, none). */
-function periodAround(s: BodyState, t: BodyTemplate, p: Vec3, v: Vec3): number {
-  const center = dominantBodyAt(s, publisher.parents, p[0], p[1], p[2]);
+/**
+ * The new body's velocity: as given, or circular around `center` (the dominant body at its position, from
+ * the publisher's parents; those are recomputed right after every message, an addBody included, so a body
+ * added by an earlier message can already be the centre).
+ */
+function resolveVelocity(s: BodyState, req: CreateRequest, center: number | null): Vec3 {
+  const { velocity: v, position: p } = req;
+  if (v !== 'circular') return [v[0], v[1], v[2]];
+  const c = circularVelocity(s, publisher.parents, center, p[0], p[1], p[2], req.template.mass);
+  return [c.vx, c.vy, c.vz];
+}
+
+/** The period of the new body around `center`, or Infinity (unbound, no centre). */
+function periodAround(s: BodyState, req: CreateRequest, v: Vec3, center: number | null): number {
   const c = center === null ? -1 : s.indexOf(center);
   if (c < 0) return Infinity;
+  const p = req.position;
   return orbitPeriod(
-    G * (s.mass[c] + t.mass),
+    G * (s.mass[c] + req.template.mass),
     [p[0] - s.x[c], p[1] - s.y[c], p[2] - s.z[c]],
     [v[0] - s.vx[c], v[1] - s.vy[c], v[2] - s.vz[c]],
   );
+}
+
+/** An empty answer to predict: no scenario, invalid input, or too expensive. */
+function emptyPrediction(requestId: number, velocity: Vec3, tooExpensive: boolean): void {
+  scope.postMessage({ type: 'prediction', requestId, velocity, points: new Float64Array(0), impactId: null, tooExpensive });
 }
 
 /** Reports an error to the main thread and stops the simulation, so a broken state is not stepped again. */
@@ -139,12 +164,18 @@ function handle(msg: ToWorker): void {
       }
       break;
     case 'addBody': {
-      const t = requireTemplate(msg.template);
+      let req: CreateRequest;
+      try {
+        req = checkCreate(msg);
+      } catch (err) {
+        // A UI bug: stop the simulation (fail), with a message that says which command was wrong.
+        throw new RangeError(`addBody: ${(err as Error).message}`, { cause: err });
+      }
       if (!runner) break;
       const s = runner.sim.state;
-      const p = msg.position;
-      const v = resolveVelocity(s, t, p, msg.velocity);
-      // add() validates: a non-finite position or velocity throws, which stops the simulation (a UI bug).
+      const { template: t, position: p } = req;
+      const center = dominantBodyAt(s, publisher.parents, p[0], p[1], p[2]);
+      const v = resolveVelocity(s, req, center);
       const id = s.add({
         x: p[0], y: p[1], z: p[2], vx: v[0], vy: v[1], vz: v[2], mass: t.mass, radius: t.radius, kind: Kind.Massive,
       });
@@ -152,31 +183,45 @@ function handle(msg: ToWorker): void {
       names.push(name);
       const info: BodyInfo = { id, name, color: t.color, radius: t.radius, star: t.star ?? false, style: t.style };
       scope.postMessage({ type: 'bodyAdded', info });
+      // The publish that follows every message recomputes the parents, so the new body can be the dominant
+      // body for the very next predict or addBody.
       publisher.invalidate();
       break;
     }
     case 'predict': {
-      const t = requireTemplate(msg.template);
-      const p = msg.position;
+      // Predictions are frequent and advisory: invalid input gets an empty answer, not a stopped simulation,
+      // and every request is answered so the client's one-in-flight throttle never waits forever.
+      let req: CreateRequest;
+      try {
+        req = checkCreate(msg);
+      } catch {
+        emptyPrediction(msg.requestId, [0, 0, 0], false);
+        break;
+      }
+      const given: Vec3 = req.velocity === 'circular' ? [0, 0, 0] : req.velocity;
       if (!runner) {
-        // Always answer, so the client's one-in-flight throttle never waits forever.
-        const v: Vec3 = msg.velocity === 'circular' ? [0, 0, 0] : msg.velocity;
-        scope.postMessage({ type: 'prediction', requestId: msg.requestId, velocity: v, points: new Float64Array(0), impactId: null });
+        emptyPrediction(msg.requestId, given, false);
         break;
       }
       const { sim } = runner;
       const s = sim.state;
-      const v = resolveVelocity(s, t, p, msg.velocity);
+      const p = req.position, t = req.template;
+      const center = dominantBodyAt(s, publisher.parents, p[0], p[1], p[2]);
+      const v = resolveVelocity(s, req, center);
       let massive = 0;
       for (let i = 0; i < s.count; i++) if (s.kind[i] === Kind.Massive) massive++;
-      const settings = predictionSettings({ period: periodAround(s, t, p, v), baseDt, massiveCount: massive });
+      const settings = predictionSettings({ period: periodAround(s, req, v, center), baseDt, massiveCount: massive });
+      if (settings.tooExpensive) {
+        emptyPrediction(msg.requestId, v, true);
+        break;
+      }
       const { points, impactId } = predictTrajectory(
         s,
         { x: p[0], y: p[1], z: p[2], vx: v[0], vy: v[1], vz: v[2], mass: t.mass, radius: t.radius },
-        { ...settings, softening: sim.softening },
+        { dt: settings.dt, steps: settings.steps, sampleEvery: settings.sampleEvery, softening: sim.softening },
       );
       scope.postMessage(
-        { type: 'prediction', requestId: msg.requestId, velocity: v, points, impactId },
+        { type: 'prediction', requestId: msg.requestId, velocity: v, points, impactId, tooExpensive: false },
         [points.buffer],
       );
       break;
@@ -191,7 +236,8 @@ function publish(): void {
 }
 
 scope.onmessage = (event) => {
-  dirty = true;
+  // A prediction changes nothing in the simulation, so it does not force a frame.
+  if (event.data.type !== 'predict') dirty = true;
   try {
     handle(event.data);
     publish();
@@ -212,7 +258,8 @@ setInterval(() => {
       scope.postMessage({
         type: 'collisions',
         events: events.map((e) => ({
-          x: e.x, y: e.y, z: e.z, energy: e.impactEnergy, survivorId: e.survivorId, absorbedId: e.absorbedId,
+          x: e.x, y: e.y, z: e.z, nx: e.nx, ny: e.ny, nz: e.nz, energy: e.impactEnergy, impactSpeed: e.impactSpeed,
+          survivorId: e.survivorId, absorbedId: e.absorbedId,
         })),
       });
     }

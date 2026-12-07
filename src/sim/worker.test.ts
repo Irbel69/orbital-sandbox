@@ -187,15 +187,104 @@ describe('worker commands', () => {
     const [ev] = events;
     expect(ev.survivorId).toBe(id('Earth'));
     expect(ev.absorbedId).toBe(rock);
+    // The impact normal is a unit vector, and the impact speed is about the 50 km/s throw. Measured 48.35 km/s,
+    // not the ~51 km/s of the fall: the merge uses the velocity at the start of the step, after one step of
+    // 1,440 s whose first Yoshida-4 sub-drift (1.35·dt) overshoots to ~3,000 km from Earth's centre and
+    // samples a huge force there. That is the integrator at a too-coarse dt, not this code; ±10 % here.
+    expect(Math.hypot(ev.nx, ev.ny, ev.nz)).toBeCloseTo(1, 12);
+    expect(ev.impactSpeed).toBeGreaterThan(4.5e4);
+    expect(ev.impactSpeed).toBeLessThan(5.5e4);
     // About asteroid mass × (50 km/s)² / 2 ≈ 1.2e30 J.
     expect(ev.energy).toBeGreaterThan(1e29);
     // On Earth's surface, within a step's motion of where Earth was.
     expect(Math.hypot(ev.x - earth[0], ev.y - earth[1], ev.z - earth[2])).toBeLessThan(1e9);
   });
 
-  it('reports an unknown template as an error', async () => {
-    const { send, take } = await solar();
-    send({ type: 'addBody', template: 'nope' as never, position: [0, 0, 0], velocity: 'circular' });
-    expect(ofType(take(), 'error')).toHaveLength(1);
+  it('rejects an invalid addBody with a clear error', async () => {
+    const cases: [unknown, unknown, unknown, RegExp][] = [
+      ['nope', [0, 0, 0], 'circular', /unknown template "nope"/],
+      ['moon', [0, NaN, 0], 'circular', /position/],
+      ['moon', [0, 0], 'circular', /position/],
+      ['moon', [1e12, 0, 0], [0, Infinity, 0], /velocity/],
+      ['moon', [1e12, 0, 0], 'fast', /velocity/],
+    ];
+    for (const [template, position, velocity, message] of cases) {
+      const { send, take } = await solar();
+      send({ type: 'addBody', template, position, velocity } as never);
+      const msgs = take();
+      expect(ofType(msgs, 'bodyAdded')).toEqual([]);
+      const errors = ofType(msgs, 'error');
+      expect(errors).toHaveLength(1);
+      expect(errors[0].message).toMatch(/^addBody: /);
+      expect(errors[0].message).toMatch(message);
+    }
   });
+
+  it('answers an invalid predict with an empty prediction, and keeps running', async () => {
+    const { send, take, earth } = await solar();
+    const bad: [unknown, unknown, unknown][] = [
+      ['nope', [0, 0, 0], 'circular'],
+      ['moon', [NaN, 0, 0], 'circular'],
+      ['moon', [1e12, 0, 0], [0, 0, -Infinity]],
+      ['moon', [1e12, 0, 0], null],
+    ];
+    bad.forEach(([template, position, velocity], k) => {
+      send({ type: 'predict', requestId: 10 + k, template, position, velocity } as never);
+      const msgs = take();
+      expect(ofType(msgs, 'error')).toEqual([]);
+      expect(ofType(msgs, 'prediction')).toEqual([
+        { type: 'prediction', requestId: 10 + k, velocity: [0, 0, 0], points: new Float64Array(0), impactId: null, tooExpensive: false },
+      ]);
+    });
+    // Still alive: a valid prediction works.
+    send({ type: 'predict', requestId: 20, template: 'moon', position: [earth[0] + 1e8, earth[1], earth[2]], velocity: 'circular' });
+    expect(ofType(take(), 'prediction')[0].points.length).toBeGreaterThan(0);
+  });
+
+  it('does not force a frame for a predict', async () => {
+    const { send, take, earth } = await solar();
+    vi.advanceTimersByTime(20);
+    take();
+    send({ type: 'predict', requestId: 1, template: 'moon', position: [earth[0] + 1e8, earth[1], earth[2]], velocity: 'circular' });
+    take();
+    vi.advanceTimersByTime(100);
+    expect(ofType(take(), 'frame')).toEqual([]);
+    // Any other command still does (paused, so only a forced frame can appear).
+    send({ type: 'select', id: null });
+    vi.advanceTimersByTime(20);
+    expect(ofType(take(), 'frame')).toHaveLength(1);
+  });
+
+  it('can choose a body added a moment ago as the dominant body', async () => {
+    const { send, take } = await solar();
+    const giant: [number, number, number] = [50 * 1.496e11, 0, 0];
+    send({ type: 'addBody', template: 'gas-giant', position: giant, velocity: 'circular' });
+    const id = ofType(take(), 'bodyAdded')[0].info.id;
+    // No tick in between: the hierarchy must already include the giant (its Hill sphere is ~3.5 AU).
+    send({ type: 'predict', requestId: 1, template: 'asteroid', position: [giant[0] + 1e9, 0, 0], velocity: 'circular' });
+    const [p] = ofType(take(), 'prediction');
+    // Around the giant: a 6.5 d orbit, 400 steps at period/200, every one sampled. Around the Sun it would
+    // be the budget cap (~4,000 steps), sampled every 7.
+    expect(p.points.length / 3).toBe(401);
+    expect(p.impactId).toBeNull();
+    // And addBody 'circular' there picks it too: the hierarchy posted shows the new moon around the giant.
+    send({ type: 'addBody', template: 'moon', position: [giant[0] + 1e9, 0, 0], velocity: 'circular' });
+    const msgs = take();
+    const moon = ofType(msgs, 'bodyAdded')[0].info.id;
+    expect(new Map(ofType(msgs, 'hierarchy')[0].entries).get(moon)).toBe(id);
+  });
+
+  it('declines a prediction that would be too expensive', async () => {
+    const { send, take } = await solar();
+    // 300 more massive bodies: fewer than 10 steps fit in the work budget. Each addBody recomputes the
+    // O(n²) hierarchy, ~1 s in all here, so the default 5 s timeout is too tight under a parallel run.
+    for (let k = 0; k < 300; k++) {
+      send({ type: 'addBody', template: 'asteroid', position: [(10 + k) * 1.496e11, 0, 0], velocity: [0, 0, 0] });
+    }
+    take();
+    send({ type: 'predict', requestId: 3, template: 'moon', position: [5e11, 0, 0], velocity: [0, 1e4, 0] });
+    const [p] = ofType(take(), 'prediction');
+    expect(p).toMatchObject({ requestId: 3, velocity: [0, 1e4, 0], impactId: null, tooExpensive: true });
+    expect(p.points.length).toBe(0);
+  }, 30_000);
 });

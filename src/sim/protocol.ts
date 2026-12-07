@@ -22,8 +22,14 @@ export interface CollisionInfo {
   x: number;
   y: number;
   z: number;
+  /** Unit vector from the survivor's centre towards the absorbed body at first contact. */
+  nx: number;
+  ny: number;
+  nz: number;
   /** Kinetic energy of the relative motion (J). */
   energy: number;
+  /** Relative speed at the merge (m/s). */
+  impactSpeed: number;
   survivorId: number;
   absorbedId: number;
 }
@@ -60,10 +66,13 @@ export type ToWorker =
   /**
    * Creates a body from a template at `position` (m). 'circular' puts it on a circular orbit around the
    * dominant body there (see `dominantBodyAt`, `circularVelocity`). Answered by `bodyAdded`.
-   * An unknown template or a non-finite value is an error.
+   * An unknown template or a non-finite value is an error that stops the simulation ("addBody: …").
    */
   | { type: 'addBody'; template: TemplateId; position: Vec3; velocity: Vec3 | 'circular' }
-  /** Predicts the path of the body `addBody` would create, without creating it. Answered by `prediction`. */
+  /**
+   * Predicts the path of the body `addBody` would create, without creating it. Always answered by
+   * `prediction`; invalid input gets an empty one (not an error). Does not force a frame.
+   */
   | { type: 'predict'; requestId: number; template: TemplateId; position: Vec3; velocity: Vec3 | 'circular' };
 
 export interface LoadedMessage {
@@ -87,9 +96,13 @@ export type FromWorker =
   /**
    * The answer to `predict`: the resolved velocity (m/s, so the UI can commit exactly it), the path
    * (x, y, z per point, m; transferred) and the id of the body it hits, or null. On an impact the last
-   * point is the position at first contact.
+   * point is the position at first contact. Empty points: invalid input (velocity [0, 0, 0]), no scenario,
+   * or `tooExpensive` (too many massive bodies to predict within the worker's work budget).
    */
-  | { type: 'prediction'; requestId: number; velocity: Vec3; points: Float64Array; impactId: number | null }
+  | {
+    type: 'prediction'; requestId: number; velocity: Vec3; points: Float64Array; impactId: number | null;
+    tooExpensive: boolean;
+  }
   /** Merges since the last tick; posted only when there are any. */
   | { type: 'collisions'; events: CollisionInfo[] }
   /** Something in the worker threw; the simulation has stopped. */
