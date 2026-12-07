@@ -53,7 +53,7 @@ From the final M2 review:
 These go to M4 (performance and polish):
 
 - **Trail uploads:** done in M4 (`trailLine.ts`): a frame without a new sample uploads only the live vertex (`addUpdateRange`), and nothing when it did not move (paused); a new sample uploads the whole buffer (a full ring shifts every point); colours are rewritten only when the length changes, so never once the buffer is full; `TrailBuffer.lastInto(out)` replaces the per-frame tuple. A live range is not added while a whole-buffer upload is still pending (cleared in `onAfterRender`), which would shrink it to the range.
-- **Sky texture retry:** the sky is requested only once, in the constructor. Request it again in `setBodies` if it failed.
+- **Sky texture retry:** done in M4: `SceneView.requestSky()` runs in the constructor and again in every `setBodies` while the sky has no texture (`TextureCache` forgets failed loads, so the next scenario retries).
 - **Keys:** done in M4 (`src/ui/keys.ts`): the modifier check covers Space, and every key is matched by `e.key`.
 - **Label declutter:** it compares anchor points, not text boxes, so the Earth and Moon labels can touch. Use label box extents.
 - **Trail mode label:** the "Sun" name for the star trail frame should become "Star" once multi-star scenarios exist.

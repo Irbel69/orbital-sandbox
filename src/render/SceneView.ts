@@ -132,6 +132,7 @@ export class SceneView {
     this.composer.addPass(this.outputPass);
     this.sky = this.createSky();
     this.scene.add(this.sky);
+    this.requestSky();
     // Overlay above the canvas. Its root lets the pointer through (styles.css); only the labels catch it.
     this.labelRenderer.domElement.className = 'label-layer';
     canvas.after(this.labelRenderer.domElement);
@@ -149,6 +150,7 @@ export class SceneView {
     this.clearBodies();
     this.focusId = null;
     this.flight = null;
+    this.requestSky();
     for (const b of bodies) {
       const visual = createBodyVisual(b, { sphere: this.sphere, textures: this.textures });
       visual.group.visible = false;
@@ -318,7 +320,7 @@ export class SceneView {
    * without depth test or write, so every body draws over it. Not `scene.background`: three turns an
    * equirectangular background into a cube render target (4096² per face for an 8k panorama, ≈ 0.5 GB).
    * 4k (≈ 43 MB with mipmaps) where the GPU takes it, else 2k. See `sky.ts` for the frame (galactic) and
-   * the rotation into the ecliptic world. Black until the texture arrives.
+   * the rotation into the ecliptic world. Black until the texture arrives (`requestSky`).
    */
   private createSky(): THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial> {
     const material = new THREE.MeshBasicMaterial({
@@ -336,13 +338,23 @@ export class SceneView {
     const r = skyRotation();
     const m = new THREE.Matrix4().set(r[0], r[1], r[2], 0, r[3], r[4], r[5], 0, r[6], r[7], r[8], 0, 0, 0, 0, 1);
     sky.quaternion.setFromRotationMatrix(m);
+    return sky;
+  }
+
+  /**
+   * Requests the sky panorama unless it is already shown. Called from the constructor and again from
+   * `setBodies`, so a failed load (the cache forgets failures) is retried with the next scenario. A request
+   * still in flight just gains a second listener, which sets the same texture.
+   */
+  private requestSky(): void {
+    const material = this.sky.material;
+    if (material.map) return;
     const file = this.renderer.capabilities.maxTextureSize >= 4096 ? '4k_stars_milky_way.jpg' : '2k_stars_milky_way.jpg';
     this.textures.request(file, (texture) => {
       material.map = texture;
       material.visible = true;
       material.needsUpdate = true;
     });
-    return sky;
   }
 
   /**
