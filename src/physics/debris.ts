@@ -59,14 +59,14 @@ export function spawnDebris(
   const cosMax = Math.cos(opts.coneAngle);
 
   for (let p = 0; p < n; p++) {
-    const cosT = 1 - rng() * (1 - cosMax);
+    const cosT = 1 - rng.next() * (1 - cosMax);
     const sinT = Math.sqrt(1 - cosT * cosT);
-    const phi = 2 * Math.PI * rng();
+    const phi = 2 * Math.PI * rng.next();
     const cp = Math.cos(phi), sp = Math.sin(phi);
     const dx = nx * cosT + (ux * cp + wx * sp) * sinT;
     const dy = ny * cosT + (uy * cp + wy * sp) * sinT;
     const dz = nz * cosT + (uz * cp + wz * sp) * sinT;
-    const speed = vesc * (0.8 + 0.4 * rng());
+    const speed = vesc * (0.8 + 0.4 * rng.next());
     s.add({
       x: cx + dx * R * 1.05, y: cy + dy * R * 1.05, z: cz + dz * R * 1.05,
       vx: cvx + dx * speed, vy: cvy + dy * speed, vz: cvz + dz * speed,

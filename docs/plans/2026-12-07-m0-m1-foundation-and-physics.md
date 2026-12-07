@@ -1892,24 +1892,67 @@ git commit -m "feat(physics): swept collision detection and momentum-conserving 
 
 **Files:**
 - Create: `src/physics/rng.ts`, `src/physics/debris.ts`
-- Test: `src/physics/debris.test.ts`
+- Test: `src/physics/rng.test.ts`, `src/physics/debris.test.ts`
 
 **Step 1:** Create `src/physics/rng.ts`:
 
 ```ts
-export type Rng = () => number;
+/** A source of uniform numbers in [0, 1). */
+export interface Rng {
+  next(): number;
+}
 
-/** Small, fast, seedable PRNG returning [0, 1). Deterministic, so tests are reproducible. */
-export function mulberry32(seed: number): Rng {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
+/**
+ * Mulberry32: a small, fast, seedable PRNG returning [0, 1). Deterministic, so tests are
+ * reproducible. Its whole state is one uint32 in `state`: save it and assign it back to replay.
+ */
+export class Mulberry32 implements Rng {
+  state: number;
+
+  constructor(seed: number) {
+    this.state = seed >>> 0;
+  }
+
+  next(): number {
+    this.state = (this.state + 0x6d2b79f5) >>> 0;
+    let t = this.state;
     t = Math.imul(t ^ (t >>> 15), t | 1);
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+  }
 }
+
+export function mulberry32(seed: number): Mulberry32 {
+  return new Mulberry32(seed);
+}
+```
+
+Its test, `src/physics/rng.test.ts` (2 tests; run it and see it fail before writing `rng.ts`):
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { mulberry32 } from './rng';
+
+describe('mulberry32', () => {
+  it('is deterministic for a seed and returns values in [0, 1)', () => {
+    const a = mulberry32(42), b = mulberry32(42);
+    for (let k = 0; k < 1000; k++) {
+      const v = a.next();
+      expect(v).toBe(b.next());
+      expect(v).toBeGreaterThanOrEqual(0);
+      expect(v).toBeLessThan(1);
+    }
+  });
+
+  it('replays the same sequence after its state is restored', () => {
+    const r = mulberry32(7);
+    r.next();
+    const saved = r.state;
+    const first = [r.next(), r.next(), r.next()];
+    r.state = saved;
+    expect([r.next(), r.next(), r.next()]).toEqual(first);
+  });
+});
 ```
 
 **Step 2: Write the failing test** `src/physics/debris.test.ts`:
@@ -2052,14 +2095,14 @@ export function spawnDebris(
   const cosMax = Math.cos(opts.coneAngle);
 
   for (let p = 0; p < n; p++) {
-    const cosT = 1 - rng() * (1 - cosMax);
+    const cosT = 1 - rng.next() * (1 - cosMax);
     const sinT = Math.sqrt(1 - cosT * cosT);
-    const phi = 2 * Math.PI * rng();
+    const phi = 2 * Math.PI * rng.next();
     const cp = Math.cos(phi), sp = Math.sin(phi);
     const dx = nx * cosT + (ux * cp + wx * sp) * sinT;
     const dy = ny * cosT + (uy * cp + wy * sp) * sinT;
     const dz = nz * cosT + (uz * cp + wz * sp) * sinT;
-    const speed = vesc * (0.8 + 0.4 * rng());
+    const speed = vesc * (0.8 + 0.4 * rng.next());
     s.add({
       x: cx + dx * R * 1.05, y: cy + dy * R * 1.05, z: cz + dz * R * 1.05,
       vx: cvx + dx * speed, vy: cvy + dy * speed, vz: cvz + dz * speed,
@@ -2082,7 +2125,7 @@ export function expireDebris(s: BodyState, time: number, lifetime: number): void
 **Step 6: Commit**
 
 ```bash
-git add src/physics/rng.ts src/physics/debris.ts src/physics/debris.test.ts
+git add src/physics/rng.ts src/physics/rng.test.ts src/physics/debris.ts src/physics/debris.test.ts
 git commit -m "feat(physics): seeded RNG and impact debris as test particles"
 ```
 
@@ -2177,9 +2220,34 @@ git commit -m "feat(physics): stability-limited time step estimate"
 ```ts
 import { describe, expect, it } from 'vitest';
 import { AU } from './constants';
+import { DEFAULT_DEBRIS, type DebrisOptions } from './debris';
 import { Simulation } from './simulation';
 import { Kind } from './state';
 import { M_EARTH, M_SUN, twoBody } from './testUtils';
+
+/** Earth-sized and Moon-sized bodies on a head-on course; they touch after about 500 s. */
+function impact(seed = 7, debris: DebrisOptions | null = DEFAULT_DEBRIS) {
+  const sim = new Simulation({ dt: 60, seed, debris });
+  sim.state.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 6e24, radius: 6.4e6 });
+  sim.state.add({ x: 2e7, y: 0, z: 0, vx: -2e4, vy: 0, vz: 0, mass: 7e22, radius: 1.7e6 });
+  return sim;
+}
+
+/** Every live value of the state, for bit-for-bit comparisons. */
+function dump(sim: Simulation) {
+  const s = sim.state, n = s.count;
+  const f = (a: Float64Array | Uint8Array | Uint32Array) => Array.from(a.subarray(0, n));
+  return {
+    time: sim.time, count: n, id: f(s.id), kind: f(s.kind), x: f(s.x), y: f(s.y), z: f(s.z),
+    vx: f(s.vx), vy: f(s.vy), vz: f(s.vz), mass: f(s.mass), radius: f(s.radius), born: f(s.born),
+  };
+}
+
+const countKind = (sim: Simulation, kind: Kind) => {
+  let n = 0;
+  for (let i = 0; i < sim.state.count; i++) if (sim.state.kind[i] === kind) n++;
+  return n;
+};
 
 describe('Simulation', () => {
   it('advances in whole steps and carries the remainder', () => {
@@ -2191,11 +2259,53 @@ describe('Simulation', () => {
     expect(sim.time).toBe(30);
   });
 
+  it('counts steps exactly despite rounding (dt = 0.1, advance 0.3 takes 3 steps)', () => {
+    const sim = new Simulation({ dt: 0.1 });
+    sim.state.add({ x: 0, y: 0, z: 0, vx: 1, vy: 0, vz: 0, mass: 1, radius: 1 });
+    expect(sim.advance(0.3)).toBe(3);
+    expect(sim.time).toBeCloseTo(0.3, 15);
+  });
+
+  it('takes exactly one step per frame, and whole steps over many frames', () => {
+    const a = new Simulation({ dt: 1 / 60 });
+    a.state.add({ x: 0, y: 0, z: 0, vx: 1, vy: 0, vz: 0, mass: 1, radius: 1 });
+    let steps = 0;
+    for (let f = 0; f < 600; f++) steps += a.advance(1 / 60);
+    expect(steps).toBe(600);
+    expect(a.steps).toBe(600);
+    expect(a.time).toBeCloseTo(10, 12);
+
+    const b = new Simulation({ dt: 0.1 });
+    b.state.add({ x: 0, y: 0, z: 0, vx: 1, vy: 0, vz: 0, mass: 1, radius: 1 });
+    steps = 0;
+    for (let f = 0; f < 600; f++) steps += b.advance(1 / 60);
+    expect(steps).toBe(100);
+    expect(b.time).toBeCloseTo(10, 12);
+  });
+
+  it('computes time from the step count, not by summing dt', () => {
+    const sim = new Simulation({ dt: 0.1 });
+    sim.state.add({ x: 0, y: 0, z: 0, vx: 1, vy: 0, vz: 0, mass: 1, radius: 1 });
+    for (let k = 0; k < 1000; k++) sim.step();
+    expect(sim.time).toBe(100);
+  });
+
+  it('keeps time continuous when dt changes', () => {
+    const sim = new Simulation({ dt: 10 });
+    sim.state.add({ x: 0, y: 0, z: 0, vx: 1, vy: 0, vz: 0, mass: 1, radius: 1 });
+    expect(sim.advance(25)).toBe(2);
+    sim.dt = 5;
+    expect(sim.time).toBe(20);
+    expect(sim.advance(10)).toBe(3);
+    expect(sim.time).toBe(35);
+  });
+
   it('rejects a step that is not positive and finite', () => {
     for (const dt of [0, -1, NaN, Infinity]) expect(() => new Simulation({ dt })).toThrow(RangeError);
     const sim = new Simulation({ dt: 10 });
     sim.dt = 0;
     expect(() => sim.advance(1)).toThrow(RangeError);
+    expect(() => sim.step()).toThrow(RangeError);
   });
 
   it('rejects advancing by a negative or non-finite amount, leaving the remainder intact', () => {
@@ -2246,6 +2356,74 @@ describe('Simulation', () => {
     sim.step();
     expect(sim.state.count).toBe(2);
   });
+
+  it('restoring discards undrained events', () => {
+    const sim = impact();
+    const snap = sim.snapshot();
+    sim.advance(3600);
+    sim.restore(snap);
+    expect(sim.drainEvents()).toHaveLength(0);
+  });
+
+  it('restoring a snapshot replays debris bit-for-bit (the RNG is rewound)', () => {
+    const sim = impact();
+    sim.advance(120);
+    const snap = sim.snapshot();
+    sim.advance(3480);
+    const first = dump(sim);
+    expect(countKind(sim, Kind.Test)).toBeGreaterThan(0);
+    sim.restore(snap);
+    sim.advance(3480);
+    expect(dump(sim)).toEqual(first);
+  });
+
+  it('two simulations with the same seed and scenario end in identical states', () => {
+    const a = impact(3), b = impact(3);
+    a.advance(3600);
+    b.advance(3600);
+    expect(countKind(a, Kind.Test)).toBeGreaterThan(0);
+    expect(dump(b)).toEqual(dump(a));
+  });
+
+  it('conserves the momentum of the massive bodies across a step that merges and spawns debris', () => {
+    // A third body keeps gravity at work during the merge step, and the impactor comes in obliquely.
+    const sim = impact();
+    sim.state.vy[1] = 3e3;
+    sim.state.add({ x: 3e8, y: 4e8, z: 1e8, vx: 500, vy: -800, vz: 100, mass: 2e24, radius: 3e6 });
+    const momentum = () => {
+      const s = sim.state;
+      let px = 0, py = 0, pz = 0, scale = 0;
+      for (let i = 0; i < s.count; i++) {
+        if (s.kind[i] !== Kind.Massive) continue;
+        px += s.mass[i] * s.vx[i];
+        py += s.mass[i] * s.vy[i];
+        pz += s.mass[i] * s.vz[i];
+        scale += s.mass[i] * Math.hypot(s.vx[i], s.vy[i], s.vz[i]);
+      }
+      return { p: [px, py, pz], scale };
+    };
+    let before = momentum();
+    for (let k = 0; k < 100; k++) {
+      before = momentum();
+      sim.step();
+      if (sim.drainEvents().length > 0) break;
+    }
+    expect(countKind(sim, Kind.Massive)).toBe(2);
+    expect(countKind(sim, Kind.Test)).toBeGreaterThan(0);
+    const after = momentum();
+    const dp = Math.hypot(...after.p.map((v, c) => v - before.p[c]));
+    // Measured at 7.9e-17 (rounding only): the merge conserves momentum, debris is massless.
+    expect(dp / before.scale).toBeLessThan(8e-16);
+  });
+
+  it('expires debris through step() once it outlives its lifetime', () => {
+    const sim = impact(7, { ...DEFAULT_DEBRIS, lifetime: 600 });
+    while (sim.drainEvents().length === 0) sim.step();
+    expect(countKind(sim, Kind.Test)).toBeGreaterThan(0);
+    sim.advance(600 + 2 * sim.dt);
+    expect(countKind(sim, Kind.Test)).toBe(0);
+    expect(countKind(sim, Kind.Massive)).toBe(1);
+  });
 });
 ```
 
@@ -2257,7 +2435,7 @@ describe('Simulation', () => {
 import { resolveCollisions, type CollisionEvent } from './collisions';
 import { DEFAULT_DEBRIS, expireDebris, spawnDebris, type DebrisOptions } from './debris';
 import { yoshida4 } from './integrator';
-import { mulberry32, type Rng } from './rng';
+import { mulberry32, type Mulberry32 } from './rng';
 import { BodyState } from './state';
 
 function checkDt(dt: number): void {
@@ -2276,50 +2454,90 @@ export interface SimulationOptions {
 }
 
 export interface Snapshot {
+  /** Simulated time (s) at the snapshot. */
   time: number;
+  /** Total steps taken. */
+  steps: number;
+  /** The clock: time = epochTime + epochSteps · epochDt (see Simulation.time). */
+  epochTime: number;
+  epochSteps: number;
+  epochDt: number;
   /** Unstepped remainder from advance(), so a restore replays exactly. */
   pending: number;
+  /** RNG state, so debris after a restore replays exactly. */
+  rngState: number;
   state: BodyState;
 }
 
+/** Fraction of a step forgiven when counting whole steps, so 0.3 / 0.1 = 2.9999999999999996 counts as 3. */
+const STEP_SLACK = 1e-9;
+
 export class Simulation {
   state = new BodyState();
-  /** Simulated seconds since the scenario epoch. */
-  time = 0;
+  /** Fixed step (s). May be changed between steps; time stays continuous. */
   dt: number;
   softening: number;
   collisions: boolean;
   debris: DebrisOptions | null;
-  private rng: Rng;
+  private rng: Mulberry32;
   private pending = 0;
   private events: CollisionEvent[] = [];
+  private totalSteps = 0;
+  // Time is epochTime + epochSteps · epochDt, an integer count of steps rather than a running sum,
+  // so it does not drift. The epoch moves to the current time whenever dt changes.
+  private epochTime = 0;
+  private epochSteps = 0;
+  private epochDt: number;
 
   /** Throws RangeError unless `opts.dt` is finite and positive. */
   constructor(opts: SimulationOptions) {
     checkDt(opts.dt);
     this.dt = opts.dt;
+    this.epochDt = opts.dt;
     this.softening = opts.softening ?? 0;
     this.collisions = opts.collisions ?? true;
     this.debris = opts.debris === undefined ? DEFAULT_DEBRIS : opts.debris;
     this.rng = mulberry32(opts.seed ?? 1);
   }
 
-  /** One step of `dt`: collisions → debris spawn and expiry → Yoshida-4. */
+  /** Simulated seconds since the scenario epoch. */
+  get time(): number {
+    return this.epochTime + this.epochSteps * this.epochDt;
+  }
+
+  /** Total steps taken. */
+  get steps(): number {
+    return this.totalSteps;
+  }
+
+  /**
+   * One step of `dt`: collisions → debris spawn and expiry → Yoshida-4.
+   * Throws RangeError if `dt` is not finite and positive.
+   */
   step(): void {
+    checkDt(this.dt);
+    if (this.dt !== this.epochDt) {
+      this.epochTime = this.time;
+      this.epochSteps = 0;
+      this.epochDt = this.dt;
+    }
     const s = this.state;
+    const time = this.time;
     if (this.collisions) {
       for (const ev of resolveCollisions(s, this.dt)) {
-        if (this.debris) spawnDebris(s, ev, this.time, this.rng, this.debris);
+        if (this.debris) spawnDebris(s, ev, time, this.rng, this.debris);
         this.events.push(ev);
       }
     }
-    if (this.debris) expireDebris(s, this.time, this.debris.lifetime);
+    if (this.debris) expireDebris(s, time, this.debris.lifetime);
     yoshida4(s, this.dt, this.softening);
-    this.time += this.dt;
+    this.epochSteps++;
+    this.totalSteps++;
   }
 
   /**
    * Advances by `seconds` in whole steps; the remainder carries over. Returns the number of steps taken.
+   * A remainder within STEP_SLACK of a whole step counts as one, so rounding never loses a step.
    * Throws RangeError (and changes nothing) if `seconds` is negative or not finite, or if `dt` is not
    * finite and positive: either would hang the loop or poison the remainder with NaN.
    */
@@ -2328,13 +2546,11 @@ export class Simulation {
     if (!(Number.isFinite(seconds) && seconds >= 0)) {
       throw new RangeError(`seconds must be finite and >= 0, got ${seconds}`);
     }
+    const dt = this.dt;
     this.pending += seconds;
-    let steps = 0;
-    while (this.pending >= this.dt) {
-      this.step();
-      this.pending -= this.dt;
-      steps++;
-    }
+    const steps = Math.floor(this.pending / dt + STEP_SLACK);
+    this.pending = Math.max(0, this.pending - steps * dt);
+    for (let k = 0; k < steps; k++) this.step();
     return steps;
   }
 
@@ -2346,19 +2562,38 @@ export class Simulation {
   }
 
   snapshot(): Snapshot {
-    return { time: this.time, pending: this.pending, state: this.state.clone() };
+    return {
+      time: this.time,
+      steps: this.totalSteps,
+      epochTime: this.epochTime,
+      epochSteps: this.epochSteps,
+      epochDt: this.epochDt,
+      pending: this.pending,
+      rngState: this.rng.state,
+      state: this.state.clone(),
+    };
   }
 
-  /** Restores the bodies and time. The RNG is not rewound, so debris after a restore may differ. */
+  /**
+   * Restores the bodies, clock, remainder and RNG, and discards undrained events. With the same
+   * settings (dt, softening, collisions, debris) the run then replays bit-for-bit. Settings are not
+   * part of the snapshot; a different dt starts a new clock epoch at the restored time.
+   * Replaces `state` with a new object, so holders of the old reference must re-read it.
+   */
   restore(snap: Snapshot): void {
     this.state = snap.state.clone();
-    this.time = snap.time;
+    this.totalSteps = snap.steps;
+    this.epochTime = snap.epochTime;
+    this.epochSteps = snap.epochSteps;
+    this.epochDt = snap.epochDt;
     this.pending = snap.pending;
+    this.rng.state = snap.rngState;
+    this.events = [];
   }
 }
 ```
 
-**Step 4:** Run it. Expected: PASS (6 tests).
+**Step 4:** Run it. Expected: PASS (15 tests).
 
 **Step 5: Commit**
 

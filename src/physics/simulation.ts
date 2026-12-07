@@ -1,7 +1,7 @@
 import { resolveCollisions, type CollisionEvent } from './collisions';
 import { DEFAULT_DEBRIS, expireDebris, spawnDebris, type DebrisOptions } from './debris';
 import { yoshida4 } from './integrator';
-import { mulberry32, type Rng } from './rng';
+import { mulberry32, type Mulberry32 } from './rng';
 import { BodyState } from './state';
 
 function checkDt(dt: number): void {
@@ -20,50 +20,90 @@ export interface SimulationOptions {
 }
 
 export interface Snapshot {
+  /** Simulated time (s) at the snapshot. */
   time: number;
+  /** Total steps taken. */
+  steps: number;
+  /** The clock: time = epochTime + epochSteps · epochDt (see Simulation.time). */
+  epochTime: number;
+  epochSteps: number;
+  epochDt: number;
   /** Unstepped remainder from advance(), so a restore replays exactly. */
   pending: number;
+  /** RNG state, so debris after a restore replays exactly. */
+  rngState: number;
   state: BodyState;
 }
 
+/** Fraction of a step forgiven when counting whole steps, so 0.3 / 0.1 = 2.9999999999999996 counts as 3. */
+const STEP_SLACK = 1e-9;
+
 export class Simulation {
   state = new BodyState();
-  /** Simulated seconds since the scenario epoch. */
-  time = 0;
+  /** Fixed step (s). May be changed between steps; time stays continuous. */
   dt: number;
   softening: number;
   collisions: boolean;
   debris: DebrisOptions | null;
-  private rng: Rng;
+  private rng: Mulberry32;
   private pending = 0;
   private events: CollisionEvent[] = [];
+  private totalSteps = 0;
+  // Time is epochTime + epochSteps · epochDt, an integer count of steps rather than a running sum,
+  // so it does not drift. The epoch moves to the current time whenever dt changes.
+  private epochTime = 0;
+  private epochSteps = 0;
+  private epochDt: number;
 
   /** Throws RangeError unless `opts.dt` is finite and positive. */
   constructor(opts: SimulationOptions) {
     checkDt(opts.dt);
     this.dt = opts.dt;
+    this.epochDt = opts.dt;
     this.softening = opts.softening ?? 0;
     this.collisions = opts.collisions ?? true;
     this.debris = opts.debris === undefined ? DEFAULT_DEBRIS : opts.debris;
     this.rng = mulberry32(opts.seed ?? 1);
   }
 
-  /** One step of `dt`: collisions → debris spawn and expiry → Yoshida-4. */
+  /** Simulated seconds since the scenario epoch. */
+  get time(): number {
+    return this.epochTime + this.epochSteps * this.epochDt;
+  }
+
+  /** Total steps taken. */
+  get steps(): number {
+    return this.totalSteps;
+  }
+
+  /**
+   * One step of `dt`: collisions → debris spawn and expiry → Yoshida-4.
+   * Throws RangeError if `dt` is not finite and positive.
+   */
   step(): void {
+    checkDt(this.dt);
+    if (this.dt !== this.epochDt) {
+      this.epochTime = this.time;
+      this.epochSteps = 0;
+      this.epochDt = this.dt;
+    }
     const s = this.state;
+    const time = this.time;
     if (this.collisions) {
       for (const ev of resolveCollisions(s, this.dt)) {
-        if (this.debris) spawnDebris(s, ev, this.time, this.rng, this.debris);
+        if (this.debris) spawnDebris(s, ev, time, this.rng, this.debris);
         this.events.push(ev);
       }
     }
-    if (this.debris) expireDebris(s, this.time, this.debris.lifetime);
+    if (this.debris) expireDebris(s, time, this.debris.lifetime);
     yoshida4(s, this.dt, this.softening);
-    this.time += this.dt;
+    this.epochSteps++;
+    this.totalSteps++;
   }
 
   /**
    * Advances by `seconds` in whole steps; the remainder carries over. Returns the number of steps taken.
+   * A remainder within STEP_SLACK of a whole step counts as one, so rounding never loses a step.
    * Throws RangeError (and changes nothing) if `seconds` is negative or not finite, or if `dt` is not
    * finite and positive: either would hang the loop or poison the remainder with NaN.
    */
@@ -72,13 +112,11 @@ export class Simulation {
     if (!(Number.isFinite(seconds) && seconds >= 0)) {
       throw new RangeError(`seconds must be finite and >= 0, got ${seconds}`);
     }
+    const dt = this.dt;
     this.pending += seconds;
-    let steps = 0;
-    while (this.pending >= this.dt) {
-      this.step();
-      this.pending -= this.dt;
-      steps++;
-    }
+    const steps = Math.floor(this.pending / dt + STEP_SLACK);
+    this.pending = Math.max(0, this.pending - steps * dt);
+    for (let k = 0; k < steps; k++) this.step();
     return steps;
   }
 
@@ -90,13 +128,32 @@ export class Simulation {
   }
 
   snapshot(): Snapshot {
-    return { time: this.time, pending: this.pending, state: this.state.clone() };
+    return {
+      time: this.time,
+      steps: this.totalSteps,
+      epochTime: this.epochTime,
+      epochSteps: this.epochSteps,
+      epochDt: this.epochDt,
+      pending: this.pending,
+      rngState: this.rng.state,
+      state: this.state.clone(),
+    };
   }
 
-  /** Restores the bodies and time. The RNG is not rewound, so debris after a restore may differ. */
+  /**
+   * Restores the bodies, clock, remainder and RNG, and discards undrained events. With the same
+   * settings (dt, softening, collisions, debris) the run then replays bit-for-bit. Settings are not
+   * part of the snapshot; a different dt starts a new clock epoch at the restored time.
+   * Replaces `state` with a new object, so holders of the old reference must re-read it.
+   */
   restore(snap: Snapshot): void {
     this.state = snap.state.clone();
-    this.time = snap.time;
+    this.totalSteps = snap.steps;
+    this.epochTime = snap.epochTime;
+    this.epochSteps = snap.epochSteps;
+    this.epochDt = snap.epochDt;
     this.pending = snap.pending;
+    this.rng.state = snap.rngState;
+    this.events = [];
   }
 }
