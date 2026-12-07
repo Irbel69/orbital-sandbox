@@ -32,32 +32,28 @@ interface Contact {
  */
 export function resolveCollisions(s: BodyState, dt: number): CollisionEvent[] {
   const n = s.count;
-  const { x, y, z, vx, vy, vz, radius, kind } = s;
+  const { kind } = s;
   const contacts: Contact[] = [];
-
-  const check = (i: number, j: number) => {
-    const rx = x[j] - x[i], ry = y[j] - y[i], rz = z[j] - z[i];
-    const ux = vx[j] - vx[i], uy = vy[j] - vy[i], uz = vz[j] - vz[i];
-    const uu = ux * ux + uy * uy + uz * uz;
-    const b = rx * ux + ry * uy + rz * uz;
-    const t = uu > 0 ? Math.min(dt, Math.max(0, -b / uu)) : 0;
-    const dx = rx + ux * t, dy = ry + uy * t, dz = rz + uz * t;
-    const R = radius[i] + radius[j];
-    if (dx * dx + dy * dy + dz * dz >= R * R) return;
-    // First root of |r + u·t| = R; it lies in [0, t] because the pair touches by time t.
-    const c = rx * rx + ry * ry + rz * rz - R * R;
-    const tc = c <= 0 || uu === 0 ? 0 : Math.max(0, (-b - Math.sqrt(Math.max(0, b * b - uu * c))) / uu);
-    contacts.push({ i, j, tc });
-  };
 
   // Test–test pairs never interact, so only massive × massive and test × massive pairs are visited.
   const massive: number[] = [];
   const other: number[] = [];
   for (let i = 0; i < n; i++) (kind[i] === Kind.Massive ? massive : other).push(i);
   for (let a = 0; a < massive.length; a++) {
-    for (let b = a + 1; b < massive.length; b++) check(massive[a], massive[b]);
+    const i = massive[a];
+    for (let b = a + 1; b < massive.length; b++) {
+      const j = massive[b];
+      const tc = contactTime(s, i, j, dt);
+      if (tc >= 0) contacts.push({ i, j, tc });
+    }
   }
-  for (const t of other) for (const m of massive) check(Math.min(t, m), Math.max(t, m));
+  for (const t of other) {
+    for (const m of massive) {
+      const i = Math.min(t, m), j = Math.max(t, m);
+      const tc = contactTime(s, i, j, dt);
+      if (tc >= 0) contacts.push({ i, j, tc });
+    }
+  }
   if (contacts.length === 0) return [];
   contacts.sort((p, q) => p.tc - q.tc || p.i - q.i || p.j - q.j);
 
@@ -127,4 +123,30 @@ function merge(
     event: { survivorId: s.id[big], absorbedId: s.id[small], nx, ny, nz, impactSpeed, impactEnergy },
     absorbed: small,
   };
+}
+
+/** Relative slack on the early reject, far above rounding, so it never drops a pair the full test keeps. */
+const REJECT_SLACK = 1 + 1e-9;
+
+/**
+ * Time of first contact of bodies i and j within [0, dt], or -1 if they do not touch.
+ * Assumes straight-line relative motion.
+ */
+function contactTime(s: BodyState, i: number, j: number, dt: number): number {
+  const { x, y, z, vx, vy, vz, radius } = s;
+  const rx = x[j] - x[i], ry = y[j] - y[i], rz = z[j] - z[i];
+  const ux = vx[j] - vx[i], uy = vy[j] - vy[i], uz = vz[j] - vz[i];
+  const rr = rx * rx + ry * ry + rz * rz;
+  const uu = ux * ux + uy * uy + uz * uz;
+  const R = radius[i] + radius[j];
+  // Early reject: the gap cannot close if |r| > R + |u|·dt.
+  const reach = R + Math.sqrt(uu) * dt;
+  if (rr > reach * reach * REJECT_SLACK) return -1;
+  const b = rx * ux + ry * uy + rz * uz;
+  const t = uu > 0 ? Math.min(dt, Math.max(0, -b / uu)) : 0;
+  const dx = rx + ux * t, dy = ry + uy * t, dz = rz + uz * t;
+  if (dx * dx + dy * dy + dz * dz >= R * R) return -1;
+  // First root of |r + u·t| = R; it lies in [0, t] because the pair touches by time t.
+  const c = rr - R * R;
+  return c <= 0 || uu === 0 ? 0 : Math.max(0, (-b - Math.sqrt(Math.max(0, b * b - uu * c))) / uu);
 }

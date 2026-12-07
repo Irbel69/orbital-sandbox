@@ -43,6 +43,19 @@ describe('resolveCollisions', () => {
     expect(s.count).toBe(2);
   });
 
+  it('finds a pair that closes the gap just before the end of the step (early-reject boundary)', () => {
+    // Gap 8 m, closing at 8.000001 m/s with dt = 1: contact at t = 0.99999988 s.
+    const s = new BodyState();
+    s.add(body({ mass: 1, radius: 1 }));
+    s.add(body({ x: 10, vx: -8.000001, mass: 1, radius: 1 }));
+    expect(resolveCollisions(s, 1)).toHaveLength(1);
+    // Closing at 7.999999 m/s, it touches only after the step.
+    const t = new BodyState();
+    t.add(body({ mass: 1, radius: 1 }));
+    t.add(body({ x: 10, vx: -7.999999, mass: 1, radius: 1 }));
+    expect(resolveCollisions(t, 1)).toHaveLength(0);
+  });
+
   it('ignores a near miss', () => {
     const s = new BodyState();
     s.add(body({ mass: 6e24, radius: 6.371e6 }));
