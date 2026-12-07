@@ -1,0 +1,86 @@
+import * as THREE from 'three';
+import { shouldSample, TrailBuffer } from './trails';
+
+/** 720 samples at 0.5° each: one full revolution around the reference body. */
+export const TRAIL_CAPACITY = 720;
+export const TRAIL_MIN_ANGLE = THREE.MathUtils.degToRad(0.5);
+/** Brightness of the newest point; the oldest is 0. */
+const TRAIL_MAX_ALPHA = 0.6;
+
+/**
+ * One body's orbit trail: a `TrailBuffer` of float64 positions relative to the reference body, drawn as a
+ * `THREE.Line` whose points are uploaded as float32 relative to that body and placed at `ref − origin`, so
+ * the floating origin stays precise. The last vertex is always the body's current position. The fade is
+ * colour × alpha with additive blending, so the old end fades into the sky instead of darkening it.
+ */
+export class TrailLine {
+  readonly line: THREE.Line<THREE.BufferGeometry, THREE.LineBasicMaterial>;
+  private readonly buffer = new TrailBuffer(TRAIL_CAPACITY);
+  private readonly positions = new Float32Array((TRAIL_CAPACITY + 1) * 3);
+  private readonly colors = new Float32Array((TRAIL_CAPACITY + 1) * 3);
+  private readonly color: THREE.Color;
+  private readonly rel: [number, number, number] = [0, 0, 0];
+
+  constructor(color: string) {
+    this.color = new THREE.Color(color);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3).setUsage(THREE.DynamicDrawUsage));
+    geometry.setAttribute('color', new THREE.BufferAttribute(this.colors, 3).setUsage(THREE.DynamicDrawUsage));
+    geometry.setDrawRange(0, 0);
+    const material = new THREE.LineBasicMaterial({
+      vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    this.line = new THREE.Line(geometry, material);
+    this.line.frustumCulled = false; // the bounding sphere is never recomputed
+    this.line.visible = false;
+  }
+
+  /**
+   * Samples the body at `body` (float64 world metres) relative to the reference at `ref`, and places the line
+   * for the floating `origin`.
+   */
+  update(body: ArrayLike<number>, bi: number, ref: ArrayLike<number>, ri: number, origin: readonly number[]): void {
+    const rel = this.rel;
+    rel[0] = body[3 * bi] - ref[3 * ri];
+    rel[1] = body[3 * bi + 1] - ref[3 * ri + 1];
+    rel[2] = body[3 * bi + 2] - ref[3 * ri + 2];
+    const geometry = this.line.geometry;
+    const pos = geometry.getAttribute('position') as THREE.BufferAttribute;
+    if (shouldSample(this.buffer.last(), rel, TRAIL_MIN_ANGLE)) {
+      this.buffer.push(rel[0], rel[1], rel[2]);
+      this.buffer.toArray(this.positions);
+      this.writeColors();
+    }
+    const n = this.buffer.length;
+    this.positions[3 * n] = rel[0];
+    this.positions[3 * n + 1] = rel[1];
+    this.positions[3 * n + 2] = rel[2];
+    pos.needsUpdate = true;
+    geometry.setDrawRange(0, n + 1);
+    this.line.position.set(ref[3 * ri] - origin[0], ref[3 * ri + 1] - origin[1], ref[3 * ri + 2] - origin[2]);
+    this.line.visible = n > 0;
+  }
+
+  clear(): void {
+    this.buffer.clear();
+    this.line.geometry.setDrawRange(0, 0);
+    this.line.visible = false;
+  }
+
+  dispose(): void {
+    this.line.geometry.dispose();
+    this.line.material.dispose();
+  }
+
+  /** Vertex k of n + 1 (the n samples, then the live point) gets colour × alpha, alpha 0 → TRAIL_MAX_ALPHA. */
+  private writeColors(): void {
+    const n = this.buffer.length;
+    for (let k = 0; k <= n; k++) {
+      const a = (TRAIL_MAX_ALPHA * k) / n;
+      this.colors[3 * k] = this.color.r * a;
+      this.colors[3 * k + 1] = this.color.g * a;
+      this.colors[3 * k + 2] = this.color.b * a;
+    }
+    (this.line.geometry.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
+  }
+}

@@ -15,6 +15,10 @@ import { OrbitController } from './OrbitController';
 import { pickBody, type PickCandidate } from './picking';
 import { skyRotation } from './sky';
 import { TextureCache } from './textures';
+import { TrailLine } from './trailLine';
+
+/** Reference body of the orbit trails: none, the (largest) star, or the focused body. */
+export type TrailFrame = 'off' | 'star' | 'focus';
 
 /** Minimum on-screen radius in pixels ("visual" scale mode). */
 const MIN_RADIUS_PX = 3;
@@ -85,6 +89,11 @@ export class SceneView {
   private readonly labelRenderer = new CSS2DRenderer();
   private readonly labels = new Map<number, Label>();
   private labelsOn = true;
+  /** One per non-star body. */
+  private readonly trails = new Map<number, TrailLine>();
+  private trailMode: TrailFrame = 'star';
+  /** The body the trails were last sampled around; when it changes they start over. */
+  private trailRefId: number | null = null;
   private readonly infos = new Map<number, BodyInfo>();
   /** Per frame: body id → index in the frame. Reused across frames. */
   private readonly index = new Map<number, number>();
@@ -139,7 +148,23 @@ export class SceneView {
       this.visuals.set(b.id, visual);
       this.infos.set(b.id, b);
       this.labels.set(b.id, this.createLabel(b, visual.group));
+      if (!b.star) {
+        const trail = new TrailLine(b.color);
+        this.scene.add(trail.line);
+        this.trails.set(b.id, trail);
+      }
     }
+  }
+
+  /** Orbit trails around the star, around the focused body, or none. Changing it clears them. */
+  set trailFrame(frame: TrailFrame) {
+    if (frame === this.trailMode) return;
+    this.trailMode = frame;
+    this.clearTrails();
+  }
+
+  get trailFrame(): TrailFrame {
+    return this.trailMode;
   }
 
   /** Show or hide all body labels. */
@@ -231,6 +256,7 @@ export class SceneView {
       sunDir.subVectors(this.light.position, visual.group.position).transformDirection(this.camera.matrixWorldInverse);
       visual.update(frame.time, sunDir);
     }
+    this.updateTrails(frame, origin);
     this.composer.render();
     this.updateLabels();
     this.labelRenderer.render(this.scene, this.camera);
@@ -294,6 +320,39 @@ export class SceneView {
       material.needsUpdate = true;
     });
     return sky;
+  }
+
+  /**
+   * Samples each trail relative to the reference body (the largest star, or the focus) and places it. The
+   * reference's own trail and those of bodies missing from the frame are hidden.
+   */
+  private updateTrails(frame: RenderFrame, origin: Vec3): void {
+    const refId = this.trailMode === 'off' ? null : this.trailMode === 'focus' ? this.focusId : this.largestStar();
+    if (refId !== this.trailRefId) {
+      this.clearTrails();
+      this.trailRefId = refId;
+    }
+    const ri = refId === null ? undefined : this.index.get(refId);
+    for (const [id, trail] of this.trails) {
+      const bi = this.index.get(id);
+      if (ri === undefined || bi === undefined || id === refId) trail.line.visible = false;
+      else trail.update(frame.positions, bi, frame.positions, ri, origin);
+    }
+  }
+
+  /** The star with the largest radius in this frame, else the largest body; null for an empty frame. */
+  private largestStar(): number | null {
+    let best: BodyInfo | null = null;
+    for (const id of this.index.keys()) {
+      const info = this.infos.get(id);
+      if (!info) continue;
+      if (!best || (info.star && !best.star) || (info.star === best.star && info.radius > best.radius)) best = info;
+    }
+    return best?.id ?? null;
+  }
+
+  private clearTrails(): void {
+    for (const trail of this.trails.values()) trail.clear();
   }
 
   private createLabel(info: BodyInfo, group: THREE.Group): Label {
@@ -374,6 +433,12 @@ export class SceneView {
       visual.dispose();
     }
     this.visuals.clear();
+    for (const trail of this.trails.values()) {
+      this.scene.remove(trail.line);
+      trail.dispose();
+    }
+    this.trails.clear();
+    this.trailRefId = null;
     this.infos.clear();
   }
 
