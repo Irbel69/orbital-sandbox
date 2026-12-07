@@ -1,0 +1,184 @@
+# M6: Scenarios, Rewind, Share, Save/Load — Implementation Plan
+
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task.
+
+**Goal:** Ship the full scenario list and a time scrubber to rewind. A scene can be shared as a URL, saved to and loaded from the browser, and exported and imported as JSON.
+
+**Architecture:**
+- **Pure scenario builders** in `src/scenarios/`.
+- **Pure serialization** of a "scene document" in `src/sim/sceneDoc.ts`, versioned and validated.
+- **A rewind ring buffer** in `src/sim/rewind.ts`. It stores packed snapshots without accelerations, under a byte budget.
+- **Worker commands:**
+  - `loadDoc`: load a scene document;
+  - `rewindTo`;
+  - `requestDoc`: serialize the current state.
+- **The client** gains matching callbacks.
+- **The UI** gains a scenario menu, a rewind scrubber in the time bar, and a Share / Save / Load menu.
+- **Galaxy rendering:** each body carries a render hint, `BodyInfo.point`. Point bodies are drawn as one `THREE.Points`, like debris, but massive, and they have no labels, trails or tree rows. This lets the galaxy run 1000 stars.
+
+**Read first:**
+- `CLAUDE.md`
+- design §5
+- `docs/plans/review-followups.md`, especially the "Start time", "Snapshot memory" and "Restore" items
+- `src/physics/simulation.ts`
+- `src/sim/{worker,publisher,protocol,client}.ts`
+- `src/scenarios/*`
+- `src/render/SceneView.ts`
+- `src/ui/{store,TimeBar,Hud}.tsx`
+- `src/App.tsx`
+
+**Rules:**
+- TDD for every pure module. Never loosen tolerances. One commit per task. Keep this plan in sync with "Implemented as" notes.
+- **Memory on this machine is tight.** Run lint, typecheck, test and build one after another.
+- **Port 5180 is the user's dev server; never use it.** Use 5181 for your own checks and kill that server afterwards.
+
+---
+
+## Task 1: `Simulation.setTime` and scenario start time
+
+- Add `setTime(t)` to `Simulation`. It resets the step epoch so that `time === t` and keeps time continuous afterwards.
+- `Scenario` gains an optional `startTime` (seconds since J2000). It defaults to 0.
+
+**Tests:** after `setTime`, `time` equals `t`; `advance` continues from `t`; snapshot and restore keep `t`.
+
+**Commit:** `feat(physics): Simulation.setTime for scenario start times`
+
+## Task 2: Scenarios
+
+Add each scenario as a pure builder with physics tests, and register it in `index.ts`. `ScenarioId` grows accordingly. Builders that use randomness take a seed, and their tests assert the output is deterministic.
+
+1. **`earth-moon`:** only the Earth and the Moon, from the J2000 split, re-centred on their barycentre. Focus on Earth. dt 60 s.
+
+   **Test:** the Moon stays bound for 1 year, between 3.5e8 and 4.1e8 m.
+
+2. **`binary-star`:** two 0.8 M☉ stars on a 0.2 AU circular mutual orbit. A circumbinary rocky planet at 1.2 AU, outside the stability limit of about 2.5 × the separation, on a circular orbit around the barycentre. dt 1 h. `star: true` for both stars.
+
+   **Test:** after 5 years the planet stays between 1.0 and 1.4 AU from the barycentre.
+
+3. **`rogue-planet`:** the Solar System at J2000, plus a 5 M♃ body coming in at 15 km/s from 40 AU. It is aimed to pass about 2 AU from Jupiter's position at its encounter time, or simply through the inner system at an inclination of about 30°. The exact geometry is the implementer's choice; document it.
+
+   **Test:** it is unbound at the start (positive energy relative to the Sun).
+
+4. **`small-galaxy`:**
+   - **Stars:** N = 1000 point-mass stars, each 1 M☉ with radius R☉, scaled up for visibility through a render hint (not the physics radius).
+   - **Core:** around a 1e6 M☉ core, marked `star: true` and *not* a point.
+   - **Disk:** exponential disk with scale length 1 kpc, cut at 4 kpc.
+   - **Velocities:** circular velocities from the enclosed mass (core + stars inside r), plus 5% dispersion.
+   - **Settings:** softening 50 pc, `collisions: false`, dt = 1e5 years in seconds.
+   - **Rendering:** `point: true` and colours by a pure function of temperature or radius.
+
+   **Tests:**
+   - total momentum is about 0, to rounding;
+   - after 20 steps there are no NaNs and the energy drift is below 1%;
+   - the builder is deterministic for a given seed.
+
+   **Measure** one step and record the time. If a step takes more than 8 ms, lower N and document the reason.
+
+5. **`legacy-2022`:** a tribute to the original. The Sun and 8 planets on the +x/−x axis, at the original distances (0.387, 0.723, 1, 1.524, 5.2, 9.538, 19.8, 30 AU, with the original's signs) and with the original masses (`legacy/app.js` `globalMasses`). Velocities are circular, from Kepler's third law with M☉ = 1.968e30, the original's own constant. No Moon. All bodies lie in the ecliptic plane.
+
+   **Test:** the planets are on the x axis and their speeds match the original formula.
+
+**Commit:** one commit per scenario, `feat(scenarios): <name>`.
+
+## Task 3: Scene document (`src/sim/sceneDoc.ts`, pure)
+
+```
+SceneDoc v1 = {
+  v: 1, scenario: ScenarioId (base, for dt/softening/collisions), time: number,
+  bodies: [{ name, color, style?, star?, point?, kind: 'massive', mass, radius, p:[x,y,z], v:[vx,vy,vz] }],
+  view?: { focus?: string, distance?: number }
+}
+```
+
+Debris is excluded.
+
+**Functions:**
+- `docFromState(state, infos, scenario, time, view)`
+- `validateDoc(unknown)` returns `SceneDoc` or throws with a clear message. It checks finite numbers, mass > 0, known scenario ids and size limits (≤ 5000 bodies).
+- `encodeDoc(doc)` returns a string: JSON compressed with `lz-string` `compressToEncodedURIComponent`. Run `npm i lz-string`.
+- `decodeDoc(str)`
+
+**Tests:**
+- the round trip is exact: float64 survives JSON, because `JSON.stringify` keeps 17 significant digits;
+- each invalid field is rejected with the field name in the message;
+- the encoded size of the Solar System is under 4 KB.
+
+**Commit:** `feat(sim): versioned scene documents with URL-safe encoding`
+
+## Task 4: Rewind buffer (`src/sim/rewind.ts`, pure)
+
+`RewindBuffer(byteBudget = 64 MB, maxEntries = 600)`:
+- `push(sim)` stores a packed snapshot: positions, velocities, masses, radii, kinds, ids, `nextId` and the time/epoch fields. It stores no accelerations and **no debris** (debris after a rewind is a cosmetic loss; document it). It also stores `rngState`.
+- When the byte budget or `maxEntries` is exceeded, the oldest entries are dropped.
+- `list()` returns `{ index, time }[]`.
+- `restore(sim, index)` rebuilds the `BodyState` (through `add`, so the id map is right, and `nextId` is kept) and sets the clock. Entries newer than `index` are discarded.
+- `clear()`.
+
+**Tests:**
+- restoring an entry and stepping N times gives the same result as the original run from that point, bit for bit, when there is no debris;
+- budget eviction;
+- ids and `nextId` are preserved, so a body added after the restore gets a fresh id;
+- the list is ordered by time.
+
+**Commit:** `feat(sim): rewind ring buffer with byte budget`
+
+## Task 5: Worker and client integration
+
+**Protocol:**
+- `ToWorker`: `loadDoc {doc}`, `rewindTo {index}`, `requestDoc {requestId, view}`.
+- `FromWorker`: `rewindList {entries}`, sent whenever it changes but at most every 1 s; and `doc {requestId, doc}`.
+- `BodyInfo` gains `point?: boolean`.
+
+**Worker:**
+- Push a snapshot every 1 s of wall time while running, not while paused or hidden.
+- `load` and `loadDoc` clear the buffer.
+- `rewindTo` restores, re-posts `loaded`-like body infos if the set of bodies changed (via a `reset` message carrying the full infos, so the UI rebuilds), and pauses.
+- Scenario options (dt, softening, collisions) come from the doc's base scenario.
+
+**Client:** matching callbacks.
+
+**Tests:** worker tests with fake timers for snapshot cadence, rewind and loadDoc.
+
+**Commit:** `feat(sim): rewind and scene documents in the worker`
+
+## Task 6: Rendering point bodies
+
+**`SceneView`:**
+- Bodies with `point: true` are drawn in one `THREE.Points` with per-vertex colour, a soft round sprite texture and additive blending. Their size is at least 2 px; they stay under the bloom threshold, except the core star.
+- Point bodies are excluded from labels, trails, the tree and picking. The core stays a normal body.
+- The camera far plane must cover kiloparsec distances: about 1e20 m with the log depth buffer. Raise `maxDistance` accordingly for this scenario. A scenario can set an `initialView` distance of about 2e20.
+
+**Controller browser check:** load the galaxy; it rotates; frame time is acceptable.
+
+**Commit:** `feat(render): point bodies for many-body scenarios`
+
+## Task 7: UI
+
+1. **Scenario menu.** A button at the top left opens a list of scenarios with one-line descriptions.
+   - Loading one resets the trails and the selection, and picks a sensible warp per scenario. A scenario can define `defaultWarp`; the galaxy uses about 1e14 s/s.
+   - The warp ladder must reach high enough for the galaxy, so extend `WARP_STEPS` with 100 yr, 1 kyr, 1 Myr and 10 Myr per second. `formatDuration` gains `kyr` and `Myr`, with tests.
+2. **Rewind scrubber.** A small second range input in the time bar, over the rewind list.
+   - Dragging it previews nothing. Releasing it sends `rewindTo` and pauses.
+   - It shows the time of the selected entry, and it is disabled when there are fewer than 2 entries.
+3. **Share / Save / Load menu.**
+   - **Share:** requests the doc, builds `#scene=<encoded>`, copies the URL to the clipboard and shows "Link copied". If the encoded string is over 60 KB, say it is too big to share and offer Export instead.
+   - **Save:** stores the doc in a named slot in `localStorage` (`orbital-sandbox:saves`). Include a list of slots with load and delete, and confirm overwrite inline.
+   - **Export:** downloads `scene.json`. **Import:** a file input that validates the file and shows errors inline.
+4. **Startup.** If the URL hash has `#scene=`, decode and validate it, then `loadDoc` it instead of the default scenario. On an invalid doc, show the error overlay with a "load default" button.
+
+Pure helpers (hash parsing, slot storage with an injectable storage) are tested.
+
+**Controller browser check:**
+- every scenario loads;
+- the scrubber rewinds;
+- a share URL round-trips in a new tab;
+- save, load and delete slots work;
+- export and import work.
+
+**Commit:** one per item.
+
+## Task 8: Docs
+
+Update `CLAUDE.md` and `review-followups.md`.
+
+**Commit:** `docs: M6 status`
