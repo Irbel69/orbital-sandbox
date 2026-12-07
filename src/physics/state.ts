@@ -48,6 +48,8 @@ export class BodyState {
   id!: Uint32Array;
   private capacity = 0;
   private nextId = 1;
+  /** id → index of every live body; kept in step with `id` by add, removeAt and clone. */
+  private readonly index = new Map<number, number>();
 
   constructor(initialCapacity = 16) {
     this.grow(Math.max(1, initialCapacity));
@@ -85,13 +87,49 @@ export class BodyState {
     this.kind[i] = kind;
     const id = this.nextId++;
     this.id[i] = id;
+    this.index.set(id, i);
     this.accValid = false;
     return id;
   }
 
+  /** Index of body `id`, or -1 if there is none. O(1). */
   indexOf(id: number): number {
-    for (let i = 0; i < this.count; i++) if (this.id[i] === id) return i;
-    return -1;
+    return this.index.get(id) ?? -1;
+  }
+
+  /**
+   * Sets the mass of body `id`: finite and > 0 for a massive body, exactly 0 for a test particle.
+   * Throws RangeError (changing nothing) for an invalid value or an unknown id.
+   */
+  setMass(id: number, kg: number): void {
+    const i = this.require(id);
+    if (this.kind[i] === Kind.Test) {
+      if (kg !== 0) throw new RangeError(`a test particle must have mass 0, got ${kg}`);
+    } else if (!(Number.isFinite(kg) && kg > 0)) {
+      throw new RangeError(`mass must be finite and > 0, got ${kg}`);
+    }
+    this.mass[i] = kg;
+    this.invalidate();
+  }
+
+  /** Sets the radius of body `id` (finite, >= 0). Throws RangeError (changing nothing) otherwise. */
+  setRadius(id: number, m: number): void {
+    const i = this.require(id);
+    if (!(Number.isFinite(m) && m >= 0)) throw new RangeError(`radius must be finite and >= 0, got ${m}`);
+    this.radius[i] = m;
+    this.invalidate();
+  }
+
+  /** Sets the velocity of body `id` (finite components). Throws RangeError (changing nothing) otherwise. */
+  setVelocity(id: number, vx: number, vy: number, vz: number): void {
+    const i = this.require(id);
+    if (!(Number.isFinite(vx) && Number.isFinite(vy) && Number.isFinite(vz))) {
+      throw new RangeError(`velocity must be finite, got (${vx}, ${vy}, ${vz})`);
+    }
+    this.vx[i] = vx;
+    this.vy[i] = vy;
+    this.vz[i] = vz;
+    this.invalidate();
   }
 
   /** Marks the cached accelerations stale. Call after writing positions, masses or kinds directly. */
@@ -106,10 +144,12 @@ export class BodyState {
   removeAt(i: number): void {
     if (i < 0 || i >= this.count) throw new RangeError(`index ${i} out of range [0, ${this.count})`);
     const last = --this.count;
+    this.index.delete(this.id[i]);
     if (i !== last) {
       for (const f of F64_FIELDS) this[f][i] = this[f][last];
       this.kind[i] = this.kind[last];
       this.id[i] = this.id[last];
+      this.index.set(this.id[i], i);
     }
     this.accValid = false;
   }
@@ -127,10 +167,17 @@ export class BodyState {
     c.kind.set(this.kind.subarray(0, this.count));
     c.id.set(this.id.subarray(0, this.count));
     c.count = this.count;
+    for (const [id, i] of this.index) c.index.set(id, i);
     c.nextId = this.nextId;
     c.accValid = this.accValid;
     c.accSoftening = this.accSoftening;
     return c;
+  }
+
+  private require(id: number): number {
+    const i = this.indexOf(id);
+    if (i < 0) throw new RangeError(`no body with id ${id}`);
+    return i;
   }
 
   private grow(capacity: number): void {

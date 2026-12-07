@@ -9,8 +9,8 @@ These items came up in code reviews and were deferred on purpose. Fold each one 
 
 ## M3/M4 (carried over from M2)
 
-- **Invalidation:** every external write to positions, masses or kinds (for example `setBodyProps`) must call `state.invalidate()`. Consider setters on `BodyState`.
-- **Lookups:** `indexOf` is O(n). Add an id → index map if UI commands by id become frequent.
+- **Invalidation:** done in M4 for edits: `BodyState.setMass`/`setRadius`/`setVelocity` validate and call `invalidate()`. Any other external write to positions, masses or kinds must still call it.
+- **Lookups:** done in M4: `BodyState` keeps an id → index `Map`, so `indexOf` is O(1).
 - **`computeParents`:** O(n²) `Math.hypot`. Run it a few times per second, not every frame. Possible optimization: compare squared distances against cached hill².
 - **Profiling:** cache `G * mass[j]` in gravity only if profiling shows it matters.
 - **Benchmark:** add a gravity-kernel benchmark to CI (design §6).

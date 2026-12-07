@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { mulberry32 } from './rng';
 import { BodyState, Kind } from './state';
 
 const body = (x: number, mass = 1) => ({ x, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass, radius: 1 });
@@ -109,5 +110,129 @@ describe('BodyState', () => {
     expect(s.count).toBe(0);
     s.add({ ...body(0), radius: 0 });
     expect(s.count).toBe(1);
+  });
+
+  describe('setters', () => {
+    /** Every per-body field of the body, to check that a rejected write changed nothing. */
+    const fields = (s: BodyState, id: number) => {
+      const i = s.indexOf(id);
+      return [s.x[i], s.y[i], s.z[i], s.vx[i], s.vy[i], s.vz[i], s.mass[i], s.radius[i], s.kind[i], s.count];
+    };
+    const setup = () => {
+      const s = new BodyState();
+      s.add(body(0, 10));
+      const id = s.add({ x: 1, y: 2, z: 3, vx: 4, vy: 5, vz: 6, mass: 7, radius: 8 });
+      const dust = s.add({ ...body(9, 0), kind: Kind.Test });
+      s.accValid = true;
+      return { s, id, dust };
+    };
+
+    it('setMass changes the mass and invalidates', () => {
+      const { s, id, dust } = setup();
+      s.setMass(id, 42);
+      expect(s.mass[s.indexOf(id)]).toBe(42);
+      expect(s.accValid).toBe(false);
+      s.accValid = true;
+      s.setMass(dust, 0);
+      expect(s.mass[s.indexOf(dust)]).toBe(0);
+      expect(s.accValid).toBe(false);
+    });
+
+    it('setRadius changes the radius and invalidates', () => {
+      const { s, id } = setup();
+      s.setRadius(id, 0);
+      expect(s.radius[s.indexOf(id)]).toBe(0);
+      expect(s.accValid).toBe(false);
+      s.setRadius(id, 6.371e6);
+      expect(s.radius[s.indexOf(id)]).toBe(6.371e6);
+    });
+
+    it('setVelocity changes the velocity and invalidates', () => {
+      const { s, id } = setup();
+      s.setVelocity(id, -1, -2, -3);
+      const i = s.indexOf(id);
+      expect([s.vx[i], s.vy[i], s.vz[i]]).toEqual([-1, -2, -3]);
+      expect(s.accValid).toBe(false);
+    });
+
+    it('reject invalid values and leave the state unchanged', () => {
+      const { s, id, dust } = setup();
+      const before = fields(s, id);
+      const beforeDust = fields(s, dust);
+      for (const kg of [0, -1, NaN, Infinity]) expect(() => s.setMass(id, kg), `mass ${kg}`).toThrow(RangeError);
+      // A test particle exerts no gravity, so its mass must stay 0.
+      for (const kg of [1, -1, NaN]) expect(() => s.setMass(dust, kg), `test mass ${kg}`).toThrow(RangeError);
+      for (const m of [-1, NaN, Infinity]) expect(() => s.setRadius(id, m), `radius ${m}`).toThrow(RangeError);
+      for (const bad of [NaN, Infinity, -Infinity]) {
+        expect(() => s.setVelocity(id, bad, 0, 0)).toThrow(RangeError);
+        expect(() => s.setVelocity(id, 0, bad, 0)).toThrow(RangeError);
+        expect(() => s.setVelocity(id, 0, 0, bad)).toThrow(RangeError);
+      }
+      expect(fields(s, id)).toEqual(before);
+      expect(fields(s, dust)).toEqual(beforeDust);
+      expect(s.accValid).toBe(true);
+    });
+
+    it('reject unknown and removed ids', () => {
+      const { s, id } = setup();
+      s.removeById(id);
+      s.accValid = true;
+      for (const bad of [id, 999, -1, 0.5]) {
+        expect(() => s.setMass(bad, 1)).toThrow(RangeError);
+        expect(() => s.setRadius(bad, 1)).toThrow(RangeError);
+        expect(() => s.setVelocity(bad, 0, 0, 0)).toThrow(RangeError);
+      }
+      expect(s.accValid).toBe(true);
+    });
+  });
+
+  it('indexOf matches a linear scan through random adds, removals, swaps and clones', () => {
+    const rng = mulberry32(12345);
+    const scan = (s: BodyState, id: number) => {
+      for (let i = 0; i < s.count; i++) if (s.id[i] === id) return i;
+      return -1;
+    };
+    let s = new BodyState(2);
+    const everAdded: number[] = [];
+    const mismatches: string[] = [];
+    for (let op = 0; op < 1500; op++) {
+      const r = rng.next();
+      if (r < 0.5 || s.count === 0) {
+        everAdded.push(s.add(body(op)));
+      } else if (r < 0.7) {
+        s.removeAt(Math.floor(rng.next() * s.count));
+      } else if (r < 0.9) {
+        s.removeById(everAdded[Math.floor(rng.next() * everAdded.length)]);
+      } else if (r < 0.95) {
+        // Removing the last body takes the no-swap branch.
+        s.removeAt(s.count - 1);
+      } else {
+        s = s.clone();
+      }
+      // Collected rather than asserted per id: millions of expect() calls would take a minute.
+      for (const id of everAdded) if (s.indexOf(id) !== scan(s, id)) mismatches.push(`op ${op}: id ${id}`);
+      for (let i = 0; i < s.count; i++) if (s.indexOf(s.id[i]) !== i) mismatches.push(`op ${op}: index ${i}`);
+    }
+    expect(mismatches.slice(0, 5)).toEqual([]);
+    expect(everAdded.length).toBeGreaterThan(500);
+    expect(s.indexOf(0)).toBe(-1);
+    expect(s.indexOf(everAdded[everAdded.length - 1] + 1)).toBe(-1);
+  });
+
+  it('clone keeps the id map, and the copies stay independent', () => {
+    const s = new BodyState();
+    const a = s.add(body(1));
+    const b = s.add(body(2));
+    const c = s.add(body(3));
+    s.removeById(a);
+    const k = s.clone();
+    expect(k.indexOf(a)).toBe(-1);
+    expect(k.indexOf(b)).toBe(s.indexOf(b));
+    expect(k.indexOf(c)).toBe(s.indexOf(c));
+    k.removeById(c);
+    expect(k.indexOf(c)).toBe(-1);
+    expect(s.indexOf(c)).toBe(0);
+    k.setMass(b, 5);
+    expect(s.mass[s.indexOf(b)]).toBe(1);
   });
 });
