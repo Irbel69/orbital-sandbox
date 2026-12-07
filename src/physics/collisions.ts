@@ -1,3 +1,4 @@
+import { sweepPairs } from './broadphase';
 import { BodyState, Kind } from './state';
 
 export interface CollisionEvent {
@@ -21,7 +22,8 @@ interface Contact {
 
 /**
  * Finds every pair that touches during the coming step of length `dt`, assuming straight-line
- * relative motion (a swept test, so fast bodies cannot tunnel through each other).
+ * relative motion (a swept test, so fast bodies cannot tunnel through each other). Candidate pairs
+ * come from the sort-and-sweep broadphase (`sweepPairs`), so the cost is O(n log n + candidates).
  * Massive + massive pairs merge; a test particle that touches a massive body is removed.
  * Pairs are processed in order of first contact, so the earliest contacts merge first.
  * Returns one event per merge; every event's `survivorId` is the body that survives the whole pass
@@ -32,6 +34,21 @@ interface Contact {
  * the momentum exactly.
  */
 export function resolveCollisions(s: BodyState, dt: number): CollisionEvent[] {
+  const contacts: Contact[] = [];
+  sweepPairs(s, dt, (a, b) => {
+    const i = Math.min(a, b), j = Math.max(a, b);
+    const tc = contactTime(s, i, j, dt);
+    if (tc >= 0) contacts.push({ i, j, tc });
+  });
+  return resolveContacts(s, contacts);
+}
+
+/**
+ * The same as `resolveCollisions`, but tests every massive × massive and test × massive pair (O(N·M)).
+ * The reference the broadphase is tested against; not for production use.
+ * @internal
+ */
+export function resolveCollisionsBruteForce(s: BodyState, dt: number): CollisionEvent[] {
   const n = s.count;
   const { kind } = s;
   const contacts: Contact[] = [];
@@ -55,6 +72,16 @@ export function resolveCollisions(s: BodyState, dt: number): CollisionEvent[] {
       if (tc >= 0) contacts.push({ i, j, tc });
     }
   }
+  return resolveContacts(s, contacts);
+}
+
+/**
+ * Applies the contacts (pairs i < j) in order of first contact, ties broken by index, so the result
+ * depends only on the set of contacts and not on the order they were found in.
+ */
+function resolveContacts(s: BodyState, contacts: Contact[]): CollisionEvent[] {
+  const n = s.count;
+  const { kind } = s;
   if (contacts.length === 0) return [];
   contacts.sort((p, q) => p.tc - q.tc || p.i - q.i || p.j - q.j);
 

@@ -56,6 +56,12 @@ When a merge survivor is absorbed later in the same `resolveCollisions` pass, it
 - identical events and resulting state against the current brute-force path, on 200 random scenes of mixed massive and test bodies (seeded `Mulberry32`);
 - a benchmark-style test that a step at 2000 massive + 5000 test bodies is faster than brute force. Assert only a relative speedup (at least 3×) so CI timing doesn't make it flaky. Record the absolute times in the commit message.
 
+**Implemented as:** `sweepPairs(s, dt, visit)` in `broadphase.ts` builds the padded swept x interval of every body (padding 1e-9 of r + sweep length, plus 1e-12 of |x|: it only adds candidates, so a pair touching at the rounding limit is never dropped), sorts massive bodies and test particles **separately** by the minimum (scratch `Int32Array`s, grown like `gravity.ts`), sweeps massive × massive, and gets test × massive from a merge of the two sorted lists. Sorting the lists separately matters: in one shared list a cloud of 5000 debris overlapping in x would still be scanned pair by pair (O(N²) test–test skips) even though those pairs are never tested. `resolveCollisions` uses the broadphase; the old loops are kept as `resolveCollisionsBruteForce` (`@internal`, the test reference). Both feed `resolveContacts`, which sorts contacts by (tc, i, j), so the result does not depend on discovery order.
+
+Tests (`broadphase.test.ts`): every pair is visited once (including a test–massive pair with identical interval keys, which exactly one of the two merge passes must claim), never test–test, and every pair that touches is a candidate (200 scenes); events and full state equal brute force on 200 seeded scenes (some on a grid with exact ties, some at rest), asserted non-vacuous (>500 merges, >100 removals, >20 multi-merge survivors).
+
+**Deviation:** the benchmark times the **collision pass**, not a whole step. A whole step at 2000 + 5000 is dominated by O(M² + N·M) gravity (three force evaluations), so no collision broadphase can make it 3× faster. Measured on the dev machine (best of 3): brute force 498 ms, sort-and-sweep 13.4 ms (37×). Gravity remains the bottleneck for the '2000 massive' target (see review-followups).
+
 **Commit:** `perf(physics): sort-and-sweep collision broadphase`
 
 ## Task 3: Trajectory prediction (`src/physics/predict.ts`)
