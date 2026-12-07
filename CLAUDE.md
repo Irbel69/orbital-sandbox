@@ -35,7 +35,7 @@ npm run build       # tsc + vite build; copies legacy/ to dist/legacy/
   - Bloom: `EffectComposer` → `UnrealBloomPass` (threshold 1, so only the Sun) → `OutputPass` (ACES, sRGB).
   - Pure render math (`orientation`, `sky`, `declutter`, `labels`, `picking`, `rings`, `trails`, `cameraMath`) is unit-tested.
 - `public/textures/`: Solar System Scope textures, CC BY 4.0. Keep `ATTRIBUTION.md` in sync, including any change made to a file (the 4k sky is resized).
-- `src/ui/`: React HUD (the inspector comes in M4); never touches the scene per frame, only calls `SceneView` setters. `App` keeps controls in refs plus state.
+- `src/ui/`: React HUD; never touches the scene per frame. UI state lives in a zustand store (`store.ts`) that `App` bridges with `SimClient` and `SceneView`.
 
 ## Conventions
 

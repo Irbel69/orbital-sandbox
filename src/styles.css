@@ -3,18 +3,29 @@ canvas.viewport { display: block; width: 100vw; height: 100vh; touch-action: non
 canvas.viewport:active { cursor: grabbing; }
 .hud { position: fixed; inset: 0; pointer-events: none; color: #dfe6f3;
   font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.hud a, .hud button { pointer-events: auto; }
+.hud a, .hud button, .hud input, .hud select, .hud summary { pointer-events: auto; }
+.hud :focus-visible { outline: 2px solid #8fb3ff; outline-offset: 2px; }
+.hud button { font: inherit; color: inherit; cursor: pointer; }
+.panel { pointer-events: auto; background: rgba(12, 16, 26, 0.72); border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.num { font-variant-numeric: tabular-nums; }
 .hud-top { position: absolute; top: 12px; left: 16px; letter-spacing: 0.04em; }
 .hud-top a { color: #8fb3ff; }
-.hud-bottom { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
-  display: flex; gap: 12px; align-items: center; padding: 8px 14px; white-space: nowrap;
-  background: rgba(12, 16, 26, 0.72); border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 10px; backdrop-filter: blur(6px); }
-.hud-bottom button { background: rgba(255, 255, 255, 0.06); color: inherit; font: inherit; cursor: pointer;
-  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 4px 10px; }
-.hud-bottom button:hover, .hud-toggles button:hover { background: rgba(255, 255, 255, 0.14); }
+.timebar { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
+  display: flex; gap: 10px; align-items: center; padding: 8px 14px; white-space: nowrap;
+  font-variant-numeric: tabular-nums; }
+.timebar button { background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px; padding: 4px 10px; }
+.timebar button:hover, .hud-toggles button:hover { background: rgba(255, 255, 255, 0.14); }
+.timebar-play { min-width: 2.6em; }
+.timebar-play[aria-pressed="true"] { border-color: rgba(255, 184, 107, 0.6); color: #ffb86b; }
+.timebar-slider { width: 200px; margin: 0; accent-color: #8fb3ff; cursor: pointer; }
+.timebar-warp { min-width: 6.5em; text-align: right; }
+.timebar-warp.is-paused { opacity: 0.5; }
+.timebar-sep { width: 1px; align-self: stretch; background: rgba(255, 255, 255, 0.12); }
+.timebar-focus { opacity: 0.7; }
 .hud-toggles { position: absolute; top: 10px; right: 16px; display: flex; gap: 6px; }
-.hud-toggles button { background: rgba(12, 16, 26, 0.72); color: inherit; font: inherit; font-size: 12px; cursor: pointer;
+.hud-toggles button { background: rgba(12, 16, 26, 0.72); font-size: 12px;
   border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 3px 9px; opacity: 0.6; }
 .hud-toggles button[aria-pressed="true"] { opacity: 1; border-color: rgba(143, 179, 255, 0.55); }
 .hud-warn { color: #ffb86b; }

@@ -25,7 +25,7 @@ From the final M2 review:
 - **Interpolation chord at high warp:** linear blending between frames cuts the chord of the orbit; at 1 yr/s the Moon visibly wobbles around Earth. Options: interpolate relative to the parent, or Hermite with velocities in the frame.
 - **Minimum on-screen radius:** done in M3: 3 px radius (`MIN_RADIUS_PX`), a 6 px diameter; design §4 now says "diameter".
 - **Resize and DPR:** use a `ResizeObserver` on the canvas instead of `window.resize`, and react to `devicePixelRatio` changes (moving between monitors, browser zoom).
-- **HUD accessibility:** partly done in M3: `title`s (with keys) on every button, `aria-pressed` on the display toggles, and a clearer hint line ("< > speed"). Still open: `aria-pressed` on Pause, a `:focus-visible` style, a layout for narrow screens.
+- **HUD accessibility:** partly done in M3: `title`s (with keys) on every button, `aria-pressed` on the display toggles, and a clearer hint line ("< > speed"). Done in M4: `aria-pressed` on Pause and a `:focus-visible` style. Still open: a layout for narrow screens.
 - **Touch:** pinch to zoom (two pointers); the controller currently ignores the second pointer.
 
 ## M4 (inspector)
@@ -35,7 +35,7 @@ From the final M2 review:
 - **Display rules:** done in M4 (`src/sim/inspect.ts`): hyperbolic true anomaly in (−π, π]; ω is NaN ("—") when e < 1e-6, and the anomaly is then the argument of latitude.
 - **Hill radius:** done in M4: capped at d/2 (`computeParents`). The Eggleton Roche lobe would be more accurate for very unequal close binaries if it ever matters.
 - **Test particles:** they have no Hill parent. Add a `parentOf` that classifies any body against the computed Hill radii, and return the hill array so the UI can draw the spheres.
-- **Achieved-warp readout:** smooth it with a moving average. `nextWarp` from off-ladder values should snap to the nearest rung (for the slider).
+- **Achieved-warp readout:** done in M4: an EMA (α = 0.3) in the store, restarted on warp and pause changes. `nextWarp` moves an off-ladder warp to the nearest rung in the direction.
 
 ## M5 and M6 (collisions, scenarios)
 
@@ -54,6 +54,6 @@ These go to M4 (performance and polish):
 
 - **Trail uploads:** use `addUpdateRange` for the live vertex only. Skip the upload when nothing changed (including while paused). Stop rewriting colours once the buffer is full. Add a `lastInto(out)` method to avoid the per-frame tuple.
 - **Sky texture retry:** the sky is requested only once, in the constructor. Request it again in `setBodies` if it failed.
-- **Keys:** apply the modifier check to Space as well, so Ctrl+Space doesn't pause. Consider matching `e.key` for L/T/R so layouts like Dvorak follow the printed letter.
+- **Keys:** done in M4 (`src/ui/keys.ts`): the modifier check covers Space, and every key is matched by `e.key`.
 - **Label declutter:** it compares anchor points, not text boxes, so the Earth and Moon labels can touch. Use label box extents.
 - **Trail mode label:** the "Sun" name for the star trail frame should become "Star" once multi-star scenarios exist.

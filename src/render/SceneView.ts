@@ -105,6 +105,11 @@ export class SceneView {
   private origin: Vec3 = [0, 0, 0];
   private focusId: number | null = null;
   private flight: Flight | null = null;
+  /**
+   * Called when the focus changes: `setView`, `focusOn` (also from a canvas click or a label) and the
+   * fallback focus when the focused body vanished. Not called by `setBodies`, which only clears it.
+   */
+  onFocusChange: ((id: number) => void) | null = null;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
@@ -190,10 +195,12 @@ export class SceneView {
 
   /** Jump (no animation) to a focus and distance, for example after loading a scenario. */
   setView(focusId: number, distance: number): void {
+    const changed = focusId !== this.focusId;
     this.focusId = focusId;
     this.flight = null;
     this.controller.distance = distance;
     this.controller.minDistance = 1.5 * (this.infos.get(focusId)?.radius ?? 1);
+    if (changed) this.onFocusChange?.(focusId);
   }
 
   /** Fly to a body: the origin blends to it and the distance log-interpolates over FLY_MS. */
@@ -209,6 +216,7 @@ export class SceneView {
     };
     this.focusId = id;
     this.controller.minDistance = 1.5 * info.radius;
+    this.onFocusChange?.(id);
   }
 
   focusName(): string {
@@ -288,6 +296,7 @@ export class SceneView {
   }
 
   dispose(): void {
+    this.onFocusChange = null;
     this.controller.dispose();
     this.clearBodies();
     this.sphere.dispose();

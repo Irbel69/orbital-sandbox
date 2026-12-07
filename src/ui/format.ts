@@ -31,11 +31,21 @@ export function formatWarp(warp: number): string {
 
 export const WARP_STEPS: readonly number[] = [1, 60, 3600, 6 * 3600, DAY, 7 * DAY, 30 * DAY, YEAR, 10 * YEAR];
 
-/** The next rung of the warp ladder in direction `dir`, from the highest rung not above `current`. */
+/** A warp within this relative distance of a rung counts as that rung (slider snapping and stepping). */
+export const WARP_SNAP = 0.03;
+
+/**
+ * The next rung of the warp ladder in direction `dir`. A warp within ±WARP_SNAP of a rung steps from that
+ * rung; any other (off-ladder, from the slider) moves to the nearest rung in the direction, so "slower"
+ * from 2 d/s is 1 d/s. Clamped at both ends.
+ */
 export function nextWarp(current: number, dir: 1 | -1): number {
-  let i = 0;
-  for (let k = 0; k < WARP_STEPS.length; k++) if (WARP_STEPS[k] <= current) i = k;
-  return WARP_STEPS[Math.min(WARP_STEPS.length - 1, Math.max(0, i + dir))];
+  const last = WARP_STEPS.length - 1;
+  const on = WARP_STEPS.findIndex((r) => Math.abs(current / r - 1) <= WARP_SNAP);
+  if (on >= 0) return WARP_STEPS[Math.min(last, Math.max(0, on + dir))];
+  if (dir > 0) return WARP_STEPS.find((r) => r > current) ?? WARP_STEPS[last];
+  for (let k = last; k >= 0; k--) if (WARP_STEPS[k] < current) return WARP_STEPS[k];
+  return WARP_STEPS[0];
 }
 
 const J2000_MS = Date.UTC(2000, 0, 1, 12, 0, 0);

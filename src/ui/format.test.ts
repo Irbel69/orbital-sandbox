@@ -35,6 +35,19 @@ describe('format', () => {
     expect(nextWarp(5000, 1)).toBe(6 * 3600);
   });
 
+  it('moves an off-ladder warp to the nearest rung in the direction, treating ±3% as on the rung', () => {
+    expect(nextWarp(5000, -1)).toBe(3600); // was 60: it stepped down from the rung below
+    expect(nextWarp(2 * DAY, 1)).toBe(7 * DAY);
+    expect(nextWarp(2 * DAY, -1)).toBe(DAY);
+    expect(nextWarp(DAY * 1.02, 1)).toBe(7 * DAY);
+    expect(nextWarp(DAY * 0.98, -1)).toBe(6 * 3600);
+    expect(nextWarp(DAY * 0.98, 1)).toBe(7 * DAY);
+    expect(nextWarp(DAY * 1.05, -1)).toBe(DAY);
+    expect(nextWarp(0.5, -1)).toBe(1);
+    expect(nextWarp(1e12, 1)).toBe(10 * YEAR);
+    expect(nextWarp(1e12, -1)).toBe(10 * YEAR);
+  });
+
   it('formats the simulated date from J2000', () => {
     expect(formatDate(0)).toBe('2000-01-01 12:00 UTC');
     expect(formatDate(DAY)).toBe('2000-01-02 12:00 UTC');

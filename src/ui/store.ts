@@ -1,0 +1,143 @@
+import { useStore } from 'zustand';
+import { createStore, type StoreApi } from 'zustand/vanilla';
+import { DAY } from '../physics/constants';
+import type { ScaleMode, TrailFrame } from '../render/SceneView';
+import type { HierarchyEntry, InspectData } from '../sim/inspect';
+import type { BodyInfo } from '../sim/protocol';
+import { nextWarp } from './format';
+import { smoothAchieved, snapWarp } from './warp';
+
+export const INITIAL_WARP = DAY;
+
+export interface Display {
+  labels: boolean;
+  trails: TrailFrame;
+  scale: ScaleMode;
+}
+
+const INITIAL_DISPLAY: Display = { labels: true, trails: 'star', scale: 'visual' };
+const NEXT_TRAILS: Record<TrailFrame, TrailFrame> = { off: 'star', star: 'focus', focus: 'off' };
+
+/**
+ * UI state. React components read it with `useSim`; `App` mirrors it into `SimClient` and `SceneView`
+ * (subscribing to changes) and feeds it from them at no more than 4 Hz, so no React render runs per frame.
+ */
+export interface SimState {
+  /** Requested simulated seconds per real second (snapped to a ladder rung within ±3%). */
+  warp: number;
+  paused: boolean;
+  /** EMA of the achieved warp; null while paused and until the first sample after a warp or pause change. */
+  achievedWarp: number | null;
+  /** Simulated seconds since J2000. */
+  time: number;
+  /** The body the camera follows. */
+  focusId: number | null;
+  /** The body in the inspector. A focus change selects the body too. */
+  selectedId: number | null;
+  display: Display;
+  /** Static data of every body of the loaded scenario (bodies removed later stay listed). */
+  bodies: ReadonlyMap<number, BodyInfo>;
+  /** Massive bodies and their parents, children ordered by distance (as the worker sends them). */
+  hierarchy: readonly HierarchyEntry[];
+  /** Live data for the selected body, or null until it arrives. */
+  inspect: InspectData | null;
+  error: string | null;
+
+  setWarp(warp: number): void;
+  stepWarp(dir: 1 | -1): void;
+  togglePause(): void;
+  /** A 4 Hz sample of the latest frame. An achieved warp ≤ 0 (paused or idle frame) is not a sample. */
+  setStats(time: number, achievedWarp: number): void;
+  setDisplay(change: Partial<Display>): void;
+  toggleLabels(): void;
+  cycleTrails(): void;
+  toggleScale(): void;
+  /** A scenario loaded: new bodies, focus and selection on the initial body, no hierarchy or inspection yet. */
+  loaded(bodies: readonly BodyInfo[], focusId: number): void;
+  /** Focus (and select) a body: from the UI, or reported by `SceneView` (click, label, fallback focus). */
+  focus(id: number): void;
+  select(id: number | null): void;
+  receiveHierarchy(entries: readonly HierarchyEntry[]): void;
+  /**
+   * An inspect message. Data for another body than the selected one is stale and ignored. Null means the
+   * selected body is gone, unless `present(selectedId)` says it is still in the frames: then the null is
+   * a stale reply to an earlier deselect, and is ignored.
+   */
+  receiveInspect(data: InspectData | null, present: (id: number) => boolean): void;
+  bodyRemoved(id: number): void;
+  /** Keeps the first error: later ones are usually consequences. */
+  setError(message: string): void;
+}
+
+export function createSimStore(): StoreApi<SimState> {
+  return createStore<SimState>()((set, get) => ({
+    warp: INITIAL_WARP,
+    paused: false,
+    achievedWarp: null,
+    time: 0,
+    focusId: null,
+    selectedId: null,
+    display: INITIAL_DISPLAY,
+    bodies: new Map(),
+    hierarchy: [],
+    inspect: null,
+    error: null,
+
+    setWarp: (warp) => {
+      const w = snapWarp(warp);
+      if (w !== get().warp) set({ warp: w, achievedWarp: null });
+    },
+    stepWarp: (dir) => get().setWarp(nextWarp(get().warp, dir)),
+    togglePause: () => set((s) => ({ paused: !s.paused, achievedWarp: null })),
+    setStats: (time, achieved) =>
+      set((s) => ({
+        time,
+        achievedWarp: s.paused || !(achieved > 0) ? s.achievedWarp : smoothAchieved(s.achievedWarp, achieved),
+      })),
+    setDisplay: (change) => set((s) => ({ display: { ...s.display, ...change } })),
+    toggleLabels: () => get().setDisplay({ labels: !get().display.labels }),
+    cycleTrails: () => get().setDisplay({ trails: NEXT_TRAILS[get().display.trails] }),
+    toggleScale: () => get().setDisplay({ scale: get().display.scale === 'real' ? 'visual' : 'real' }),
+    loaded: (bodies, focusId) =>
+      set({
+        bodies: new Map(bodies.map((b) => [b.id, b])),
+        focusId,
+        selectedId: focusId,
+        hierarchy: [],
+        inspect: null,
+      }),
+    focus: (id) => {
+      const s = get();
+      if (id === s.focusId && id === s.selectedId) return;
+      set({ focusId: id, selectedId: id, inspect: id === s.selectedId ? s.inspect : null });
+    },
+    select: (id) => {
+      if (id !== get().selectedId) set({ selectedId: id, inspect: null });
+    },
+    receiveHierarchy: (entries) => set({ hierarchy: entries }),
+    receiveInspect: (data, present) => {
+      const sel = get().selectedId;
+      if (data) {
+        if (data.id === sel) set({ inspect: data });
+      } else if (sel !== null && !present(sel)) {
+        set({ selectedId: null, inspect: null });
+      }
+    },
+    bodyRemoved: (id) =>
+      set((s) => ({
+        hierarchy: s.hierarchy.filter(([b]) => b !== id),
+        ...(s.selectedId === id ? { selectedId: null, inspect: null } : {}),
+      })),
+    setError: (message) => {
+      if (get().error === null) set({ error: message });
+    },
+  }));
+}
+
+/** The app's store. */
+export const simStore = createSimStore();
+
+/** React hook: a slice of the app's store; the component re-renders when the slice changes. */
+export function useSim<T>(selector: (s: SimState) => T): T {
+  return useStore(simStore, selector);
+}

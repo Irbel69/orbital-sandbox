@@ -1,20 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { SceneView, type ScaleMode, type TrailFrame } from './render/SceneView';
+import { useEffect, useRef, useState } from 'react';
+import { SceneView } from './render/SceneView';
 import { SimClient } from './sim/client';
-import { nextWarp } from './ui/format';
-import { Hud, type HudState } from './ui/Hud';
+import type { FrameSnapshot } from './sim/protocol';
+import { Hud } from './ui/Hud';
+import { keyAction, type KeyAction } from './ui/keys';
+import { simStore, useSim, type Display, type SimState } from './ui/store';
+import { TimeBar } from './ui/TimeBar';
 
-const INITIAL_WARP = 86_400; // 1 day per second
 const HUD_REFRESH_MS = 250;
 const NO_WEBGL = 'WebGL is not available in this browser.';
-const INITIAL_DISPLAY: Display = { labels: true, trails: 'star', scale: 'visual' };
-const NEXT_TRAILS: Record<TrailFrame, TrailFrame> = { off: 'star', star: 'focus', focus: 'off' };
-
-interface Display {
-  labels: boolean;
-  trails: TrailFrame;
-  scale: ScaleMode;
-}
 
 /** three.js needs WebGL 2. Probed once, on a throwaway canvas, before the scene is built. */
 function hasWebGL2(): boolean {
@@ -25,52 +19,88 @@ function hasWebGL2(): boolean {
   }
 }
 
+function applyDisplay(view: SceneView, d: Display): void {
+  view.showLabels = d.labels;
+  view.trailFrame = d.trails;
+  view.scaleMode = d.scale;
+}
+
+/** True if the frame contains body `id` (O(n), called at most a few times per second). */
+function frameHas(frame: FrameSnapshot | null, id: number): boolean {
+  return frame !== null && frame.ids.includes(id);
+}
+
+const KEY_HANDLERS: Record<KeyAction, (s: SimState) => void> = {
+  pause: (s) => s.togglePause(),
+  slower: (s) => s.stepWarp(-1),
+  faster: (s) => s.stepWarp(1),
+  labels: (s) => s.toggleLabels(),
+  trails: (s) => s.cycleTrails(),
+  scale: (s) => s.toggleScale(),
+};
+
+/**
+ * Bridges the store with the simulation worker (`SimClient`) and the 3D view (`SceneView`): store changes
+ * become worker commands and view setters; worker messages, view focus changes and a 4 Hz frame sample go
+ * into the store. The render loop runs outside React.
+ */
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const clientRef = useRef<SimClient | null>(null);
-  const viewRef = useRef<SceneView | null>(null);
-  const controlRef = useRef({ warp: INITIAL_WARP, paused: false });
-  const displayRef = useRef<Display>({ ...INITIAL_DISPLAY });
-  const [hud, setHud] = useState<HudState>({
-    time: 0, warp: INITIAL_WARP, achievedWarp: 0, paused: false, focusName: '', ...INITIAL_DISPLAY,
-  });
   const [webgl] = useState(hasWebGL2);
-  const [error, setError] = useState<string | null>(webgl ? null : NO_WEBGL);
+  const storeError = useSim((s) => s.error);
+  const error = webgl ? storeError : NO_WEBGL;
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !webgl) return;
+    const store = simStore;
     let view: SceneView;
     try {
       view = new SceneView(canvas);
     } catch (err) {
-      // The probe passed but the renderer still failed (for example a blocklisted GPU). Reported from a
-      // microtask: react-hooks/set-state-in-effect forbids a synchronous setState in the effect body.
+      // The probe passed but the renderer still failed (for example a blocklisted GPU).
       console.error(err);
-      queueMicrotask(() => setError(NO_WEBGL));
+      store.getState().setError(NO_WEBGL);
       return;
     }
-    const display = displayRef.current;
-    view.showLabels = display.labels;
-    view.trailFrame = display.trails;
-    view.scaleMode = display.scale;
-    viewRef.current = view;
+    applyDisplay(view, store.getState().display);
     // Set by the cleanup. A terminated worker can still have a message in flight, and StrictMode runs this
     // effect twice, so nothing below may touch the view after it was disposed.
     let disposed = false;
     const client = new SimClient();
-    clientRef.current = client;
+    view.onFocusChange = (id) => {
+      if (!disposed) store.getState().focus(id);
+    };
     client.onLoaded = (msg) => {
       if (disposed) return;
       view.setBodies(msg.bodies);
+      // setView reports the focus to the store before `loaded`, so the store's focus change finds the view
+      // already there (focusOn returns early) instead of starting a flight.
       view.setView(msg.initialFocusId, msg.initialDistance);
+      store.getState().loaded(msg.bodies, msg.initialFocusId);
+      // `load` cleared the worker's selection, and a select sent before it got no reply.
+      client.send({ type: 'select', id: store.getState().selectedId });
     };
     client.onError = (message) => {
-      if (!disposed) setError(`Simulation error: ${message}`);
+      if (!disposed) store.getState().setError(`Simulation error: ${message}`);
     };
+    client.onHierarchy = (entries) => store.getState().receiveHierarchy(entries);
+    client.onInspect = (data) => store.getState().receiveInspect(data, (id) => frameHas(client.latest, id));
+    client.onBodyRemoved = (id) => store.getState().bodyRemoved(id);
+
+    const unsubscribe = store.subscribe((s, prev) => {
+      if (disposed) return;
+      if (s.warp !== prev.warp) client.send({ type: 'setWarp', warp: s.warp });
+      if (s.paused !== prev.paused) client.send({ type: 'setPaused', paused: s.paused });
+      if (s.display !== prev.display) applyDisplay(view, s.display);
+      if (s.selectedId !== prev.selectedId) client.send({ type: 'select', id: s.selectedId });
+      if (s.focusId !== prev.focusId && s.focusId !== null) view.focusOn(s.focusId);
+    });
+
+    const initial = store.getState();
     client.send({ type: 'load', scenario: 'solar-system' });
-    client.send({ type: 'setWarp', warp: controlRef.current.warp });
-    client.send({ type: 'setPaused', paused: controlRef.current.paused });
+    client.send({ type: 'setWarp', warp: initial.warp });
+    client.send({ type: 'setPaused', paused: initial.paused });
     client.send({ type: 'setHidden', hidden: document.hidden });
 
     let raf = 0;
@@ -85,14 +115,11 @@ export function App() {
 
     const hudTimer = setInterval(() => {
       const latest = client.latest;
-      setHud({
-        time: latest?.time ?? 0,
-        achievedWarp: latest?.achievedWarp ?? 0,
-        warp: controlRef.current.warp,
-        paused: controlRef.current.paused,
-        focusName: view.focusName(),
-        ...displayRef.current,
-      });
+      if (!latest) return;
+      const s = store.getState();
+      s.setStats(latest.time, latest.achievedWarp);
+      // A safety net: a selected body missing from the frames is gone (merged or deleted).
+      if (s.selectedId !== null && !frameHas(latest, s.selectedId)) s.select(null);
     }, HUD_REFRESH_MS);
 
     const onResize = () => view.resize();
@@ -102,79 +129,42 @@ export function App() {
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       disposed = true;
+      unsubscribe();
       cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(hudTimer);
       window.removeEventListener('resize', onResize);
       client.dispose();
       view.dispose();
-      viewRef.current = null;
-      clientRef.current = null;
     };
   }, [webgl]);
 
-  const changeWarp = useCallback((dir: 1 | -1) => {
-    const c = controlRef.current;
-    c.warp = nextWarp(c.warp, dir);
-    clientRef.current?.send({ type: 'setWarp', warp: c.warp });
-    setHud((h) => ({ ...h, warp: c.warp }));
-  }, []);
-
-  const togglePause = useCallback(() => {
-    const c = controlRef.current;
-    c.paused = !c.paused;
-    clientRef.current?.send({ type: 'setPaused', paused: c.paused });
-    setHud((h) => ({ ...h, paused: c.paused }));
-  }, []);
-
-  /** Applies a display change to the view (if any) and the HUD. */
-  const setDisplay = useCallback((change: Partial<Display>) => {
-    const d = Object.assign(displayRef.current, change);
-    const view = viewRef.current;
-    if (view) {
-      view.showLabels = d.labels;
-      view.trailFrame = d.trails;
-      view.scaleMode = d.scale;
-    }
-    setHud((h) => ({ ...h, ...d }));
-  }, []);
-  const toggleLabels = useCallback(() => setDisplay({ labels: !displayRef.current.labels }), [setDisplay]);
-  const cycleTrails = useCallback(() => setDisplay({ trails: NEXT_TRAILS[displayRef.current.trails] }), [setDisplay]);
-  const toggleScale = useCallback(
-    () => setDisplay({ scale: displayRef.current.scale === 'real' ? 'visual' : 'real' }), [setDisplay],
-  );
-
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // A focused control handles its own keys. Space on a HUD button (focused after a click) activates that
-      // button natively, so toggling pause here too would fire twice, or pause when "Faster" was meant.
+      // A focused form field handles its own keys (the warp slider included).
       const target = e.target instanceof Element ? e.target : null;
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
-      if (e.code === 'Space' && target?.closest('button')) return;
-      if (e.code === 'Space') {
+      const action = keyAction(e);
+      if (!action) return;
+      if (action === 'pause') {
+        // Space on a focused button or summary (focused after a click) activates it natively; pausing here
+        // too would fire twice, or pause when "Faster" was meant.
+        if (target?.closest('button, summary, a')) return;
         e.preventDefault();
-        togglePause();
-      } else if (e.ctrlKey || e.metaKey || e.altKey) {
-        // Browser shortcuts (Ctrl+R reloads) are not ours.
-      } else if (e.key === ',' || e.key === '<') changeWarp(-1);
-      else if (e.key === '.' || e.key === '>') changeWarp(1);
-      else if (e.repeat) {
-        // A held toggle key would flicker.
-      } else if (e.code === 'KeyL') toggleLabels();
-      else if (e.code === 'KeyT') cycleTrails();
-      else if (e.code === 'KeyR') toggleScale();
+      }
+      KEY_HANDLERS[action](simStore.getState());
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [changeWarp, togglePause, toggleLabels, cycleTrails, toggleScale]);
+  }, []);
 
   return (
     <>
       <canvas ref={canvasRef} className="viewport" />
-      <Hud
-        state={hud} onSlower={() => changeWarp(-1)} onFaster={() => changeWarp(1)} onTogglePause={togglePause}
-        onToggleLabels={toggleLabels} onCycleTrails={cycleTrails} onToggleScale={toggleScale}
-      />
+      <div className="hud">
+        <Hud />
+        <TimeBar />
+      </div>
       {error && (
         <div className="error-overlay" role="alert">
           {error}
