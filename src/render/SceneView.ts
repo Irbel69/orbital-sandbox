@@ -10,6 +10,7 @@ import { displayRadius, logLerp, smoothstep, worldPerPixel } from './cameraMath'
 import { fallbackFocus } from './focus';
 import { OrbitController } from './OrbitController';
 import { pickBody, type PickCandidate } from './picking';
+import { skyRotation } from './sky';
 import { TextureCache } from './textures';
 
 /** Minimum on-screen radius in pixels ("visual" scale mode). */
@@ -20,6 +21,7 @@ const FOCUS_DISTANCE_RADII = 8;
 /** Star light: a PointLight without decay, so every planet is lit alike. Tuned by eye under ACES. */
 const LIGHT_INTENSITY = 3;
 const BLOOM = { strength: 1.2, radius: 0.6, threshold: 1.0 };
+const SKY_INTENSITY = 0.35;
 
 type Vec3 = [number, number, number];
 
@@ -74,6 +76,7 @@ export class SceneView {
     this.composer.addPass(this.renderPass);
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(this.outputPass);
+    this.loadSky();
     this.controller = new OrbitController(
       canvas,
       (x, y) => this.pickAndFocus(x, y),
@@ -199,6 +202,21 @@ export class SceneView {
     // No forceContextLoss(): React StrictMode unmounts and remounts the effect on the same canvas, and the
     // new renderer gets the same WebGL context back from getContext(). A lost context would stay lost.
     this.renderer.dispose();
+  }
+
+  /**
+   * Milky Way panorama as the background: 8k where the GPU takes it, else 2k. See `sky.ts` for the frame
+   * (galactic, loaded with flipY = false) and the rotation into the ecliptic world.
+   */
+  private loadSky(): void {
+    const file = this.renderer.capabilities.maxTextureSize >= 8192 ? '8k_stars_milky_way.jpg' : '2k_stars_milky_way.jpg';
+    const r = skyRotation();
+    const m = new THREE.Matrix4().set(r[0], r[1], r[2], 0, r[3], r[4], r[5], 0, r[6], r[7], r[8], 0, 0, 0, 0, 1);
+    this.scene.backgroundRotation.setFromRotationMatrix(m);
+    this.scene.backgroundIntensity = SKY_INTENSITY;
+    this.textures.request(file, (texture) => {
+      this.scene.background = texture;
+    }, { flipY: false, mapping: THREE.EquirectangularReflectionMapping });
   }
 
   private clearBodies(): void {

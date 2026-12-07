@@ -8,6 +8,7 @@ import type { TextureCache } from './textures';
 type Vec3 = [number, number, number];
 
 const CLOUD_RADIUS = 1.012;
+const ATMOSPHERE_RADIUS = 1.03;
 /** The cloud layer drifts eastwards relative to the ground: it spins this much faster than the body. */
 const CLOUD_SPIN_FACTOR = 1.1;
 /** Linear colour of a textured star. Above 1 on purpose, so the bloom pass picks it up. */
@@ -66,6 +67,40 @@ function maskEmissiveByDaylight(material: THREE.MeshStandardMaterial, sunDirView
     );
   };
 }
+
+/*
+ * Fresnel rim glow, brightest at the limb and on the day side. The log-depth chunks are required: the
+ * renderer uses a logarithmic depth buffer, and a shader without them writes linear depth, so the shell
+ * would be hidden by (or drawn over) the planet at the wrong places.
+ */
+const ATMOSPHERE_VERTEX = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+varying vec3 vNormalView;
+varying vec3 vViewDir;
+void main() {
+  vNormalView = normalize(normalMatrix * normal);
+  vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+  vViewDir = normalize(-mvPosition.xyz);
+  gl_Position = projectionMatrix * mvPosition;
+  #include <logdepthbuf_vertex>
+}`;
+
+const ATMOSPHERE_FRAGMENT = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+uniform vec3 uColor;
+uniform float uStrength;
+uniform vec3 uSunDirView;
+varying vec3 vNormalView;
+varying vec3 vViewDir;
+void main() {
+  #include <logdepthbuf_fragment>
+  vec3 n = normalize(vNormalView);
+  float rim = pow(1.0 - abs(dot(n, normalize(vViewDir))), 3.0);
+  float day = smoothstep(-0.3, 0.4, dot(n, uSunDirView));
+  gl_FragColor = vec4(uColor * uStrength * rim * day, 1.0);
+}`;
 
 export function createBodyVisual(info: BodyInfo, ctx: BodyVisualContext): BodyVisual {
   const style = styleFor(info.name);
@@ -133,6 +168,27 @@ export function createBodyVisual(info: BodyInfo, ctx: BodyVisualContext): BodyVi
     clouds = new THREE.Mesh(ctx.sphere, m);
     clouds.scale.setScalar(CLOUD_RADIUS);
     group.add(clouds);
+  }
+
+  // --- atmosphere --------------------------------------------------------------------------------------------
+  if (style.atmosphere && !info.star) {
+    const m = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(style.atmosphere.color) },
+        uStrength: { value: style.atmosphere.strength },
+        uSunDirView: sunDirView,
+      },
+      vertexShader: ATMOSPHERE_VERTEX,
+      fragmentShader: ATMOSPHERE_FRAGMENT,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      side: THREE.BackSide,
+      depthWrite: false,
+    });
+    disposables.push(m);
+    const shell = new THREE.Mesh(ctx.sphere, m);
+    shell.scale.setScalar(ATMOSPHERE_RADIUS);
+    group.add(shell);
   }
 
   // --- rings: in the equatorial plane, which has the pole's orientation but no spin ------------------------
