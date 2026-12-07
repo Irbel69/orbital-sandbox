@@ -83,4 +83,41 @@ describe('computeAccelerations', () => {
     computeAccelerations(s, 5);
     expect(s.accSoftening).toBe(5);
   });
+
+  it('matches a direct sum for interleaved massive bodies and test particles, with the cache reused', () => {
+    let seed = 5;
+    // Park–Miller generator (exact in doubles); rng.ts comes later in the plan.
+    const rng = { next: () => (seed = (seed * 16807) % 2147483647) / 2147483647 };
+    const s = new BodyState();
+    for (let k = 0; k < 60; k++) {
+      const test = rng.next() < 0.6;
+      s.add({
+        x: (rng.next() - 0.5) * 1e9, y: (rng.next() - 0.5) * 1e9, z: (rng.next() - 0.5) * 1e8,
+        vx: 0, vy: 0, vz: 0, mass: test ? 0 : 1e20 + rng.next() * 1e24, radius: 1,
+        kind: test ? Kind.Test : Kind.Massive,
+      });
+    }
+    const eps = 1e6;
+    // Run twice with different counts so any reused scratch buffers are exercised.
+    computeAccelerations(s, eps);
+    s.removeAt(7);
+    s.removeAt(3);
+    computeAccelerations(s, eps);
+    for (let i = 0; i < s.count; i++) {
+      let ax = 0, ay = 0, az = 0;
+      for (let j = 0; j < s.count; j++) {
+        if (j === i || s.kind[j] !== Kind.Massive) continue;
+        const dx = s.x[j] - s.x[i], dy = s.y[j] - s.y[i], dz = s.z[j] - s.z[i];
+        const r2 = dx * dx + dy * dy + dz * dz + eps * eps;
+        const f = (G * s.mass[j]) / (r2 * Math.sqrt(r2));
+        ax += f * dx;
+        ay += f * dy;
+        az += f * dz;
+      }
+      const scale = Math.hypot(ax, ay, az);
+      expect(scale).toBeGreaterThan(0);
+      // Measured worst case 7.5e-16 (summation order only).
+      expect(Math.hypot(s.ax[i] - ax, s.ay[i] - ay, s.az[i] - az) / scale).toBeLessThan(5e-15);
+    }
+  });
 });

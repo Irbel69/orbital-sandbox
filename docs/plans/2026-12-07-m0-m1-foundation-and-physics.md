@@ -868,6 +868,43 @@ describe('computeAccelerations', () => {
     computeAccelerations(s, 5);
     expect(s.accSoftening).toBe(5);
   });
+
+  it('matches a direct sum for interleaved massive bodies and test particles, with the cache reused', () => {
+    let seed = 5;
+    // Park–Miller generator (exact in doubles); rng.ts comes later in the plan.
+    const rng = { next: () => (seed = (seed * 16807) % 2147483647) / 2147483647 };
+    const s = new BodyState();
+    for (let k = 0; k < 60; k++) {
+      const test = rng.next() < 0.6;
+      s.add({
+        x: (rng.next() - 0.5) * 1e9, y: (rng.next() - 0.5) * 1e9, z: (rng.next() - 0.5) * 1e8,
+        vx: 0, vy: 0, vz: 0, mass: test ? 0 : 1e20 + rng.next() * 1e24, radius: 1,
+        kind: test ? Kind.Test : Kind.Massive,
+      });
+    }
+    const eps = 1e6;
+    // Run twice with different counts so any reused scratch buffers are exercised.
+    computeAccelerations(s, eps);
+    s.removeAt(7);
+    s.removeAt(3);
+    computeAccelerations(s, eps);
+    for (let i = 0; i < s.count; i++) {
+      let ax = 0, ay = 0, az = 0;
+      for (let j = 0; j < s.count; j++) {
+        if (j === i || s.kind[j] !== Kind.Massive) continue;
+        const dx = s.x[j] - s.x[i], dy = s.y[j] - s.y[i], dz = s.z[j] - s.z[i];
+        const r2 = dx * dx + dy * dy + dz * dz + eps * eps;
+        const f = (G * s.mass[j]) / (r2 * Math.sqrt(r2));
+        ax += f * dx;
+        ay += f * dy;
+        az += f * dz;
+      }
+      const scale = Math.hypot(ax, ay, az);
+      expect(scale).toBeGreaterThan(0);
+      // Measured worst case 7.5e-16 (summation order only).
+      expect(Math.hypot(s.ax[i] - ax, s.ay[i] - ay, s.az[i] - az) / scale).toBeLessThan(5e-15);
+    }
+  });
 });
 ```
 
@@ -879,11 +916,16 @@ describe('computeAccelerations', () => {
 import { G } from './constants';
 import { BodyState, Kind } from './state';
 
+// Scratch index lists, reused across calls and grown as needed, so a step allocates nothing.
+let massiveIdx = new Int32Array(64);
+let testIdx = new Int32Array(64);
+
 /**
- * Fills ax/ay/az with the gravitational acceleration on every body.
- * Each pair is visited once and contributes ±F, which keeps momentum conservation exact.
- * Only massive bodies pull; pairs of two test particles are skipped. The result does not
- * depend on the order of the bodies.
+ * Fills ax/ay/az with the gravitational acceleration on every body, in O(M² + N·M) for M massive
+ * bodies and N test particles.
+ * Massive pairs are visited once and contribute ±F, which keeps momentum conservation exact.
+ * Test particles then feel every massive body one way; pairs of two test particles are never visited.
+ * The result does not depend on the order of the bodies (up to rounding).
  * Records `softening` in `s.accSoftening` so integrators can tell whether the cache matches.
  * `softening` (m) replaces r² with r² + ε² for collisionless systems such as galaxies.
  */
@@ -891,40 +933,71 @@ export function computeAccelerations(s: BodyState, softening = 0): void {
   const n = s.count;
   const { x, y, z, ax, ay, az, mass, kind } = s;
   const eps2 = softening * softening;
+  if (massiveIdx.length < n) {
+    const cap = Math.max(n, 2 * massiveIdx.length);
+    massiveIdx = new Int32Array(cap);
+    testIdx = new Int32Array(cap);
+  }
+  const mIdx = massiveIdx, tIdx = testIdx;
+  let nm = 0, nt = 0;
+  for (let i = 0; i < n; i++) {
+    if (kind[i] === Kind.Massive) mIdx[nm++] = i;
+    else tIdx[nt++] = i;
+  }
   ax.fill(0, 0, n);
   ay.fill(0, 0, n);
   az.fill(0, 0, n);
-  for (let i = 0; i < n; i++) {
-    const mi = kind[i] === Kind.Massive;
+
+  // Massive × massive: each pair once, equal and opposite.
+  for (let a = 0; a < nm; a++) {
+    const i = mIdx[a];
     const xi = x[i], yi = y[i], zi = z[i];
     const gmi = G * mass[i];
-    for (let j = i + 1; j < n; j++) {
-      const mj = kind[j] === Kind.Massive;
-      if (!mi && !mj) continue;
+    let axi = 0, ayi = 0, azi = 0;
+    for (let b = a + 1; b < nm; b++) {
+      const j = mIdx[b];
       const dx = x[j] - xi, dy = y[j] - yi, dz = z[j] - zi;
       const r2 = dx * dx + dy * dy + dz * dz + eps2;
       const inv = 1 / (r2 * Math.sqrt(r2));
-      if (mi) {
-        ax[j] -= gmi * dx * inv;
-        ay[j] -= gmi * dy * inv;
-        az[j] -= gmi * dz * inv;
-      }
-      if (mj) {
-        const gmj = G * mass[j];
-        ax[i] += gmj * dx * inv;
-        ay[i] += gmj * dy * inv;
-        az[i] += gmj * dz * inv;
-      }
+      const gmj = G * mass[j];
+      axi += gmj * dx * inv;
+      ayi += gmj * dy * inv;
+      azi += gmj * dz * inv;
+      ax[j] -= gmi * dx * inv;
+      ay[j] -= gmi * dy * inv;
+      az[j] -= gmi * dz * inv;
     }
+    ax[i] += axi;
+    ay[i] += ayi;
+    az[i] += azi;
+  }
+
+  // Massive → test, one way.
+  for (let t = 0; t < nt; t++) {
+    const i = tIdx[t];
+    const xi = x[i], yi = y[i], zi = z[i];
+    let axi = 0, ayi = 0, azi = 0;
+    for (let b = 0; b < nm; b++) {
+      const j = mIdx[b];
+      const dx = x[j] - xi, dy = y[j] - yi, dz = z[j] - zi;
+      const r2 = dx * dx + dy * dy + dz * dz + eps2;
+      const f = (G * mass[j]) / (r2 * Math.sqrt(r2));
+      axi += f * dx;
+      ayi += f * dy;
+      azi += f * dz;
+    }
+    ax[i] = axi;
+    ay[i] = ayi;
+    az[i] = azi;
   }
   s.accValid = true;
   s.accSoftening = softening;
 }
 ```
 
-Note: the outer loop must not skip test particles. Indices change on swap-removal, so a test particle can sit below a massive body; each pair is visited once and each side receives the pull only from a massive partner.
+Note: bodies are first split into massive and test index lists, so a test particle feels every massive body whatever its index (indices change on swap-removal), and pairs of two test particles are never visited. The scratch lists are module-level and only grow, so a step allocates nothing.
 
-**Step 4:** Run it. Expected: PASS (6 tests).
+**Step 4:** Run it. Expected: PASS (7 tests).
 
 **Step 5: Commit**
 
