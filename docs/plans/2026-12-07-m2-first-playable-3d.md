@@ -1092,7 +1092,7 @@ export class SimClient {
 }
 ```
 
-**Step 3:** `npm run lint && npm run typecheck && npm run build`. The build output must contain a separate worker chunk: `ls dist/assets` shows a `worker-*.js`.
+**Step 3:** `npm run lint && npm run typecheck && npm run build`. The build output must contain a separate worker chunk: `ls dist/assets` shows a `worker-*.js`. Nothing imports `client.ts` until Task 10, so Rollup drops it from this build; check the chunk with a temporary `import { SimClient } from './sim/client'; console.log(SimClient);` in `main.tsx` (then revert), and again after Task 10.
 
 **Step 4: Commit:** `feat(sim): simulation web worker and interpolating client`
 
