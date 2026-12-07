@@ -1,5 +1,6 @@
 import type { BodyState } from '../physics/state';
 import type { ScenarioId } from '../scenarios/types';
+import type { HierarchyEntry, InspectData } from './inspect';
 
 /** Static, per-body data sent once when a scenario loads. */
 export interface BodyInfo {
@@ -29,7 +30,16 @@ export type ToWorker =
   | { type: 'setWarp'; warp: number }
   | { type: 'setPaused'; paused: boolean }
   /** The page is hidden: stop stepping without touching the user's paused setting. */
-  | { type: 'setHidden'; hidden: boolean };
+  | { type: 'setHidden'; hidden: boolean }
+  /** The body to stream `inspect` messages for, or null for none. */
+  | { type: 'select'; id: number | null }
+  /**
+   * Edits a body; omitted fields are kept. `speed` (m/s) is relative to the parent, keeping the direction
+   * (see `velocityForSpeed`). An id that no longer exists is ignored; an invalid value is an error.
+   */
+  | { type: 'setBody'; id: number; mass?: number; radius?: number; speed?: number }
+  /** Deletes a body; an id that no longer exists is ignored. */
+  | { type: 'removeBody'; id: number };
 
 export interface LoadedMessage {
   type: 'loaded';
@@ -41,6 +51,12 @@ export interface LoadedMessage {
 export type FromWorker =
   | LoadedMessage
   | { type: 'frame'; frame: FrameSnapshot }
+  /** Every massive body and its Hill parent; posted when it changes (checked about every 500 ms). */
+  | { type: 'hierarchy'; entries: HierarchyEntry[] }
+  /** The selected body, about every 250 ms while time moves and at once after a change; null once it is gone. */
+  | { type: 'inspect'; data: InspectData | null }
+  /** A removeBody command deleted this body. */
+  | { type: 'bodyRemoved'; id: number }
   /** Something in the worker threw; the simulation has stopped. */
   | { type: 'error'; message: string };
 

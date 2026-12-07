@@ -1,6 +1,9 @@
+import { computeParents } from '../physics/hill';
 import { Simulation } from '../physics/simulation';
 import { loadScenario } from '../scenarios';
+import { velocityForSpeed } from './inspect';
 import { frameTransferables, packFrame, type BodyInfo, type FromWorker, type ToWorker } from './protocol';
+import { LivePublisher } from './publisher';
 import { SimRunner } from './runner';
 
 /** The subset of DedicatedWorkerGlobalScope this file uses (the project's lib is DOM, not WebWorker). */
@@ -24,6 +27,8 @@ let last = performance.now();
 /** Set by every message, so the next tick posts a frame even if the simulated time did not move. */
 let dirty = true;
 let lastPostedTime = NaN;
+/** Hierarchy and inspection messages for the selected body. */
+const publisher = new LivePublisher();
 
 /** Reports an error to the main thread and stops the simulation, so a broken state is not stepped again. */
 function fail(err: unknown): void {
@@ -49,6 +54,7 @@ function handle(msg: ToWorker): void {
       });
       runner.warp = warp;
       runner.paused = paused || hidden;
+      publisher.reset();
       const focus = bodies.find((b) => b.name === scenario.initialView.focus) ?? bodies[0];
       scope.postMessage({
         type: 'loaded', bodies, initialFocusId: focus.id, initialDistance: scenario.initialView.distance,
@@ -67,13 +73,43 @@ function handle(msg: ToWorker): void {
       hidden = msg.hidden;
       if (runner) runner.paused = paused || hidden;
       break;
+    case 'select':
+      publisher.select(msg.id);
+      break;
+    case 'setBody': {
+      // Read sim.state each time: restore() replaces the object.
+      const s = runner?.sim.state;
+      // The body may be gone already (merged, or deleted while this edit was in flight).
+      if (!s || s.indexOf(msg.id) < 0) break;
+      // Each setter validates before writing. An invalid value is a UI bug and stops the simulation (fail),
+      // so a mass applied before an invalid radius throws does not matter.
+      const v = msg.speed === undefined ? null : velocityForSpeed(s, computeParents(s), msg.id, msg.speed);
+      if (msg.mass !== undefined) s.setMass(msg.id, msg.mass);
+      if (msg.radius !== undefined) s.setRadius(msg.id, msg.radius);
+      if (v) s.setVelocity(msg.id, v.vx, v.vy, v.vz);
+      publisher.invalidate();
+      break;
+    }
+    case 'removeBody':
+      if (runner?.sim.state.removeById(msg.id)) {
+        scope.postMessage({ type: 'bodyRemoved', id: msg.id });
+        publisher.invalidate();
+      }
+      break;
   }
+}
+
+/** Posts the hierarchy and inspection messages that are due (or forced by an edit). */
+function publish(): void {
+  if (!runner) return;
+  for (const msg of publisher.publish(runner.sim.state, runner.sim.time, performance.now())) scope.postMessage(msg);
 }
 
 scope.onmessage = (event) => {
   dirty = true;
   try {
     handle(event.data);
+    publish();
   } catch (err) {
     fail(err);
   }
@@ -87,6 +123,7 @@ setInterval(() => {
   try {
     runner.tick(realDt);
     runner.sim.drainEvents();
+    publish();
     // Paused (or warp 0): nothing moved, so skip the copy and the post until the time or a setting changes.
     if (!dirty && runner.sim.time === lastPostedTime) return;
     dirty = false;

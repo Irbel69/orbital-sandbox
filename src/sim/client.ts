@@ -1,4 +1,5 @@
 import { alphaFor, interpolateFrames, type RenderFrame } from './interpolate';
+import type { HierarchyEntry, InspectData } from './inspect';
 import type { FrameSnapshot, FromWorker, LoadedMessage, ToWorker } from './protocol';
 
 /** Main-thread side of the simulation worker: sends commands, keeps the last two frames and interpolates them. */
@@ -6,6 +7,12 @@ export class SimClient {
   onLoaded: ((msg: LoadedMessage) => void) | null = null;
   /** The worker reported an error, failed to load, or sent a message that could not be read. */
   onError: ((message: string) => void) | null = null;
+  /** Every massive body and its parent; sent when the hierarchy changes. */
+  onHierarchy: ((entries: HierarchyEntry[]) => void) | null = null;
+  /** Data for the selected body, or null once it is gone (or after `select` null). */
+  onInspect: ((data: InspectData | null) => void) | null = null;
+  /** A body deleted by a removeBody command. */
+  onBodyRemoved: ((id: number) => void) | null = null;
   latest: FrameSnapshot | null = null;
   private prev: FrameSnapshot | null = null;
   private prevAt = 0;
@@ -26,6 +33,15 @@ export class SimClient {
           this.prevAt = this.latestAt;
           this.latest = msg.frame;
           this.latestAt = performance.now();
+          break;
+        case 'hierarchy':
+          this.onHierarchy?.(msg.entries);
+          break;
+        case 'inspect':
+          this.onInspect?.(msg.data);
+          break;
+        case 'bodyRemoved':
+          this.onBodyRemoved?.(msg.id);
           break;
         case 'error':
           this.onError?.(msg.message);
@@ -58,6 +74,9 @@ export class SimClient {
     this.worker.onmessageerror = null;
     this.onLoaded = null;
     this.onError = null;
+    this.onHierarchy = null;
+    this.onInspect = null;
+    this.onBodyRemoved = null;
     this.worker.terminate();
   }
 }

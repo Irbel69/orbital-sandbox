@@ -92,3 +92,69 @@ export function inspectBody(s: BodyState, parents: Parents, id: number): Inspect
 export function hierarchyOf(parents: Parents): HierarchyEntry[] {
   return Array.from(parents, ([id, parentId]) => [id, parentId]);
 }
+
+/** True if both hierarchies list the same [id, parentId] pairs in the same order. */
+export function sameHierarchy(a: readonly HierarchyEntry[], b: readonly HierarchyEntry[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let k = 0; k < a.length; k++) if (a[k][0] !== b[k][0] || a[k][1] !== b[k][1]) return false;
+  return true;
+}
+
+type Vec = [number, number, number];
+const cross = (a: Vec, b: Vec): Vec => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a: Vec) => Math.hypot(a[0], a[1], a[2]);
+/** Below this |â × b̂| two directions count as parallel. */
+const PARALLEL = 1e-9;
+
+/** Unit normal of the orbit of body index `p` around its own parent, or null if it has none or is radial. */
+function orbitNormal(s: BodyState, parents: Parents, p: number): Vec | null {
+  const g = parentIndex(s, parents, s.id[p]);
+  if (g < 0) return null;
+  const h = cross(
+    [s.x[p] - s.x[g], s.y[p] - s.y[g], s.z[p] - s.z[g]],
+    [s.vx[p] - s.vx[g], s.vy[p] - s.vy[g], s.vz[p] - s.vz[g]],
+  );
+  const n = norm(h);
+  return n > 0 ? [h[0] / n, h[1] / n, h[2] / n] : null;
+}
+
+/**
+ * The velocity body `id` should get so that its speed relative to its parent is `speed` (m/s).
+ * The relative velocity keeps its direction. If it is zero, the body is sent prograde on a circular
+ * course: along ĥ × r, with ĥ the normal of the parent's own orbit (so a moon at rest joins its planet's
+ * plane); if the parent has no orbit (it is the root) or ĥ ∥ r, along ẑ × r (the ecliptic); if r ∥ ẑ,
+ * along x̂ × r; and if r is 0, along +x.
+ * Without a parent the velocity in the simulation frame is rescaled.
+ * Throws RangeError for an unknown id or a speed that is not finite and ≥ 0.
+ */
+export function velocityForSpeed(
+  s: BodyState, parents: Parents, id: number, speed: number,
+): { vx: number; vy: number; vz: number } {
+  if (!(Number.isFinite(speed) && speed >= 0)) throw new RangeError(`speed must be finite and >= 0, got ${speed}`);
+  const i = s.indexOf(id);
+  if (i < 0) throw new RangeError(`no body with id ${id}`);
+  const p = parentIndex(s, parents, id);
+  const base: Vec = p < 0 ? [0, 0, 0] : [s.vx[p], s.vy[p], s.vz[p]];
+  const v: Vec = [s.vx[i] - base[0], s.vy[i] - base[1], s.vz[i] - base[2]];
+  let dir = v;
+  let len = norm(v);
+  if (len === 0) {
+    const r: Vec = p < 0 ? [s.x[i], s.y[i], s.z[i]] : [s.x[i] - s.x[p], s.y[i] - s.y[p], s.z[i] - s.z[p]];
+    const rLen = norm(r);
+    const h = p < 0 ? null : orbitNormal(s, parents, p);
+    const candidates = [...(h ? [h] : []), [0, 0, 1] as Vec, [1, 0, 0] as Vec];
+    dir = [1, 0, 0];
+    len = 1;
+    for (const axis of candidates) {
+      const c = cross(axis, r);
+      const n = norm(c);
+      if (rLen > 0 && n > PARALLEL * rLen) {
+        dir = c;
+        len = n;
+        break;
+      }
+    }
+  }
+  const k = speed / len;
+  return { vx: base[0] + dir[0] * k, vy: base[1] + dir[1] * k, vz: base[2] + dir[2] * k };
+}
