@@ -9,6 +9,8 @@ type Vec3 = [number, number, number];
 
 const CLOUD_RADIUS = 1.012;
 const ATMOSPHERE_RADIUS = 1.03;
+/** Emissive share of the ring texture, so the unlit side of the rings is dim rather than black. */
+const RING_GLOW = 0.12;
 /** The cloud layer drifts eastwards relative to the ground: it spins this much faster than the body. */
 const CLOUD_SPIN_FACTOR = 1.1;
 /** Linear colour of a textured star. Above 1 on purpose, so the bloom pass picks it up. */
@@ -196,13 +198,18 @@ export function createBodyVisual(info: BodyInfo, ctx: BodyVisualContext): BodyVi
     const { inner, outer, texture } = style.ring;
     const geometry = new THREE.RingGeometry(inner, outer, 128);
     geometry.setAttribute('uv', new THREE.BufferAttribute(ringRadialUvs(geometry.getAttribute('position').array, inner, outer), 2));
+    // The strip is RGBA: RGB is the colour, the alpha channel the ring's opacity, which `transparent` applies
+    // through `map`. (Used as an alphaMap too, its sRGB-decoded green channel would make the rings vanish.)
+    // A faint emissive copy of the texture keeps the rings visible when seen edge-on to the light or from
+    // their unlit side, where a lit-only material would go black; real rings scatter light through.
     const m = new THREE.MeshStandardMaterial({
       color: info.color, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false,
-      roughness: 0.95, metalness: 0,
+      alphaTest: 0.01, roughness: 0.95, metalness: 0, emissive: 0xffffff, emissiveIntensity: 0,
     });
     whenLoaded(texture, (t) => {
       m.map = t;
-      m.alphaMap = t;
+      m.emissiveMap = t;
+      m.emissiveIntensity = RING_GLOW;
       m.color.set(0xffffff);
       m.opacity = 1;
       m.needsUpdate = true;
