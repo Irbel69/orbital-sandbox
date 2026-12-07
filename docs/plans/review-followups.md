@@ -2,10 +2,13 @@
 
 These items came up in code reviews and were deferred on purpose. Fold each one into the plan of the milestone it names.
 
-## M2 (worker and render)
+## M2 (done)
 
-- **Worker transfer:** `BodyState` arrays are over-allocated (capacity ≥ count). Snapshots need packed per-field copies of length `count`. Use explicit `toTransfer()`/`fromTransfer()`, because `postMessage` drops prototypes and private fields.
-- **Worker typing:** `/// <reference lib="webworker" />` (or a separate tsconfig) for `src/sim/`, and `worker: { format: 'es' }` in `vite.config.ts`.
+- **Worker transfer:** done. `packFrame` (`src/sim/protocol.ts`) copies exactly `count` entries per field into fresh typed arrays and transfers their buffers; the messages are plain data, with no prototypes or private fields.
+- **Worker typing:** done, with a minimal `WorkerScope` cast in `src/sim/worker.ts` (the project lib stays DOM) plus `worker: { format: 'es' }` in `vite.config.ts`.
+
+## M3/M4 (carried over from M2)
+
 - **Invalidation:** every external write to positions, masses or kinds (for example `setBodyProps`) must call `state.invalidate()`. Consider setters on `BodyState`.
 - **Lookups:** `indexOf` is O(n). Add an id → index map if UI commands by id become frequent.
 - **`computeParents`:** O(n²) `Math.hypot`. Run it a few times per second, not every frame. Possible optimization: compare squared distances against cached hill².

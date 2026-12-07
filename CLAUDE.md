@@ -25,8 +25,9 @@ npm run build       # tsc + vite build; copies legacy/ to dist/legacy/
   - `BodyState`: a float64 structure of arrays. Indices change on removal; ids are stable.
   - `Simulation`: fixed `dt`; each step resolves collisions, then spawns or expires debris, then runs one Yoshida-4 step.
   - Debris is massless `Kind.Test` particles.
-- `src/sim/` (M2): Web Worker that owns a `Simulation` and streams snapshots.
-- `src/render/` (M2+): Three.js with a floating origin and a log depth buffer.
+- `src/scenarios/`: initial conditions. `ScenarioBody` = `BodyInit` + name, colour and the star flag.
+- `src/sim/` (implemented in M2): Web Worker (`worker.ts`) that owns a `Simulation`, drives it with `SimRunner` (adaptive dt, per-tick budget) and streams packed, transferable frames (`protocol.ts`). `SimClient` on the main thread interpolates between the last two frames.
+- `src/render/` (implemented in M2): Three.js with a floating origin and a log depth buffer (`SceneView`), plus a custom `OrbitController` with fly-to.
 - `src/ui/` (M4+): React; never touches the scene per frame.
 
 ## Conventions
