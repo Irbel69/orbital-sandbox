@@ -25,6 +25,11 @@ const FOCUS_DISTANCE_RADII = 8;
 const LIGHT_INTENSITY = 3;
 const BLOOM = { strength: 1.2, radius: 0.6, threshold: 1.0 };
 const SKY_INTENSITY = 0.35;
+/**
+ * Radius of the sky sphere, which is centred on the camera. Any value between the near (1) and far planes
+ * works, since it is drawn first and without depth; well below far keeps it clear of float32 clipping.
+ */
+const SKY_RADIUS = 1e6;
 /** Labels closer than this on screen are decluttered: the larger body keeps its label. */
 const LABEL_MIN_DIST_PX = 18;
 /** A label never sits further than this fraction of the smaller viewport side from its body's centre. */
@@ -72,6 +77,7 @@ export class SceneView {
   private readonly outputPass = new OutputPass();
   private readonly textures: TextureCache;
   private readonly sphere = new THREE.SphereGeometry(1, 96, 48);
+  private readonly sky: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
   private readonly light = new THREE.PointLight(0xffffff, LIGHT_INTENSITY, 0, 0);
   private readonly visuals = new Map<number, BodyVisual>();
   private readonly labelRenderer = new CSS2DRenderer();
@@ -101,7 +107,8 @@ export class SceneView {
     this.composer.addPass(this.renderPass);
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(this.outputPass);
-    this.loadSky();
+    this.sky = this.createSky();
+    this.scene.add(this.sky);
     // Overlay above the canvas. Its root lets the pointer through (styles.css); only the labels catch it.
     this.labelRenderer.domElement.className = 'label-layer';
     canvas.after(this.labelRenderer.domElement);
@@ -193,6 +200,7 @@ export class SceneView {
     this.origin = origin;
     this.controller.applyTo(this.camera);
     this.camera.updateMatrixWorld();
+    this.sky.position.copy(this.camera.position);
 
     const fovY = THREE.MathUtils.degToRad(this.camera.fov);
     const heightPx = this.canvas.clientHeight || 1;
@@ -236,6 +244,8 @@ export class SceneView {
     this.controller.dispose();
     this.clearBodies();
     this.sphere.dispose();
+    this.sky.geometry.dispose();
+    this.sky.material.dispose();
     this.textures.dispose();
     this.renderPass.dispose();
     this.bloomPass.dispose();
@@ -248,18 +258,35 @@ export class SceneView {
   }
 
   /**
-   * Milky Way panorama as the background: 8k where the GPU takes it, else 2k. See `sky.ts` for the frame
-   * (galactic, loaded with flipY = false) and the rotation into the ecliptic world.
+   * Milky Way panorama on a large inverted sphere that follows the camera: drawn first (renderOrder −1)
+   * without depth test or write, so every body draws over it. Not `scene.background`: three turns an
+   * equirectangular background into a cube render target (4096² per face for an 8k panorama, ≈ 0.5 GB).
+   * 4k (≈ 43 MB with mipmaps) where the GPU takes it, else 2k. See `sky.ts` for the frame (galactic) and
+   * the rotation into the ecliptic world. Black until the texture arrives.
    */
-  private loadSky(): void {
-    const file = this.renderer.capabilities.maxTextureSize >= 8192 ? '8k_stars_milky_way.jpg' : '2k_stars_milky_way.jpg';
+  private createSky(): THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial> {
+    const material = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(SKY_INTENSITY, SKY_INTENSITY, SKY_INTENSITY), // linear: backgroundIntensity
+      side: THREE.BackSide,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: true,
+      visible: false,
+    });
+    const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), material);
+    sky.scale.setScalar(SKY_RADIUS);
+    sky.renderOrder = -1;
+    sky.frustumCulled = false;
     const r = skyRotation();
     const m = new THREE.Matrix4().set(r[0], r[1], r[2], 0, r[3], r[4], r[5], 0, r[6], r[7], r[8], 0, 0, 0, 0, 1);
-    this.scene.backgroundRotation.setFromRotationMatrix(m);
-    this.scene.backgroundIntensity = SKY_INTENSITY;
+    sky.quaternion.setFromRotationMatrix(m);
+    const file = this.renderer.capabilities.maxTextureSize >= 4096 ? '4k_stars_milky_way.jpg' : '2k_stars_milky_way.jpg';
     this.textures.request(file, (texture) => {
-      this.scene.background = texture;
-    }, { flipY: false, mapping: THREE.EquirectangularReflectionMapping });
+      material.map = texture;
+      material.visible = true;
+      material.needsUpdate = true;
+    });
+    return sky;
   }
 
   private createLabel(info: BodyInfo, group: THREE.Group): Label {
