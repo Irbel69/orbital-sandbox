@@ -3,11 +3,14 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { RenderFrame } from '../sim/interpolate';
 import type { BodyInfo } from '../sim/protocol';
 import { createBodyVisual, type BodyVisual } from './bodyVisual';
 import { displayRadius, logLerp, smoothstep, worldPerPixel } from './cameraMath';
+import { declutter, type LabelCandidate } from './declutter';
 import { fallbackFocus } from './focus';
+import { labelOffsetPx } from './labels';
 import { OrbitController } from './OrbitController';
 import { pickBody, type PickCandidate } from './picking';
 import { skyRotation } from './sky';
@@ -22,6 +25,25 @@ const FOCUS_DISTANCE_RADII = 8;
 const LIGHT_INTENSITY = 3;
 const BLOOM = { strength: 1.2, radius: 0.6, threshold: 1.0 };
 const SKY_INTENSITY = 0.35;
+/** Labels closer than this on screen are decluttered: the larger body keeps its label. */
+const LABEL_MIN_DIST_PX = 18;
+/** A label never sits further than this fraction of the smaller viewport side from its body's centre. */
+const LABEL_MAX_OFFSET = 0.3;
+
+interface Label {
+  object: CSS2DObject;
+  /** The visible text; offset from the anchor by the body's drawn radius. */
+  text: HTMLDivElement;
+}
+
+/** A body's centre projected to CSS pixels relative to the canvas, and its drawn radius there. */
+interface Projected {
+  id: number;
+  sx: number;
+  sy: number;
+  radiusPx: number;
+  depth: number;
+}
 
 type Vec3 = [number, number, number];
 
@@ -52,6 +74,9 @@ export class SceneView {
   private readonly sphere = new THREE.SphereGeometry(1, 96, 48);
   private readonly light = new THREE.PointLight(0xffffff, LIGHT_INTENSITY, 0, 0);
   private readonly visuals = new Map<number, BodyVisual>();
+  private readonly labelRenderer = new CSS2DRenderer();
+  private readonly labels = new Map<number, Label>();
+  private labelsOn = true;
   private readonly infos = new Map<number, BodyInfo>();
   private origin: Vec3 = [0, 0, 0];
   private focusId: number | null = null;
@@ -77,6 +102,9 @@ export class SceneView {
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(this.outputPass);
     this.loadSky();
+    // Overlay above the canvas. Its root lets the pointer through (styles.css); only the labels catch it.
+    this.labelRenderer.domElement.className = 'label-layer';
+    canvas.after(this.labelRenderer.domElement);
     this.controller = new OrbitController(
       canvas,
       (x, y) => this.pickAndFocus(x, y),
@@ -97,7 +125,18 @@ export class SceneView {
       this.scene.add(visual.group);
       this.visuals.set(b.id, visual);
       this.infos.set(b.id, b);
+      this.labels.set(b.id, this.createLabel(b, visual.group));
     }
+  }
+
+  /** Show or hide all body labels. */
+  set showLabels(on: boolean) {
+    this.labelsOn = on;
+    if (!on) for (const l of this.labels.values()) l.object.visible = false;
+  }
+
+  get showLabels(): boolean {
+    return this.labelsOn;
   }
 
   /** Jump (no animation) to a focus and distance, for example after loading a scenario. */
@@ -178,6 +217,8 @@ export class SceneView {
       visual.update(frame.time, sunDir);
     }
     this.composer.render();
+    this.updateLabels();
+    this.labelRenderer.render(this.scene, this.camera);
   }
 
   resize(): void {
@@ -186,6 +227,7 @@ export class SceneView {
     this.renderer.setSize(width, height, false);
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
     this.composer.setSize(width, height);
+    this.labelRenderer.setSize(width, height);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
   }
@@ -199,6 +241,7 @@ export class SceneView {
     this.bloomPass.dispose();
     this.outputPass.dispose();
     this.composer.dispose();
+    this.labelRenderer.domElement.remove();
     // No forceContextLoss(): React StrictMode unmounts and remounts the effect on the same canvas, and the
     // new renderer gets the same WebGL context back from getContext(). A lost context would stay lost.
     this.renderer.dispose();
@@ -219,7 +262,75 @@ export class SceneView {
     }, { flipY: false, mapping: THREE.EquirectangularReflectionMapping });
   }
 
+  private createLabel(info: BodyInfo, group: THREE.Group): Label {
+    const text = document.createElement('div');
+    text.className = 'body-label';
+    text.textContent = info.name;
+    text.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.focusOn(info.id);
+    });
+    const wrapper = document.createElement('div');
+    wrapper.appendChild(text);
+    const object = new CSS2DObject(wrapper);
+    object.center.set(0, 1); // the anchor (the body's centre) is the wrapper's bottom-left corner
+    object.visible = false;
+    group.add(object);
+    return { object, text };
+  }
+
+  /**
+   * Declutters the labels of the bodies in front of the camera (larger radius wins, the focused body always)
+   * and moves each kept label just outside its body's drawn disc.
+   */
+  private updateLabels(): void {
+    if (!this.labelsOn) return;
+    const width = this.canvas.clientWidth || 1;
+    const height = this.canvas.clientHeight || 1;
+    const projected = this.projectBodies(width, height);
+    const candidates: LabelCandidate[] = projected.map((p) => ({
+      id: p.id,
+      x: p.sx,
+      y: p.sy,
+      priority: p.id === this.focusId ? Infinity : (this.infos.get(p.id)?.radius ?? 0),
+    }));
+    const kept = declutter(candidates, LABEL_MIN_DIST_PX);
+    const maxOffset = LABEL_MAX_OFFSET * Math.min(width, height);
+    for (const l of this.labels.values()) l.object.visible = false;
+    for (const p of projected) {
+      const label = this.labels.get(p.id);
+      if (!label || !kept.has(p.id)) continue;
+      label.object.visible = true;
+      const d = labelOffsetPx(p.radiusPx, maxOffset);
+      label.text.style.transform = `translate(${d.toFixed(1)}px, ${(-d).toFixed(1)}px)`;
+    }
+  }
+
+  /** Visible bodies in front of the camera, projected to CSS pixels of a `width` × `height` canvas. */
+  private projectBodies(width: number, height: number): Projected[] {
+    const fovY = THREE.MathUtils.degToRad(this.camera.fov);
+    const out: Projected[] = [];
+    const v = new THREE.Vector3();
+    for (const [id, { group }] of this.visuals) {
+      if (!group.visible) continue;
+      v.copy(group.position).project(this.camera);
+      if (v.z < -1 || v.z > 1) continue; // behind the camera or beyond the far plane
+      const distance = group.position.distanceTo(this.camera.position);
+      out.push({
+        id,
+        sx: ((v.x + 1) / 2) * width,
+        sy: ((1 - v.y) / 2) * height,
+        radiusPx: group.scale.x / worldPerPixel(distance, fovY, height),
+        depth: v.z,
+      });
+    }
+    return out;
+  }
+
   private clearBodies(): void {
+    // A CSS2DObject takes its element out of the overlay when it is removed from its parent.
+    for (const label of this.labels.values()) label.object.removeFromParent();
+    this.labels.clear();
     for (const visual of this.visuals.values()) {
       this.scene.remove(visual.group);
       visual.dispose();
@@ -235,23 +346,7 @@ export class SceneView {
    */
   private pickAndFocus(clientX: number, clientY: number): void {
     const rect = this.canvas.getBoundingClientRect();
-    const fovY = THREE.MathUtils.degToRad(this.camera.fov);
-    const heightPx = rect.height || 1;
-    const candidates: PickCandidate[] = [];
-    const v = new THREE.Vector3();
-    for (const [id, { group }] of this.visuals) {
-      if (!group.visible) continue;
-      v.copy(group.position).project(this.camera);
-      if (v.z < -1 || v.z > 1) continue; // behind the camera or beyond the far plane
-      const distance = group.position.distanceTo(this.camera.position);
-      candidates.push({
-        id,
-        sx: ((v.x + 1) / 2) * rect.width,
-        sy: ((1 - v.y) / 2) * rect.height,
-        radiusPx: group.scale.x / worldPerPixel(distance, fovY, heightPx),
-        depth: v.z,
-      });
-    }
+    const candidates: PickCandidate[] = this.projectBodies(rect.width || 1, rect.height || 1);
     const id = pickBody(candidates, clientX - rect.left, clientY - rect.top);
     if (id !== null) this.focusOn(id);
   }
