@@ -1,0 +1,17 @@
+html, body, #root { margin: 0; height: 100%; background: #000; overflow: hidden; }
+canvas.viewport { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: grab; }
+canvas.viewport:active { cursor: grabbing; }
+.hud { position: fixed; inset: 0; pointer-events: none; color: #dfe6f3;
+  font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.hud a, .hud button { pointer-events: auto; }
+.hud-top { position: absolute; top: 12px; left: 16px; letter-spacing: 0.04em; }
+.hud-top a { color: #8fb3ff; }
+.hud-bottom { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
+  display: flex; gap: 12px; align-items: center; padding: 8px 14px; white-space: nowrap;
+  background: rgba(12, 16, 26, 0.72); border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px; backdrop-filter: blur(6px); }
+.hud-bottom button { background: rgba(255, 255, 255, 0.06); color: inherit; font: inherit; cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 4px 10px; }
+.hud-bottom button:hover { background: rgba(255, 255, 255, 0.14); }
+.hud-warn { color: #ffb86b; }
+.hud-hint { position: absolute; bottom: 66px; left: 50%; transform: translateX(-50%); opacity: 0.55; font-size: 12px; }

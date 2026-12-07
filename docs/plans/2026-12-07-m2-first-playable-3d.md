@@ -1551,7 +1551,7 @@ export function App() {
 
 **Step 4:** In `src/main.tsx`, add `import './styles.css';` as the first import.
 
-**Step 5:** `npm run lint && npm run typecheck && npm test && npm run build` pass. If the react-hooks v7 compiler rules complain, fix the code in the smallest way that keeps the behaviour, and record the change here.
+**Step 5:** `npm run lint && npm run typecheck && npm test && npm run build` pass. If the react-hooks v7 compiler rules complain, fix the code in the smallest way that keeps the behaviour, and record the change here. (They did not: the code above lints clean as is. The build warns that the main chunk is over 500 kB, which is Three.js; code splitting can wait.)
 
 **Step 6: Commit:** `feat(ui): first playable 3D Solar System with time controls`
 
