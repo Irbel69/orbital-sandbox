@@ -6,7 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { RenderFrame } from '../sim/interpolate';
 import type { BodyInfo, CollisionInfo } from '../sim/protocol';
-import { rayPlaneZ } from '../ui/placement';
+import { defaultPlacementOffset, rayPlaneZ } from '../ui/placement';
 import { createBodyVisual, type BodyVisual } from './bodyVisual';
 import { displayRadius, logLerp, smoothstep, worldPerPixel } from './cameraMath';
 import { declutter, type LabelCandidate } from './declutter';
@@ -65,6 +65,8 @@ const IMPACT_MARKER_PX = 14;
 const GHOST_OPACITY = 0.45;
 /** The placement plane is not hit further than this many camera distances away (near its horizon). */
 const PLANE_MAX_DISTANCE = 1000;
+/** A body placed from the keyboard (C without a ghost) goes this many drawn radii from the reference body. */
+const DEFAULT_PLACEMENT_RADII = 4;
 /** A body added but not in any frame after this long (ms) is taken as gone (merged at once). */
 const PENDING_MS = 1000;
 
@@ -420,6 +422,28 @@ export class SceneView {
     const cam = this.camera.position;
     const distance = Math.hypot(ref[0] + offset[0] - o[0] - cam.x, ref[1] + offset[1] - o[1] - cam.y, ref[2] + offset[2] - o[2] - cam.z);
     return worldPerPixel(distance, THREE.MathUtils.degToRad(this.camera.fov), this.canvas.clientHeight || 1);
+  }
+
+  /** True if body `id` is in the last rendered frame. */
+  hasBody(id: number): boolean {
+    return this.index.has(id);
+  }
+
+  /**
+   * Where a body placed from the keyboard goes, relative to body `refId`: DEFAULT_PLACEMENT_RADII drawn radii
+   * away (so it is visibly apart at any zoom, and at least that many real radii), on the placement plane,
+   * towards the camera. Null if the body is not in the last frame. Without a reference body, a tenth of the
+   * camera distance from the world origin.
+   */
+  defaultPlacement(refId: number | null): Vec3 | null {
+    const ref = this.refPosition(refId);
+    if (!ref) return null;
+    const cam = this.camera.position;
+    const o = this.origin;
+    const cameraRel: Vec3 = [cam.x + o[0] - ref[0], cam.y + o[1] - ref[1], cam.z + o[2] - ref[2]];
+    const group = refId === null ? undefined : this.visuals.get(refId)?.group;
+    const distance = group ? DEFAULT_PLACEMENT_RADII * group.scale.x : 0.1 * this.controller.distance;
+    return defaultPlacementOffset(cameraRel, distance);
   }
 
   /** Shows a translucent body of `radius` (m) and `color` at `offset` from body `refId`; null hides it. */

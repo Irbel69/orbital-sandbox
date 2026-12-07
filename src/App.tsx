@@ -99,11 +99,13 @@ export function App() {
     client.onInspect = (data) => {
       if (!disposed) store.getState().receiveInspect(data, (id) => frameHas(client.latest, id));
     };
-    client.onBodyRemoved = (id) => {
-      if (!disposed) store.getState().bodyRemoved(id);
-    };
     const placement = attachPlacement(canvas, view, client, store);
     placementRef.current = placement;
+    client.onBodyRemoved = (id) => {
+      if (disposed) return;
+      store.getState().bodyRemoved(id);
+      placement.onBodyRemoved(id);
+    };
     client.onPrediction = (msg) => {
       if (!disposed) placement.onPrediction(msg);
     };
@@ -115,7 +117,9 @@ export function App() {
       store.getState().focus(info.id);
     };
     client.onCollisions = (events) => {
-      if (!disposed) view.addCollisions(events, performance.now());
+      if (disposed) return;
+      view.addCollisions(events, performance.now());
+      placement.onCollisions(events);
     };
     // Dev only: a handle for browser checks from the console (`__orbital.client.send({ type: 'addBody', … })`).
     if (import.meta.env.DEV) (window as unknown as { __orbital?: object }).__orbital = { client, view, store };

@@ -58,7 +58,8 @@ From the final M2 review:
 - **Flashes behind bodies:** flashes are depth-tested and pulled one drawn radius towards the camera, so a far-side impact shows only as a glow around the limb; a body between the camera and the flash hides it (as it should).
 - **Drag reference:** the drag velocity is relative to the focus (the reference body), and the scale is the circular speed around the dominant body there. Outside the focus's Hill sphere that scale can be large (30 km/s per 100 px near Earth but outside its Hill sphere). A drag readout (speed in km/s next to the cursor) would help.
 - **Placement plane:** the plane is z = const through the reference body; viewed edge-on (elevation near 0) the ray misses it or hits it far away (capped at 1000 camera distances). The hint then says "can't place here"; consider the plane facing the camera when the ecliptic is nearly edge-on.
-- **HUD text is not selectable** (`user-select: none`, so drags never select it); only the inputs are. If copying readouts matters, add a copy button.
+- **HUD text is not selectable** (`user-select: none`, so drags never select it), except the inputs and the inspector's values.
+- **Reference body race:** the UI does not send an `addBody` whose reference body is missing from the last frame, but one that vanishes between that frame and the worker's tick is still ignored silently by the worker. An `addRejected` reply would close it.
 - **Fallback focus for a new body:** `SceneView` waits up to 1 s for an added body to appear in the frames before the "focused body vanished" fallback applies; a worker stalled longer than that would still fly to the largest body.
 - **Component tests:** `Palette` and the glue in `placementInput.ts` are verified by browser checks only (see "Component tests" above).
 

@@ -11,8 +11,9 @@ canvas.viewport:focus { outline: none; }
 .hud { position: fixed; inset: 0; pointer-events: none; color: #dfe6f3; user-select: none; -webkit-user-select: none;
   font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .hud a, .hud button, .hud input, .hud select, .hud summary { pointer-events: auto; }
-/* No HUD text is selected by a drag (camera or placement) that crosses it; the fields stay selectable. */
-.hud input, .hud textarea { user-select: text; -webkit-user-select: text; }
+/* No HUD text is selected by a drag (camera or placement) that crosses it; the fields and the inspector's
+   values (name, parent, readouts) stay selectable, so they can be copied. */
+.hud input, .hud textarea, .inspector-head h2, .inspector-sub, .readouts dd { user-select: text; -webkit-user-select: text; }
 .hud :focus-visible { outline: 2px solid #8fb3ff; outline-offset: 2px; }
 .hud button { font: inherit; color: inherit; cursor: pointer; }
 .panel { pointer-events: auto; background: rgba(12, 16, 26, 0.72); border: 1px solid rgba(255, 255, 255, 0.08);

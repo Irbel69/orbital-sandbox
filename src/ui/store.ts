@@ -46,6 +46,8 @@ export interface SimState {
   error: string | null;
   /** Placing a new body (see placement.ts). */
   placement: Placement;
+  /** Why a placement ended without the user asking (e.g. its reference body was deleted); null if none. */
+  placementNotice: string | null;
 
   setWarp(warp: number): void;
   stepWarp(dir: 1 | -1): void;
@@ -81,6 +83,7 @@ export interface SimState {
   bodyAdded(info: BodyInfo): void;
   /** Feeds the placement state machine; returns the body to create if the event commits one. */
   placementEvent(ev: PlacementEvent): Commit | null;
+  setPlacementNotice(notice: string | null): void;
   /** Starts placing a body from `template`, relative to the focused body. */
   startPlacement(template: TemplateId): void;
   cancelPlacement(): void;
@@ -113,6 +116,7 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     inspect: null,
     error: null,
     placement: IDLE,
+    placementNotice: null,
 
     setWarp: (warp) => {
       const w = snapWarp(warp);
@@ -168,13 +172,16 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
         ...(s.selectedId === id ? { selectedId: null, inspect: null } : {}),
       })),
     placementEvent: (ev) => {
-      const { state, commit } = placementStep(get().placement, ev);
+      const { state, commit, notice } = placementStep(get().placement, ev);
       if (state !== get().placement) set({ placement: state });
+      if (notice !== undefined) set({ placementNotice: notice });
+      else if (ev.type === 'start' && get().placementNotice !== null) set({ placementNotice: null });
       return commit;
     },
     startPlacement: (template) => {
       get().placementEvent({ type: 'start', template, refId: get().focusId });
     },
+    setPlacementNotice: (notice) => set({ placementNotice: notice }),
     cycleTemplate: () => {
       const p = get().placement;
       get().startPlacement(nextTemplate(p.mode === 'idle' ? null : p.template));

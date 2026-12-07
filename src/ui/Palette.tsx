@@ -1,8 +1,8 @@
-import type { KeyboardEvent } from 'react';
+import { useEffect, useState, type KeyboardEvent } from 'react';
 import { TEMPLATES } from '../scenarios/templates';
 import { simStore, useSim } from './store';
 
-const { startPlacement, cancelPlacement } = simStore.getState();
+const { startPlacement, cancelPlacement, setPlacementNotice } = simStore.getState();
 
 const HINTS = {
   placing: 'click to place · drag to throw · C circular orbit · Esc cancel',
@@ -10,34 +10,53 @@ const HINTS = {
     "can't place here: the placement plane (through the focus, parallel to the ecliptic) is not under the pointer · point nearer the focus · Esc cancel",
   aiming: 'drag to set the speed (100 px = circular orbit) · release to throw · C circular orbit · Esc cancel',
 } as const;
-
-/** Left/Right/Home/End move between the buttons (each is a Tab stop too). */
-function onBarKey(e: KeyboardEvent<HTMLDivElement>) {
-  const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button'));
-  const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
-  let next: number;
-  if (e.key === 'ArrowRight') next = Math.min(buttons.length - 1, at + 1);
-  else if (e.key === 'ArrowLeft') next = Math.max(0, at - 1);
-  else if (e.key === 'Home') next = 0;
-  else if (e.key === 'End') next = buttons.length - 1;
-  else return;
-  e.preventDefault();
-  buttons[next]?.focus();
-}
+/** A notice (placement cancelled for the user) stays this long (ms). */
+const NOTICE_MS = 5000;
 
 /**
  * The template palette: one button per template; pressing one starts placing it (pressing the active one
- * cancels). While placing, the hint line says what the pointer and keys do.
+ * cancels). A toolbar with a roving tab stop: Tab reaches it once, Left/Right/Home/End move between the
+ * buttons. The status line below says what the pointer and keys do while placing, or why a placement ended.
  */
 export function Palette() {
   const mode = useSim((s) => (s.placement.mode === 'placing' && s.placement.missed ? 'missed' : s.placement.mode));
   const active = useSim((s) => (s.placement.mode === 'idle' ? null : s.placement.template));
+  const notice = useSim((s) => s.placementNotice);
+  // The button that holds the toolbar's single tab stop: the active template, else the last one focused.
+  const [rover, setRover] = useState(0);
+  const activeIndex = TEMPLATES.findIndex((t) => t.id === active);
+  const tabStop = activeIndex >= 0 ? activeIndex : rover;
+
+  useEffect(() => {
+    if (notice === null) return;
+    const timer = setTimeout(() => setPlacementNotice(null), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  const onBarKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button'));
+    const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    let next: number;
+    if (e.key === 'ArrowRight') next = (at + 1) % buttons.length;
+    else if (e.key === 'ArrowLeft') next = (at - 1 + buttons.length) % buttons.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = buttons.length - 1;
+    else return;
+    e.preventDefault();
+    setRover(next);
+    buttons[next]?.focus();
+  };
+
+  const status = mode !== 'idle' ? HINTS[mode] : (notice ?? '');
   return (
     <>
-      <div className="palette panel" role="toolbar" aria-label="New body (N)" onKeyDown={onBarKey}>
-        {TEMPLATES.map((t) => (
+      <div
+        className="palette panel" role="toolbar" aria-label="New body" aria-keyshortcuts="N" onKeyDown={onBarKey}
+      >
+        {TEMPLATES.map((t, i) => (
           <button
-            key={t.id} type="button" aria-pressed={active === t.id}
+            key={t.id} type="button" aria-pressed={active === t.id} tabIndex={i === tabStop ? 0 : -1}
+            onFocus={() => setRover(i)}
             onClick={() => (active === t.id ? cancelPlacement() : startPlacement(t.id))}
             title={active === t.id ? 'Cancel placing (Esc)' : `Place a new ${t.name.toLowerCase()} near the focus (N cycles)`}
           >
@@ -46,11 +65,13 @@ export function Palette() {
           </button>
         ))}
       </div>
-      {mode !== 'idle' && (
-        <div className={`hud-hint placement-hint${mode === 'missed' ? ' is-warning' : ''}`} role="status">
-          {HINTS[mode]}
-        </div>
-      )}
+      {/* Always mounted, so screen readers announce changes; empty (and taking no space) when idle. */}
+      <div
+        className={`hud-hint placement-hint${mode === 'missed' || (mode === 'idle' && notice) ? ' is-warning' : ''}`}
+        role="status"
+      >
+        {status}
+      </div>
     </>
   );
 }

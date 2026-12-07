@@ -210,6 +210,20 @@ describe('sim store', () => {
     expect(store.getState().placement).toMatchObject({ mode: 'placing', template: 'rocky-planet' });
   });
 
+  it('shows a notice when the placement is cancelled for the user, and clears it on the next start', () => {
+    const store = loadedStore();
+    store.getState().startPlacement('moon');
+    store.getState().placementEvent({ type: 'refGone', id: 2, survivorId: null });
+    expect(store.getState().placement.mode).toBe('idle');
+    expect(store.getState().placementNotice).toMatch(/gone/);
+    store.getState().startPlacement('moon');
+    expect(store.getState().placementNotice).toBeNull();
+    store.getState().setPlacementNotice('x');
+    expect(store.getState().placementNotice).toBe('x');
+    store.getState().setPlacementNotice(null);
+    expect(store.getState().placementNotice).toBeNull();
+  });
+
   it('keeps the first error', () => {
     const store = createSimStore();
     store.getState().setError('a');

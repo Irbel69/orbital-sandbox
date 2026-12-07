@@ -40,6 +40,8 @@ export type Placement =
     metresPerPx: number;
     /** Null until the worker's answer arrives. */
     frame: AimFrame | null;
+    /** Released before `frame` arrived (a quick flick): the throw is fixed and commits when it does. */
+    released: boolean;
   };
 
 export type Aiming = Extract<Placement, { mode: 'aiming' }>;
@@ -55,8 +57,15 @@ export type PlacementEvent =
   | { type: 'up' }
   /** The circular-orbit answer for the aimed position arrived. */
   | { type: 'frame'; frame: AimFrame }
-  /** C: commit a circular orbit at once. */
-  | { type: 'circular' }
+  /**
+   * C: commit a circular orbit at once, at the ghost, the aimed position, or else `fallback` (the glue's
+   * default position near the reference body, so placement works from the keyboard alone).
+   */
+  | { type: 'circular'; fallback?: Vec3 | null }
+  /** A held release waited too long for the circular-speed answer. */
+  | { type: 'timeout' }
+  /** Body `id` vanished: merged into `survivorId`, or deleted (null). */
+  | { type: 'refGone'; id: number; survivorId: number | null }
   /** Esc. */
   | { type: 'cancel' };
 
@@ -70,8 +79,16 @@ export interface Commit {
 
 export const IDLE: Placement = { mode: 'idle' };
 
-/** The next state, and the body to create if the event commits one. Events that do not apply are ignored. */
-export function placementStep(s: Placement, ev: PlacementEvent): { state: Placement; commit: Commit | null } {
+/** The notice shown when placement is cancelled because its reference body was deleted. */
+export const REF_GONE_NOTICE = 'The body you were placing around is gone; placement was cancelled.';
+
+/**
+ * The next state, the body to create if the event commits one, and a notice for the user if the
+ * placement was cancelled by something other than the user. Events that do not apply are ignored.
+ */
+export function placementStep(
+  s: Placement, ev: PlacementEvent,
+): { state: Placement; commit: Commit | null; notice?: string } {
   const same = { state: s, commit: null };
   switch (ev.type) {
     case 'start':
@@ -81,6 +98,7 @@ export function placementStep(s: Placement, ev: PlacementEvent): { state: Placem
     case 'move':
       if (s.mode === 'placing') return { state: { ...s, ghost: ev.point, missed: ev.point === null }, commit: null };
       if (s.mode === 'aiming') {
+        if (s.released) return same;
         const drag: Vec3 = ev.point
           ? [ev.point[0] - s.position[0], ev.point[1] - s.position[1], ev.point[2] - s.position[2]]
           : s.drag;
@@ -95,26 +113,57 @@ export function placementStep(s: Placement, ev: PlacementEvent): { state: Placem
       return {
         state: {
           mode: 'aiming', template: s.template, refId: s.refId, position: ev.point, drag: [0, 0, 0],
-          metresPerPx: ev.metresPerPx, frame: null,
+          metresPerPx: ev.metresPerPx, frame: null, released: false,
         },
         commit: null,
       };
-    case 'frame':
-      return s.mode === 'aiming' ? { state: { ...s, frame: ev.frame }, commit: null } : same;
-    case 'up':
+    case 'frame': {
       if (s.mode !== 'aiming') return same;
-      // Released before the circular speed was known (a quick flick): there is no scale, so circular.
-      return { state: IDLE, commit: { ...commitBase(s, s.position), velocity: aimVelocity(s) ?? 'circular' } };
+      const aimed = { ...s, frame: ev.frame };
+      // A held release commits as soon as the scale is known.
+      if (s.released) return { state: IDLE, commit: { ...commitBase(s, s.position), velocity: aimVelocity(aimed)! } };
+      return { state: aimed, commit: null };
+    }
+    case 'up': {
+      if (s.mode !== 'aiming' || s.released) return same;
+      const v = aimVelocity(s);
+      // Released before the circular speed was known (a quick flick): hold the throw until it arrives.
+      if (!v) return { state: { ...s, released: true }, commit: null };
+      return { state: IDLE, commit: { ...commitBase(s, s.position), velocity: v } };
+    }
+    case 'timeout':
+      // No answer in time (or an invalid one): there is no scale, so a circular orbit at the position.
+      if (s.mode !== 'aiming' || !s.released) return same;
+      return { state: IDLE, commit: { ...commitBase(s, s.position), velocity: 'circular' } };
     case 'circular': {
-      const position = s.mode === 'aiming' ? s.position : s.mode === 'placing' ? s.ghost : null;
+      const position = s.mode === 'aiming' ? s.position : s.mode === 'placing' ? (s.ghost ?? ev.fallback ?? null) : null;
       if (s.mode === 'idle' || !position) return same;
       return { state: IDLE, commit: { ...commitBase(s, position), velocity: 'circular' } };
     }
+    case 'refGone':
+      if (s.mode === 'idle' || s.refId !== ev.id) return same;
+      if (ev.survivorId === null) return { state: IDLE, commit: null, notice: REF_GONE_NOTICE };
+      // Merged: carry on around the survivor. An aimed position was relative to the absorbed body, so the
+      // aim starts over (the ghost follows the next pointer move).
+      return {
+        state: { mode: 'placing', template: s.template, refId: ev.survivorId, ghost: null, missed: false }, commit: null,
+      };
   }
 }
 
 function commitBase(s: Exclude<Placement, { mode: 'idle' }>, position: Vec3): Omit<Commit, 'velocity'> {
   return { template: s.template, refId: s.refId, position };
+}
+
+/**
+ * The default position for a body placed from the keyboard (C with no ghost), relative to the reference
+ * body: `distance` away on the placement plane, towards the camera (`cameraRel`, the camera relative to the
+ * reference body) so it is in front; along +x when the camera looks straight down.
+ */
+export function defaultPlacementOffset(cameraRel: Vec3, distance: number): Vec3 {
+  const h = Math.hypot(cameraRel[0], cameraRel[1]);
+  if (!(h > 1e-9 * Math.hypot(cameraRel[0], cameraRel[1], cameraRel[2]))) return [distance, 0, 0];
+  return [(cameraRel[0] / h) * distance, (cameraRel[1] / h) * distance, 0];
 }
 
 /** The palette template after `current` (wrapping), or the first one: what N switches to. */

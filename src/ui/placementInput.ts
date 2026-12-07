@@ -2,14 +2,22 @@ import type { SceneView } from '../render/SceneView';
 import { templateById } from '../scenarios/templates';
 import type { PredictionMessage, SimClient } from '../sim/client';
 import type { Vec3 } from '../sim/protocol';
-import { aimVelocity, type Commit, type Placement, type PlacementEvent } from './placement';
+import type { CollisionInfo } from '../sim/protocol';
+import { REF_GONE_NOTICE, aimVelocity, type Commit, type Placement, type PlacementEvent } from './placement';
 import type { SimState } from './store';
 import type { StoreApi } from 'zustand/vanilla';
 
+/** How long a release made before the circular-speed answer waits for it before committing a circular orbit. */
+const HELD_RELEASE_MS = 300;
+
 /** Glue between the placement state machine (in the store), the canvas, the view and the worker. */
 export interface PlacementInput {
-  /** C: commit a circular orbit (if placing or aiming). */
+  /** C: commit a circular orbit (if placing or aiming), at a default position if there is no ghost. */
   circular(): void;
+  /** Merges: a reference body absorbed mid-placement hands the placement to its survivor. */
+  onCollisions(events: readonly CollisionInfo[]): void;
+  /** A deleted reference body cancels the placement, with a notice. */
+  onBodyRemoved(id: number): void;
   /** A prediction answer from the worker (already filtered for staleness by the client). */
   onPrediction(msg: PredictionMessage): void;
   dispose(): void;
@@ -30,6 +38,10 @@ export function attachPlacement(
 ): PlacementInput {
   /** The request id of the circular-orbit prediction made when aiming started. */
   let circularRequest = -1;
+  /** The pointer captured while aiming, released however the aim ends (Esc included). */
+  let capturedId: number | null = null;
+  /** Gives up waiting for the circular-speed answer after a quick flick. */
+  let heldTimer: ReturnType<typeof setTimeout> | null = null;
 
   const dispatch = (ev: PlacementEvent): void => {
     const commit = store.getState().placementEvent(ev);
@@ -37,6 +49,11 @@ export function attachPlacement(
   };
 
   const send = (c: Commit): void => {
+    // Never ask the worker to place around a body that is gone (it would ignore the command silently).
+    if (c.refId !== null && !view.hasBody(c.refId)) {
+      store.getState().setPlacementNotice(REF_GONE_NOTICE);
+      return;
+    }
     client.send({
       type: 'addBody', template: c.template, position: c.position, velocity: c.velocity,
       ...(c.refId === null ? {} : { relativeTo: c.refId }),
@@ -62,16 +79,27 @@ export function attachPlacement(
     if (!hit) return;
     try {
       canvas.setPointerCapture(e.pointerId);
+      capturedId = e.pointerId;
     } catch {
       // The pointer is gone already; aiming still works while it stays over the canvas.
     }
     dispatch({ type: 'down', point: hit.point, metresPerPx: hit.metresPerPx });
   };
 
-  const onUp = (e: PointerEvent): void => {
+  const onUp = (): void => {
     if (store.getState().placement.mode !== 'aiming') return;
-    if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+    releaseCapture();
     dispatch({ type: 'up' });
+  };
+
+  const releaseCapture = (): void => {
+    if (capturedId !== null && canvas.hasPointerCapture(capturedId)) canvas.releasePointerCapture(capturedId);
+    capturedId = null;
+  };
+
+  const clearHeld = (): void => {
+    if (heldTimer !== null) clearTimeout(heldTimer);
+    heldTimer = null;
   };
 
   /** Over a panel or out of the window: no ghost there (and no "can't place here" either). */
@@ -109,10 +137,21 @@ export function attachPlacement(
     }
     if (s.mode !== 'aiming') {
       if (p.mode === 'aiming') {
+        // Released, committed, or cancelled (Esc, a vanished reference): the pointer is free again.
+        releaseCapture();
+        clearHeld();
         client.cancelPrediction();
         view.setPrediction(null);
       }
       return;
+    }
+    if (s.released && !(p.mode === 'aiming' && p.released)) {
+      // A quick flick: the throw waits for the circular-speed answer, at most HELD_RELEASE_MS.
+      clearHeld();
+      heldTimer = setTimeout(() => {
+        heldTimer = null;
+        dispatch({ type: 'timeout' });
+      }, HELD_RELEASE_MS);
     }
     if (p.mode !== 'aiming') {
       // A new aim: forget answers for an earlier one, and measure the drag against the circular orbit here.
@@ -126,7 +165,15 @@ export function attachPlacement(
   });
 
   return {
-    circular: () => dispatch({ type: 'circular' }),
+    circular: () => {
+      const s = store.getState().placement;
+      const fallback = s.mode === 'placing' && !s.ghost ? view.defaultPlacement(s.refId) : null;
+      dispatch({ type: 'circular', fallback });
+    },
+    onCollisions: (events) => {
+      for (const ev of events) dispatch({ type: 'refGone', id: ev.absorbedId, survivorId: ev.survivorId });
+    },
+    onBodyRemoved: (id) => dispatch({ type: 'refGone', id, survivorId: null }),
     onPrediction: (msg) => {
       const s = store.getState().placement;
       if (s.mode !== 'aiming') return;
@@ -148,6 +195,7 @@ export function attachPlacement(
     },
     dispose: () => {
       unsubscribe();
+      clearHeld();
       canvas.removeEventListener('pointermove', onMove);
       canvas.removeEventListener('pointerdown', onDown);
       canvas.removeEventListener('pointerup', onUp);

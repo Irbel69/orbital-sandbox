@@ -7,8 +7,8 @@ const { toggleLabels, cycleTrails, toggleScale } = simStore.getState();
 /** Title, display toggles and the key hint. */
 export function Hud() {
   const display = useSim((s) => s.display);
-  // While placing a body, the palette shows its own hint in this place.
-  const placing = useSim((s) => s.placement.mode !== 'idle');
+  // While placing a body (or right after one was cancelled for the user), the palette's status line is here.
+  const placing = useSim((s) => s.placement.mode !== 'idle' || s.placementNotice !== null);
   return (
     <>
       <div className="hud-top">

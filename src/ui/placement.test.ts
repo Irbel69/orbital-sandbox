@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { TEMPLATES } from '../scenarios/templates';
 import {
-  IDLE, PX_PER_CIRCULAR, aimVelocity, dragVelocity, nextTemplate, placementStep, rayPlaneZ,
+  IDLE, PX_PER_CIRCULAR, aimVelocity, defaultPlacementOffset, dragVelocity, nextTemplate, placementStep, rayPlaneZ,
   type AimFrame, type Placement, type PlacementEvent,
 } from './placement';
 
@@ -44,6 +44,7 @@ describe('placementStep', () => {
     const { state: aiming } = run([start, { type: 'down', point: [10, 0, 0], metresPerPx: 2 }]);
     expect(aiming).toEqual({
       mode: 'aiming', template: 'moon', refId: 4, position: [10, 0, 0], drag: [0, 0, 0], metresPerPx: 2, frame: null,
+      released: false,
     });
     const { state, commits } = run([
       { type: 'frame', frame },
@@ -68,9 +69,30 @@ describe('placementStep', () => {
     expect(state).toMatchObject({ mode: 'placing', missed: true });
   });
 
-  it('releasing before the circular speed is known commits a circular orbit', () => {
-    const { commits } = run([start, { type: 'down', point: [1, 2, 0], metresPerPx: 1 }, { type: 'up' }]);
-    expect(commits).toEqual([{ template: 'moon', refId: 4, position: [1, 2, 0], velocity: 'circular' }]);
+  it('a quick flick (released before the circular speed is known) waits for it, then commits the drag', () => {
+    const { state, commits } = run([
+      start, { type: 'down', point: [1, 2, 0], metresPerPx: 1 }, { type: 'move', point: [1, 102, 0], metresPerPx: 1 },
+      { type: 'up' },
+    ]);
+    expect(commits).toEqual([]);
+    expect(state).toMatchObject({ mode: 'aiming', released: true, drag: [0, 100, 0] });
+    // Moves after the release do not change the throw.
+    const moved = run([{ type: 'move', point: [500, 500, 0], metresPerPx: 1 }], state).state;
+    expect(moved).toBe(state);
+    expect(run([{ type: 'frame', frame }], state)).toEqual({
+      state: IDLE, commits: [{ template: 'moon', refId: 4, position: [1, 2, 0], velocity: [1000, 5000, 0] }],
+    });
+  });
+
+  it('a held release that times out without an answer commits a circular orbit', () => {
+    const held = run([start, { type: 'down', point: [1, 2, 0], metresPerPx: 1 }, { type: 'up' }]).state;
+    expect(run([{ type: 'timeout' }], held)).toEqual({
+      state: IDLE, commits: [{ template: 'moon', refId: 4, position: [1, 2, 0], velocity: 'circular' }],
+    });
+    // A timeout while still dragging, or after the commit, does nothing.
+    const aiming = run([start, { type: 'down', point: [1, 2, 0], metresPerPx: 1 }]).state;
+    expect(placementStep(aiming, { type: 'timeout' }).state).toBe(aiming);
+    expect(placementStep(IDLE, { type: 'timeout' }).state).toBe(IDLE);
   });
 
   it('C commits a circular orbit at the ghost or at the aimed position', () => {
@@ -89,6 +111,34 @@ describe('placementStep', () => {
     expect(run([{ type: 'circular' }], placing)).toEqual({ state: placing, commits: [] });
   });
 
+  it('C without a ghost uses the default position (keyboard placement)', () => {
+    const placing = run([start]).state;
+    expect(run([{ type: 'circular', fallback: [0, -30, 0] }], placing)).toEqual({
+      state: IDLE, commits: [{ template: 'moon', refId: 4, position: [0, -30, 0], velocity: 'circular' }],
+    });
+    // A ghost wins over the default.
+    const ghosted = run([{ type: 'move', point: [7, 8, 0], metresPerPx: 1 }], placing).state;
+    expect(run([{ type: 'circular', fallback: [0, -30, 0] }], ghosted).commits[0].position).toEqual([7, 8, 0]);
+  });
+
+  it('follows the merge survivor when the reference body is absorbed, starting the aim over', () => {
+    const aiming = run([start, { type: 'down', point: [1, 2, 0], metresPerPx: 1 }]).state;
+    expect(placementStep(aiming, { type: 'refGone', id: 4, survivorId: 9 })).toEqual({
+      state: { mode: 'placing', template: 'moon', refId: 9, ghost: null, missed: false }, commit: null,
+    });
+    // Another body's merge changes nothing.
+    expect(placementStep(aiming, { type: 'refGone', id: 3, survivorId: 9 }).state).toBe(aiming);
+  });
+
+  it('cancels with a notice when the reference body is deleted', () => {
+    const placing = run([start]).state;
+    const r = placementStep(placing, { type: 'refGone', id: 4, survivorId: null });
+    expect(r.state).toEqual(IDLE);
+    expect(r.commit).toBeNull();
+    expect(r.notice).toMatch(/gone/);
+    expect(placementStep(IDLE, { type: 'refGone', id: 4, survivorId: null })).toEqual({ state: IDLE, commit: null });
+  });
+
   it('Esc cancels at any stage', () => {
     const placing = run([start]).state;
     const aiming = run([{ type: 'down', point: [0, 0, 0], metresPerPx: 1 }], placing).state;
@@ -105,7 +155,7 @@ describe('placementStep', () => {
   it('ignores events that do not apply to the mode', () => {
     for (const ev of [
       { type: 'move', point: [1, 1, 0], metresPerPx: 1 }, { type: 'down', point: [1, 1, 0], metresPerPx: 1 },
-      { type: 'up' }, { type: 'frame', frame }, { type: 'circular' }, { type: 'leave' },
+      { type: 'up' }, { type: 'frame', frame }, { type: 'circular' }, { type: 'leave' }, { type: 'timeout' },
     ] as PlacementEvent[]) {
       expect(placementStep(IDLE, ev)).toEqual({ state: IDLE, commit: null });
     }
@@ -139,6 +189,22 @@ describe('dragVelocity', () => {
     if (aiming.mode !== 'aiming') throw new Error('not aiming');
     expect(aimVelocity(aiming)).toBeNull();
     expect(aimVelocity({ ...aiming, frame })).toEqual([1000, 2000, 0]);
+  });
+});
+
+describe('defaultPlacementOffset', () => {
+  it('puts the body towards the camera, on the plane, at the given distance', () => {
+    // Camera up and to the -y side: the offset points to -y on the plane.
+    const o = defaultPlacementOffset([0, -3, 4], 10);
+    expect(o[0]).toBeCloseTo(0, 12);
+    expect(o[1]).toBeCloseTo(-10, 12);
+    expect(o[2]).toBe(0);
+    const d = defaultPlacementOffset([3, 4, 100], 5);
+    expect(d).toEqual([3, 4, 0]);
+  });
+
+  it('uses +x when the camera looks straight down', () => {
+    expect(defaultPlacementOffset([0, 0, 7], 2)).toEqual([2, 0, 0]);
   });
 });
 
