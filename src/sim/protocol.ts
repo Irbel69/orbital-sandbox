@@ -9,6 +9,8 @@ export interface BodyInfo {
   color: string;
   radius: number;
   star: boolean;
+  /** Key into BODY_STYLES (texture, pole, spin) for a body created from a template; else the name is the key. */
+  style?: string;
 }
 
 /** One instant of the simulation, packed into exactly-sized arrays that can be transferred. */

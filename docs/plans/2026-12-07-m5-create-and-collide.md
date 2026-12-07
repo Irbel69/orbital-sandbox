@@ -104,6 +104,10 @@ Each template has: id, name, mass, radius, colour, `star?`, and `style?` (the bo
 
 **Tests:** template sanity checks (density in a plausible range for each kind), and `nextName`.
 
+**Implemented as:** `TEMPLATES` (palette order), `templateById` and `nextName(base, existingNames)` in `templates.ts`. `nextName` continues after the highest `n` among names of exactly the form "<base> <n>" (gaps are not filled; "Moon" itself and "Moon 2b" do not count). Masses and radii: Ceres 9.4e20 kg / 470 km; the Moon and Earth with the scenario's GM and radii; Jupiter's planet-only GM (1.26686534e17, not the system GM of the ephemeris) and mean radius 69,911 km; the IAU nominal Sun (`GM_SUN`, `R_SUN` from `ephemeris.ts`); the red dwarf at 0.2 of each. `BodyInfo.style?` is added; `bodyStyles.ts` gains a pure `styleOfBody(info)` = `styleFor(info.style ?? info.name)`, which `createBodyVisual` uses.
+
+**Decision (rocky planet):** no texture, a terracotta colour `#b07a52`. A texture replaces the colour (`m.color` is set to white when the map loads), so any planet's texture would make the new body a visual copy of that planet: Earth's a second Earth, Mars's a second Mars. Untextured, it also gets no atmosphere (the default style has none). The asteroid is also untextured (grey `#8a8580`); the red dwarf is an untextured star (`#ff6b4a`, the star fallback gain makes it bloom).
+
 **Commit:** `feat(scenarios): body templates and unique naming`
 
 ## Task 5: Worker commands

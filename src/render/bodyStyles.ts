@@ -77,3 +77,8 @@ const DEFAULT_STYLE: BodyStyle = { pole: { raDeg: 0, decDeg: 90 }, primeMeridian
 export function styleFor(name: string): BodyStyle {
   return BODY_STYLES[name] ?? DEFAULT_STYLE;
 }
+
+/** The style of a body: its `style` key if it has one (created from a template), else its name. */
+export function styleOfBody(info: { name: string; style?: string }): BodyStyle {
+  return styleFor(info.style ?? info.name);
+}

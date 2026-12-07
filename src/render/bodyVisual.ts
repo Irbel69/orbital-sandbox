@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { BodyInfo } from '../sim/protocol';
-import { styleFor, type BodyStyle } from './bodyStyles';
+import { styleOfBody, type BodyStyle } from './bodyStyles';
 import { bodyAxes, spinAngle } from './orientation';
 import { ringRadialUvs } from './rings';
 import type { TextureCache } from './textures';
@@ -105,7 +105,7 @@ void main() {
 }`;
 
 export function createBodyVisual(info: BodyInfo, ctx: BodyVisualContext): BodyVisual {
-  const style = styleFor(info.name);
+  const style = styleOfBody(info);
   const group = new THREE.Group();
   group.userData.id = info.id;
   const disposables: { dispose(): void }[] = [];

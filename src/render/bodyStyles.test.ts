@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { solarSystemScenario } from '../scenarios/solarSystem';
-import { BODY_STYLES, styleFor } from './bodyStyles';
+import { BODY_STYLES, styleFor, styleOfBody } from './bodyStyles';
 
 const sind = (deg: number) => Math.sin((deg * Math.PI) / 180);
 const cosd = (deg: number) => Math.cos((deg * Math.PI) / 180);
@@ -102,5 +102,14 @@ describe('bodyStyles', () => {
     const s = styleFor('Planet X');
     expect(s.map).toBeUndefined();
     expect(s.rotationPeriodHours).toBeGreaterThan(0);
+  });
+});
+
+describe('styleOfBody', () => {
+  it('uses the style key when there is one, else the name', () => {
+    expect(styleOfBody({ name: 'Gas giant 1', style: 'Jupiter' })).toBe(BODY_STYLES.Jupiter);
+    expect(styleOfBody({ name: 'Earth' })).toBe(BODY_STYLES.Earth);
+    expect(styleOfBody({ name: 'Rocky planet 1' })).toBe(styleFor('no such body'));
+    expect(styleOfBody({ name: 'Rocky planet 1' }).map).toBeUndefined();
   });
 });
