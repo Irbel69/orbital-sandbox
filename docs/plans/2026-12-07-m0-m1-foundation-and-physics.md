@@ -302,13 +302,9 @@ export default defineConfig(
       'no-restricted-imports': [
         'error',
         {
-          paths: [
-            { name: 'react', message: physicsPurity },
-            { name: 'react-dom', message: physicsPurity },
-            { name: 'three', message: physicsPurity },
-          ],
           patterns: [
-            { group: ['../sim/*', '../render/*', '../ui/*'], message: physicsPurity },
+            { regex: '^(\\.\\./)+(sim|render|ui)(/|$)', message: physicsPurity },
+            { regex: '^(three|react|react-dom)(/|$)', message: physicsPurity },
           ],
         },
       ],
