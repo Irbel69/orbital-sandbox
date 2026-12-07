@@ -536,7 +536,9 @@ export interface FrameSnapshot {
 export type ToWorker =
   | { type: 'load'; scenario: ScenarioId }
   | { type: 'setWarp'; warp: number }
-  | { type: 'setPaused'; paused: boolean };
+  | { type: 'setPaused'; paused: boolean }
+  /** The page is hidden: stop stepping without touching the user's paused setting. */
+  | { type: 'setHidden'; hidden: boolean };
 
 export interface LoadedMessage {
   type: 'loaded';
@@ -545,7 +547,11 @@ export interface LoadedMessage {
   initialDistance: number;
 }
 
-export type FromWorker = LoadedMessage | { type: 'frame'; frame: FrameSnapshot };
+export type FromWorker =
+  | LoadedMessage
+  | { type: 'frame'; frame: FrameSnapshot }
+  /** Something in the worker threw; the simulation has stopped. */
+  | { type: 'error'; message: string };
 
 export function packFrame(s: BodyState, time: number, achievedWarp: number): FrameSnapshot {
   const n = s.count;
@@ -986,14 +992,21 @@ const MAX_TICK_S = 0.1;
 let runner: SimRunner | null = null;
 let warp = 86_400;
 let paused = false;
+/** The page is hidden: stepping stops, but the user's `paused` setting is kept. */
+let hidden = false;
 let last = performance.now();
 /** Set by every message, so the next tick posts a frame even if the simulated time did not move. */
 let dirty = true;
 let lastPostedTime = NaN;
 
-scope.onmessage = (event) => {
-  const msg = event.data;
-  dirty = true;
+/** Reports an error to the main thread and stops the simulation, so a broken state is not stepped again. */
+function fail(err: unknown): void {
+  runner = null;
+  const message = err instanceof Error ? err.message : String(err);
+  scope.postMessage({ type: 'error', message });
+}
+
+function handle(msg: ToWorker): void {
   switch (msg.type) {
     case 'load': {
       const scenario = loadScenario(msg.scenario);
@@ -1009,7 +1022,7 @@ scope.onmessage = (event) => {
         budgetMs: STEP_BUDGET_MS, now: () => performance.now(), baseDt: scenario.dt, nominalTickS: TICK_MS / 1000,
       });
       runner.warp = warp;
-      runner.paused = paused;
+      runner.paused = paused || hidden;
       const focus = bodies.find((b) => b.name === scenario.initialView.focus) ?? bodies[0];
       scope.postMessage({
         type: 'loaded', bodies, initialFocusId: focus.id, initialDistance: scenario.initialView.distance,
@@ -1022,8 +1035,21 @@ scope.onmessage = (event) => {
       break;
     case 'setPaused':
       paused = msg.paused;
-      if (runner) runner.paused = paused;
+      if (runner) runner.paused = paused || hidden;
       break;
+    case 'setHidden':
+      hidden = msg.hidden;
+      if (runner) runner.paused = paused || hidden;
+      break;
+  }
+}
+
+scope.onmessage = (event) => {
+  dirty = true;
+  try {
+    handle(event.data);
+  } catch (err) {
+    fail(err);
   }
 };
 
@@ -1032,14 +1058,18 @@ setInterval(() => {
   const realDt = Math.min((now - last) / 1000, MAX_TICK_S);
   last = now;
   if (!runner) return;
-  runner.tick(realDt);
-  runner.sim.drainEvents();
-  // Paused (or warp 0): nothing moved, so skip the copy and the post until the time or a setting changes.
-  if (!dirty && runner.sim.time === lastPostedTime) return;
-  dirty = false;
-  lastPostedTime = runner.sim.time;
-  const frame = packFrame(runner.sim.state, runner.sim.time, runner.achievedWarp);
-  scope.postMessage({ type: 'frame', frame }, frameTransferables(frame));
+  try {
+    runner.tick(realDt);
+    runner.sim.drainEvents();
+    // Paused (or warp 0): nothing moved, so skip the copy and the post until the time or a setting changes.
+    if (!dirty && runner.sim.time === lastPostedTime) return;
+    dirty = false;
+    lastPostedTime = runner.sim.time;
+    const frame = packFrame(runner.sim.state, runner.sim.time, runner.achievedWarp);
+    scope.postMessage({ type: 'frame', frame }, frameTransferables(frame));
+  } catch (err) {
+    fail(err);
+  }
 }, TICK_MS);
 ```
 
@@ -1054,6 +1084,8 @@ import type { FrameSnapshot, FromWorker, LoadedMessage, ToWorker } from './proto
 /** Main-thread side of the simulation worker: sends commands, keeps the last two frames and interpolates them. */
 export class SimClient {
   onLoaded: ((msg: LoadedMessage) => void) | null = null;
+  /** The worker reported an error, failed to load, or sent a message that could not be read. */
+  onError: ((message: string) => void) | null = null;
   latest: FrameSnapshot | null = null;
   private prev: FrameSnapshot | null = null;
   private prevAt = 0;
@@ -1063,16 +1095,29 @@ export class SimClient {
   constructor() {
     this.worker.onmessage = (event: MessageEvent<FromWorker>) => {
       const msg = event.data;
-      if (msg.type === 'loaded') {
-        this.prev = null;
-        this.latest = null;
-        this.onLoaded?.(msg);
-        return;
+      switch (msg.type) {
+        case 'loaded':
+          this.prev = null;
+          this.latest = null;
+          this.onLoaded?.(msg);
+          break;
+        case 'frame':
+          this.prev = this.latest;
+          this.prevAt = this.latestAt;
+          this.latest = msg.frame;
+          this.latestAt = performance.now();
+          break;
+        case 'error':
+          this.onError?.(msg.message);
+          break;
       }
-      this.prev = this.latest;
-      this.prevAt = this.latestAt;
-      this.latest = msg.frame;
-      this.latestAt = performance.now();
+    };
+    this.worker.onerror = (event: ErrorEvent) => {
+      event.preventDefault();
+      this.onError?.(event.message || 'The simulation worker failed to start.');
+    };
+    this.worker.onmessageerror = () => {
+      this.onError?.('A message from the simulation worker could not be read.');
     };
   }
 
@@ -1086,7 +1131,13 @@ export class SimClient {
     return interpolateFrames(this.prev, this.latest, alphaFor(now, this.prevAt, this.latestAt));
   }
 
+  /** Terminates the worker; no callback fires afterwards. */
   dispose(): void {
+    this.worker.onmessage = null;
+    this.worker.onerror = null;
+    this.worker.onmessageerror = null;
+    this.onLoaded = null;
+    this.onError = null;
     this.worker.terminate();
   }
 }
@@ -1098,7 +1149,7 @@ export class SimClient {
 
 ## Task 9: Orbit controller and scene view (`src/render/`)
 
-**Files:** create `src/render/OrbitController.ts`, `src/render/picking.ts` (+ test) and `src/render/SceneView.ts`.
+**Files:** create `src/render/OrbitController.ts`, `src/render/picking.ts` (+ test), `src/render/focus.ts` (+ test) and `src/render/SceneView.ts`.
 
 **Step 1:** `src/render/OrbitController.ts`:
 
@@ -1124,6 +1175,8 @@ export class OrbitController {
   constructor(
     private readonly el: HTMLElement,
     private readonly onClick: (clientX: number, clientY: number) => void,
+    /** Called on every wheel zoom, so an animation that drives the distance can hand it back. */
+    private readonly onZoom: () => void = () => {},
   ) {
     el.addEventListener('pointerdown', this.onDown);
     el.addEventListener('pointermove', this.onMove);
@@ -1131,6 +1184,7 @@ export class OrbitController {
     el.addEventListener('pointercancel', this.onCancel);
     el.addEventListener('lostpointercapture', this.onCancel);
     el.addEventListener('wheel', this.onWheel, { passive: false });
+    el.addEventListener('contextmenu', this.onContextMenu);
   }
 
   applyTo(camera: PerspectiveCamera): void {
@@ -1146,9 +1200,12 @@ export class OrbitController {
     this.el.removeEventListener('pointercancel', this.onCancel);
     this.el.removeEventListener('lostpointercapture', this.onCancel);
     this.el.removeEventListener('wheel', this.onWheel);
+    this.el.removeEventListener('contextmenu', this.onContextMenu);
   }
 
   private onDown = (e: PointerEvent): void => {
+    // Primary button only, and one pointer at a time: a second finger or a right/middle click is ignored.
+    if (e.button !== 0 || this.pointerId !== null) return;
     this.pointerId = e.pointerId;
     this.el.setPointerCapture(e.pointerId);
     this.lastX = e.clientX;
@@ -1182,6 +1239,11 @@ export class OrbitController {
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault();
     this.distance = zoomDistance(this.distance, e.deltaY, this.minDistance, this.maxDistance);
+    this.onZoom();
+  };
+
+  private onContextMenu = (e: Event): void => {
+    e.preventDefault();
   };
 }
 ```
@@ -1193,6 +1255,7 @@ import * as THREE from 'three';
 import type { RenderFrame } from '../sim/interpolate';
 import type { BodyInfo } from '../sim/protocol';
 import { displayRadius, logLerp, smoothstep, worldPerPixel } from './cameraMath';
+import { fallbackFocus } from './focus';
 import { OrbitController } from './OrbitController';
 import { pickBody, type PickCandidate } from './picking';
 
@@ -1210,6 +1273,8 @@ interface Flight {
   start: number;
   d0: number;
   d1: number;
+  /** Cleared when the user zooms during the flight: the distance is theirs again, the origin still blends. */
+  zoom: boolean;
 }
 
 /**
@@ -1236,7 +1301,13 @@ export class SceneView {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.camera.up.set(0, 0, 1);
     this.scene.add(new THREE.AmbientLight(0xffffff, 0.05), this.light, this.stars);
-    this.controller = new OrbitController(canvas, (x, y) => this.pickAndFocus(x, y));
+    this.controller = new OrbitController(
+      canvas,
+      (x, y) => this.pickAndFocus(x, y),
+      () => {
+        if (this.flight) this.flight.zoom = false;
+      },
+    );
     this.resize();
   }
 
@@ -1279,6 +1350,7 @@ export class SceneView {
       start: performance.now(),
       d0: this.controller.distance,
       d1: FOCUS_DISTANCE_RADII * info.radius,
+      zoom: true,
     };
     this.focusId = id;
     this.controller.minDistance = 1.5 * info.radius;
@@ -1293,6 +1365,12 @@ export class SceneView {
     for (let i = 0; i < frame.count; i++) index.set(frame.ids[i], i);
     const p = frame.positions;
 
+    // The focused body vanished (merged or removed): fly to the largest body left.
+    if (this.focusId !== null && !index.has(this.focusId)) {
+      const next = fallbackFocus(frame, (id) => this.infos.has(id));
+      if (next !== null) this.focusOn(next);
+    }
+
     const fi = this.focusId === null ? undefined : index.get(this.focusId);
     let origin: Vec3 = fi === undefined ? this.origin : [p[3 * fi], p[3 * fi + 1], p[3 * fi + 2]];
     if (this.flight) {
@@ -1303,7 +1381,7 @@ export class SceneView {
         from[1] + (origin[1] - from[1]) * t,
         from[2] + (origin[2] - from[2]) * t,
       ];
-      this.controller.distance = logLerp(this.flight.d0, this.flight.d1, t);
+      if (this.flight.zoom) this.controller.distance = logLerp(this.flight.d0, this.flight.d1, t);
       if (t >= 1) this.flight = null;
     }
     this.origin = origin;
@@ -1342,6 +1420,8 @@ export class SceneView {
     this.sphere.dispose();
     this.stars.geometry.dispose();
     (this.stars.material as THREE.Material).dispose();
+    // No forceContextLoss(): React StrictMode unmounts and remounts the effect on the same canvas, and the
+    // new renderer gets the same WebGL context back from getContext(). A lost context would stay lost.
     this.renderer.dispose();
   }
 
@@ -1475,6 +1555,64 @@ export function pickBody(
 }
 ```
 
+**Step 2b (TDD): Fallback focus.** If the focused body vanishes from the frame (merged or removed), `SceneView.render` flies to the largest body left (frames carry no masses, so the largest radius stands in for the most massive). The pure choice is `src/render/focus.ts`, tested first in `src/render/focus.test.ts`:
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { fallbackFocus } from './focus';
+
+const frame = (ids: number[], radii: number[]) => ({
+  count: ids.length, ids: Uint32Array.from(ids), radii: Float64Array.from(radii),
+});
+
+describe('fallbackFocus', () => {
+  it('returns null for an empty frame', () => {
+    expect(fallbackFocus(frame([], []))).toBeNull();
+  });
+
+  it('picks the body with the largest radius', () => {
+    expect(fallbackFocus(frame([4, 7, 9], [6.4e6, 7e8, 7e7]))).toBe(7);
+  });
+
+  it('keeps the first of equal radii', () => {
+    expect(fallbackFocus(frame([3, 5], [10, 10]))).toBe(3);
+  });
+
+  it('skips bodies that are not eligible', () => {
+    expect(fallbackFocus(frame([4, 7, 9], [6.4e6, 7e8, 7e7]), (id) => id !== 7)).toBe(9);
+    expect(fallbackFocus(frame([4], [1]), () => false)).toBeNull();
+  });
+
+  it('ignores only the count, not the capacity, of the arrays', () => {
+    const f = { count: 1, ids: Uint32Array.from([2, 8]), radii: Float64Array.from([1, 100]) };
+    expect(fallbackFocus(f)).toBe(2);
+  });
+});
+```
+
+```ts
+import type { RenderFrame } from '../sim/interpolate';
+
+/**
+ * The body to focus when the focused one has vanished (merged or removed). Frames carry no masses, so the
+ * largest radius present stands in for "most massive"; the first wins a tie. Null if no body is eligible.
+ */
+export function fallbackFocus(
+  frame: Pick<RenderFrame, 'count' | 'ids' | 'radii'>, eligible: (id: number) => boolean = () => true,
+): number | null {
+  let best: number | null = null;
+  let bestRadius = -Infinity;
+  for (let i = 0; i < frame.count; i++) {
+    const id = frame.ids[i];
+    if (frame.radii[i] > bestRadius && eligible(id)) {
+      best = id;
+      bestRadius = frame.radii[i];
+    }
+  }
+  return best;
+}
+```
+
 **Step 3:** `npm run lint && npm run typecheck && npm run build` pass.
 
 **Step 4: Commit:** `feat(render): Three.js scene with floating origin, log depth and orbit camera`
@@ -1503,6 +1641,9 @@ canvas.viewport:active { cursor: grabbing; }
 .hud-bottom button:hover { background: rgba(255, 255, 255, 0.14); }
 .hud-warn { color: #ffb86b; }
 .hud-hint { position: absolute; bottom: 66px; left: 50%; transform: translateX(-50%); opacity: 0.55; font-size: 12px; }
+.error-overlay { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(480px, 90vw);
+  padding: 14px 18px; color: #ffd2d2; background: rgba(40, 10, 14, 0.9); border: 1px solid rgba(255, 120, 120, 0.4);
+  border-radius: 10px; font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; text-align: center; }
 ```
 
 **Step 2:** `src/ui/Hud.tsx`:
@@ -1560,6 +1701,16 @@ import { Hud, type HudState } from './ui/Hud';
 
 const INITIAL_WARP = 86_400; // 1 day per second
 const HUD_REFRESH_MS = 250;
+const NO_WEBGL = 'WebGL is not available in this browser.';
+
+/** three.js needs WebGL 2. Probed once, on a throwaway canvas, before the scene is built. */
+function hasWebGL2(): boolean {
+  try {
+    return document.createElement('canvas').getContext('webgl2') !== null;
+  } catch {
+    return false;
+  }
+}
 
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -1568,23 +1719,43 @@ export function App() {
   const [hud, setHud] = useState<HudState>({
     time: 0, warp: INITIAL_WARP, achievedWarp: 0, paused: false, focusName: '',
   });
+  const [webgl] = useState(hasWebGL2);
+  const [error, setError] = useState<string | null>(webgl ? null : NO_WEBGL);
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const view = new SceneView(canvas);
+    if (!canvas || !webgl) return;
+    let view: SceneView;
+    try {
+      view = new SceneView(canvas);
+    } catch (err) {
+      // The probe passed but the renderer still failed (for example a blocklisted GPU). Reported from a
+      // microtask: react-hooks/set-state-in-effect forbids a synchronous setState in the effect body.
+      console.error(err);
+      queueMicrotask(() => setError(NO_WEBGL));
+      return;
+    }
+    // Set by the cleanup. A terminated worker can still have a message in flight, and StrictMode runs this
+    // effect twice, so nothing below may touch the view after it was disposed.
+    let disposed = false;
     const client = new SimClient();
     clientRef.current = client;
     client.onLoaded = (msg) => {
+      if (disposed) return;
       view.setBodies(msg.bodies);
       view.setView(msg.initialFocusId, msg.initialDistance);
+    };
+    client.onError = (message) => {
+      if (!disposed) setError(`Simulation error: ${message}`);
     };
     client.send({ type: 'load', scenario: 'solar-system' });
     client.send({ type: 'setWarp', warp: controlRef.current.warp });
     client.send({ type: 'setPaused', paused: controlRef.current.paused });
+    client.send({ type: 'setHidden', hidden: document.hidden });
 
     let raf = 0;
     const loop = () => {
+      if (disposed) return;
       const now = performance.now();
       const frame = client.sample(now);
       if (frame) view.render(frame, now);
@@ -1605,15 +1776,20 @@ export function App() {
 
     const onResize = () => view.resize();
     window.addEventListener('resize', onResize);
+    // A hidden tab stops the simulation (rAF stops too, so nothing would be drawn) without changing Pause.
+    const onVisibility = () => client.send({ type: 'setHidden', hidden: document.hidden });
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
+      disposed = true;
       cancelAnimationFrame(raf);
+      document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(hudTimer);
       window.removeEventListener('resize', onResize);
       client.dispose();
       view.dispose();
       clientRef.current = null;
     };
-  }, []);
+  }, [webgl]);
 
   const changeWarp = useCallback((dir: 1 | -1) => {
     const c = controlRef.current;
@@ -1650,6 +1826,11 @@ export function App() {
     <>
       <canvas ref={canvasRef} className="viewport" />
       <Hud state={hud} onSlower={() => changeWarp(-1)} onFaster={() => changeWarp(1)} onTogglePause={togglePause} />
+      {error && (
+        <div className="error-overlay" role="alert">
+          {error}
+        </div>
+      )}
     </>
   );
 }
@@ -1657,7 +1838,7 @@ export function App() {
 
 **Step 4:** In `src/main.tsx`, add `import './styles.css';` as the first import.
 
-**Step 5:** `npm run lint && npm run typecheck && npm test && npm run build` pass. If the react-hooks v7 compiler rules complain, fix the code in the smallest way that keeps the behaviour, and record the change here. (They did not: the code above lints clean as is. The build warns that the main chunk is over 500 kB, which is Three.js; code splitting can wait.)
+**Step 5:** `npm run lint && npm run typecheck && npm test && npm run build` pass. If the react-hooks v7 compiler rules complain, fix the code in the smallest way that keeps the behaviour, and record the change here. (They did not for the first version. The WebGL error overlay added after the final review tripped `react-hooks/set-state-in-effect`; the fix is a WebGL 2 probe in a lazy `useState` initializer, and the rarer failure inside `new SceneView` reports from a `queueMicrotask` callback. The build warns that the main chunk is over 500 kB, which is Three.js; code splitting can wait.)
 
 **Step 6: Commit:** `feat(ui): first playable 3D Solar System with time controls`
 

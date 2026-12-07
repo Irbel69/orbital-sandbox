@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { RenderFrame } from '../sim/interpolate';
 import type { BodyInfo } from '../sim/protocol';
 import { displayRadius, logLerp, smoothstep, worldPerPixel } from './cameraMath';
+import { fallbackFocus } from './focus';
 import { OrbitController } from './OrbitController';
 import { pickBody, type PickCandidate } from './picking';
 
@@ -19,6 +20,8 @@ interface Flight {
   start: number;
   d0: number;
   d1: number;
+  /** Cleared when the user zooms during the flight: the distance is theirs again, the origin still blends. */
+  zoom: boolean;
 }
 
 /**
@@ -45,7 +48,13 @@ export class SceneView {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.camera.up.set(0, 0, 1);
     this.scene.add(new THREE.AmbientLight(0xffffff, 0.05), this.light, this.stars);
-    this.controller = new OrbitController(canvas, (x, y) => this.pickAndFocus(x, y));
+    this.controller = new OrbitController(
+      canvas,
+      (x, y) => this.pickAndFocus(x, y),
+      () => {
+        if (this.flight) this.flight.zoom = false;
+      },
+    );
     this.resize();
   }
 
@@ -88,6 +97,7 @@ export class SceneView {
       start: performance.now(),
       d0: this.controller.distance,
       d1: FOCUS_DISTANCE_RADII * info.radius,
+      zoom: true,
     };
     this.focusId = id;
     this.controller.minDistance = 1.5 * info.radius;
@@ -102,6 +112,12 @@ export class SceneView {
     for (let i = 0; i < frame.count; i++) index.set(frame.ids[i], i);
     const p = frame.positions;
 
+    // The focused body vanished (merged or removed): fly to the largest body left.
+    if (this.focusId !== null && !index.has(this.focusId)) {
+      const next = fallbackFocus(frame, (id) => this.infos.has(id));
+      if (next !== null) this.focusOn(next);
+    }
+
     const fi = this.focusId === null ? undefined : index.get(this.focusId);
     let origin: Vec3 = fi === undefined ? this.origin : [p[3 * fi], p[3 * fi + 1], p[3 * fi + 2]];
     if (this.flight) {
@@ -112,7 +128,7 @@ export class SceneView {
         from[1] + (origin[1] - from[1]) * t,
         from[2] + (origin[2] - from[2]) * t,
       ];
-      this.controller.distance = logLerp(this.flight.d0, this.flight.d1, t);
+      if (this.flight.zoom) this.controller.distance = logLerp(this.flight.d0, this.flight.d1, t);
       if (t >= 1) this.flight = null;
     }
     this.origin = origin;
@@ -151,6 +167,8 @@ export class SceneView {
     this.sphere.dispose();
     this.stars.geometry.dispose();
     (this.stars.material as THREE.Material).dispose();
+    // No forceContextLoss(): React StrictMode unmounts and remounts the effect on the same canvas, and the
+    // new renderer gets the same WebGL context back from getContext(). A lost context would stay lost.
     this.renderer.dispose();
   }
 

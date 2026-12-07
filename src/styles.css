@@ -15,3 +15,6 @@ canvas.viewport:active { cursor: grabbing; }
 .hud-bottom button:hover { background: rgba(255, 255, 255, 0.14); }
 .hud-warn { color: #ffb86b; }
 .hud-hint { position: absolute; bottom: 66px; left: 50%; transform: translateX(-50%); opacity: 0.55; font-size: 12px; }
+.error-overlay { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(480px, 90vw);
+  padding: 14px 18px; color: #ffd2d2; background: rgba(40, 10, 14, 0.9); border: 1px solid rgba(255, 120, 120, 0.4);
+  border-radius: 10px; font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; text-align: center; }

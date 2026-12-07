@@ -18,14 +18,21 @@ const MAX_TICK_S = 0.1;
 let runner: SimRunner | null = null;
 let warp = 86_400;
 let paused = false;
+/** The page is hidden: stepping stops, but the user's `paused` setting is kept. */
+let hidden = false;
 let last = performance.now();
 /** Set by every message, so the next tick posts a frame even if the simulated time did not move. */
 let dirty = true;
 let lastPostedTime = NaN;
 
-scope.onmessage = (event) => {
-  const msg = event.data;
-  dirty = true;
+/** Reports an error to the main thread and stops the simulation, so a broken state is not stepped again. */
+function fail(err: unknown): void {
+  runner = null;
+  const message = err instanceof Error ? err.message : String(err);
+  scope.postMessage({ type: 'error', message });
+}
+
+function handle(msg: ToWorker): void {
   switch (msg.type) {
     case 'load': {
       const scenario = loadScenario(msg.scenario);
@@ -41,7 +48,7 @@ scope.onmessage = (event) => {
         budgetMs: STEP_BUDGET_MS, now: () => performance.now(), baseDt: scenario.dt, nominalTickS: TICK_MS / 1000,
       });
       runner.warp = warp;
-      runner.paused = paused;
+      runner.paused = paused || hidden;
       const focus = bodies.find((b) => b.name === scenario.initialView.focus) ?? bodies[0];
       scope.postMessage({
         type: 'loaded', bodies, initialFocusId: focus.id, initialDistance: scenario.initialView.distance,
@@ -54,8 +61,21 @@ scope.onmessage = (event) => {
       break;
     case 'setPaused':
       paused = msg.paused;
-      if (runner) runner.paused = paused;
+      if (runner) runner.paused = paused || hidden;
       break;
+    case 'setHidden':
+      hidden = msg.hidden;
+      if (runner) runner.paused = paused || hidden;
+      break;
+  }
+}
+
+scope.onmessage = (event) => {
+  dirty = true;
+  try {
+    handle(event.data);
+  } catch (err) {
+    fail(err);
   }
 };
 
@@ -64,12 +84,16 @@ setInterval(() => {
   const realDt = Math.min((now - last) / 1000, MAX_TICK_S);
   last = now;
   if (!runner) return;
-  runner.tick(realDt);
-  runner.sim.drainEvents();
-  // Paused (or warp 0): nothing moved, so skip the copy and the post until the time or a setting changes.
-  if (!dirty && runner.sim.time === lastPostedTime) return;
-  dirty = false;
-  lastPostedTime = runner.sim.time;
-  const frame = packFrame(runner.sim.state, runner.sim.time, runner.achievedWarp);
-  scope.postMessage({ type: 'frame', frame }, frameTransferables(frame));
+  try {
+    runner.tick(realDt);
+    runner.sim.drainEvents();
+    // Paused (or warp 0): nothing moved, so skip the copy and the post until the time or a setting changes.
+    if (!dirty && runner.sim.time === lastPostedTime) return;
+    dirty = false;
+    lastPostedTime = runner.sim.time;
+    const frame = packFrame(runner.sim.state, runner.sim.time, runner.achievedWarp);
+    scope.postMessage({ type: 'frame', frame }, frameTransferables(frame));
+  } catch (err) {
+    fail(err);
+  }
 }, TICK_MS);

@@ -18,6 +18,16 @@ These items came up in code reviews and were deferred on purpose. Fold each one 
 - **Restore:** `restore()` replaces the `sim.state` object, so the worker must read `sim.state` again afterwards.
 - **Start time:** `Simulation.time` is now a getter derived from the step epoch. Add `setTime(t)`, which resets the epoch, if a scenario needs a non-zero start time. `Snapshot.time` is informational only, and `restore()` uses the epoch fields.
 
+From the final M2 review:
+
+- **Picking inside a disc:** when the click falls inside a body's real (not minimum-size) disc, prefer the body nearest the camera by depth over the nearest centre in pixels, so a large planet in front wins over a moon behind it.
+- **Per-frame allocations (render side):** `SceneView.render` builds an id → index `Map` and `interpolateFrames` a new `Float64Array` every frame; `pickAndFocus` allocates its candidate list per click (fine). Reuse buffers (see also M5/M6 below).
+- **Interpolation chord at high warp:** linear blending between frames cuts the chord of the orbit; at 1 yr/s the Moon visibly wobbles around Earth. Options: interpolate relative to the parent, or Hermite with velocities in the frame.
+- **Minimum on-screen radius:** the code uses 3 px (`MIN_RADIUS_PX`), the design says 6 px. Decide in M3.
+- **Resize and DPR:** use a `ResizeObserver` on the canvas instead of `window.resize`, and react to `devicePixelRatio` changes (moving between monitors, browser zoom).
+- **HUD accessibility:** `aria-pressed` on Pause, `title`s on the buttons, a `:focus-visible` style, a layout for narrow screens, and a clearer hint line.
+- **Touch:** pinch to zoom (two pointers); the controller currently ignores the second pointer.
+
 ## M4 (inspector)
 
 - **Display rules:** for hyperbolic orbits show the true anomaly in (−π, π]. Show ω as "—" when e < 1e-6.

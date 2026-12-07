@@ -27,7 +27,9 @@ export interface FrameSnapshot {
 export type ToWorker =
   | { type: 'load'; scenario: ScenarioId }
   | { type: 'setWarp'; warp: number }
-  | { type: 'setPaused'; paused: boolean };
+  | { type: 'setPaused'; paused: boolean }
+  /** The page is hidden: stop stepping without touching the user's paused setting. */
+  | { type: 'setHidden'; hidden: boolean };
 
 export interface LoadedMessage {
   type: 'loaded';
@@ -36,7 +38,11 @@ export interface LoadedMessage {
   initialDistance: number;
 }
 
-export type FromWorker = LoadedMessage | { type: 'frame'; frame: FrameSnapshot };
+export type FromWorker =
+  | LoadedMessage
+  | { type: 'frame'; frame: FrameSnapshot }
+  /** Something in the worker threw; the simulation has stopped. */
+  | { type: 'error'; message: string };
 
 export function packFrame(s: BodyState, time: number, achievedWarp: number): FrameSnapshot {
   const n = s.count;

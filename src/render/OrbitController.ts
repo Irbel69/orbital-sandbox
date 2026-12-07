@@ -19,6 +19,8 @@ export class OrbitController {
   constructor(
     private readonly el: HTMLElement,
     private readonly onClick: (clientX: number, clientY: number) => void,
+    /** Called on every wheel zoom, so an animation that drives the distance can hand it back. */
+    private readonly onZoom: () => void = () => {},
   ) {
     el.addEventListener('pointerdown', this.onDown);
     el.addEventListener('pointermove', this.onMove);
@@ -26,6 +28,7 @@ export class OrbitController {
     el.addEventListener('pointercancel', this.onCancel);
     el.addEventListener('lostpointercapture', this.onCancel);
     el.addEventListener('wheel', this.onWheel, { passive: false });
+    el.addEventListener('contextmenu', this.onContextMenu);
   }
 
   applyTo(camera: PerspectiveCamera): void {
@@ -41,9 +44,12 @@ export class OrbitController {
     this.el.removeEventListener('pointercancel', this.onCancel);
     this.el.removeEventListener('lostpointercapture', this.onCancel);
     this.el.removeEventListener('wheel', this.onWheel);
+    this.el.removeEventListener('contextmenu', this.onContextMenu);
   }
 
   private onDown = (e: PointerEvent): void => {
+    // Primary button only, and one pointer at a time: a second finger or a right/middle click is ignored.
+    if (e.button !== 0 || this.pointerId !== null) return;
     this.pointerId = e.pointerId;
     this.el.setPointerCapture(e.pointerId);
     this.lastX = e.clientX;
@@ -77,5 +83,10 @@ export class OrbitController {
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault();
     this.distance = zoomDistance(this.distance, e.deltaY, this.minDistance, this.maxDistance);
+    this.onZoom();
+  };
+
+  private onContextMenu = (e: Event): void => {
+    e.preventDefault();
   };
 }

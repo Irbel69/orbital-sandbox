@@ -4,6 +4,8 @@ import type { FrameSnapshot, FromWorker, LoadedMessage, ToWorker } from './proto
 /** Main-thread side of the simulation worker: sends commands, keeps the last two frames and interpolates them. */
 export class SimClient {
   onLoaded: ((msg: LoadedMessage) => void) | null = null;
+  /** The worker reported an error, failed to load, or sent a message that could not be read. */
+  onError: ((message: string) => void) | null = null;
   latest: FrameSnapshot | null = null;
   private prev: FrameSnapshot | null = null;
   private prevAt = 0;
@@ -13,16 +15,29 @@ export class SimClient {
   constructor() {
     this.worker.onmessage = (event: MessageEvent<FromWorker>) => {
       const msg = event.data;
-      if (msg.type === 'loaded') {
-        this.prev = null;
-        this.latest = null;
-        this.onLoaded?.(msg);
-        return;
+      switch (msg.type) {
+        case 'loaded':
+          this.prev = null;
+          this.latest = null;
+          this.onLoaded?.(msg);
+          break;
+        case 'frame':
+          this.prev = this.latest;
+          this.prevAt = this.latestAt;
+          this.latest = msg.frame;
+          this.latestAt = performance.now();
+          break;
+        case 'error':
+          this.onError?.(msg.message);
+          break;
       }
-      this.prev = this.latest;
-      this.prevAt = this.latestAt;
-      this.latest = msg.frame;
-      this.latestAt = performance.now();
+    };
+    this.worker.onerror = (event: ErrorEvent) => {
+      event.preventDefault();
+      this.onError?.(event.message || 'The simulation worker failed to start.');
+    };
+    this.worker.onmessageerror = () => {
+      this.onError?.('A message from the simulation worker could not be read.');
     };
   }
 
@@ -36,7 +51,13 @@ export class SimClient {
     return interpolateFrames(this.prev, this.latest, alphaFor(now, this.prevAt, this.latestAt));
   }
 
+  /** Terminates the worker; no callback fires afterwards. */
   dispose(): void {
+    this.worker.onmessage = null;
+    this.worker.onerror = null;
+    this.worker.onmessageerror = null;
+    this.onLoaded = null;
+    this.onError = null;
     this.worker.terminate();
   }
 }
