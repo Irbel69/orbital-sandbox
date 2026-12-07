@@ -1,0 +1,16 @@
+{
+  "source": "JPL Horizons API. Target 3 (Earth-Moon barycenter), center 500@10 (Sun body centre), ecliptic J2000 / ICRF, AU and AU/day, TDB.",
+  "query": "https://ssd.jpl.nasa.gov/api/horizons.api?format=text&COMMAND='3'&OBJ_DATA='NO'&MAKE_EPHEM='YES'&EPHEM_TYPE='VECTORS'&CENTER='500@10'&REF_PLANE='ECLIPTIC'&REF_SYSTEM='ICRF'&OUT_UNITS='AU-D'&VEC_TABLE='2'&CSV_FORMAT='YES'&TLIST_TYPE='JD'&TLIST='2451545.0','2451910.25'",
+  "epochs": [
+    {
+      "jd": 2451545.0,
+      "pos": [-1.771587841839055e-1, 9.672193524609504e-1, -1.139275508446145e-6],
+      "vel": [-1.720310905522688e-2, -3.163911860749114e-3, 2.424167134816753e-8]
+    },
+    {
+      "jd": 2451910.25,
+      "pos": [-1.770393557065429e-1, 9.672375243311471e-1, -2.387019314090598e-6],
+      "vel": [-1.720378616611807e-2, -3.161489025861729e-3, 1.474268336639164e-8]
+    }
+  ]
+}
