@@ -77,6 +77,11 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // A focused control handles its own keys. Space on a HUD button (focused after a click) activates that
+      // button natively, so toggling pause here too would fire twice, or pause when "Faster" was meant.
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (e.code === 'Space' && target?.closest('button')) return;
       if (e.code === 'Space') {
         e.preventDefault();
         togglePause();

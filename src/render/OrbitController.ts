@@ -23,6 +23,8 @@ export class OrbitController {
     el.addEventListener('pointerdown', this.onDown);
     el.addEventListener('pointermove', this.onMove);
     el.addEventListener('pointerup', this.onUp);
+    el.addEventListener('pointercancel', this.onCancel);
+    el.addEventListener('lostpointercapture', this.onCancel);
     el.addEventListener('wheel', this.onWheel, { passive: false });
   }
 
@@ -36,6 +38,8 @@ export class OrbitController {
     this.el.removeEventListener('pointerdown', this.onDown);
     this.el.removeEventListener('pointermove', this.onMove);
     this.el.removeEventListener('pointerup', this.onUp);
+    this.el.removeEventListener('pointercancel', this.onCancel);
+    this.el.removeEventListener('lostpointercapture', this.onCancel);
     this.el.removeEventListener('wheel', this.onWheel);
   }
 
@@ -60,9 +64,14 @@ export class OrbitController {
 
   private onUp = (e: PointerEvent): void => {
     if (e.pointerId !== this.pointerId) return;
-    this.el.releasePointerCapture(e.pointerId);
     this.pointerId = null;
+    this.el.releasePointerCapture(e.pointerId);
     if (this.moved < CLICK_SLOP_PX) this.onClick(e.clientX, e.clientY);
+  };
+
+  /** The browser took the pointer away (touch turned into a gesture, capture lost): end the drag, no click. */
+  private onCancel = (e: PointerEvent): void => {
+    if (e.pointerId === this.pointerId) this.pointerId = null;
   };
 
   private onWheel = (e: WheelEvent): void => {

@@ -1098,7 +1098,7 @@ export class SimClient {
 
 ## Task 9: Orbit controller and scene view (`src/render/`)
 
-**Files:** create `src/render/OrbitController.ts` and `src/render/SceneView.ts`.
+**Files:** create `src/render/OrbitController.ts`, `src/render/picking.ts` (+ test) and `src/render/SceneView.ts`.
 
 **Step 1:** `src/render/OrbitController.ts`:
 
@@ -1128,6 +1128,8 @@ export class OrbitController {
     el.addEventListener('pointerdown', this.onDown);
     el.addEventListener('pointermove', this.onMove);
     el.addEventListener('pointerup', this.onUp);
+    el.addEventListener('pointercancel', this.onCancel);
+    el.addEventListener('lostpointercapture', this.onCancel);
     el.addEventListener('wheel', this.onWheel, { passive: false });
   }
 
@@ -1141,6 +1143,8 @@ export class OrbitController {
     this.el.removeEventListener('pointerdown', this.onDown);
     this.el.removeEventListener('pointermove', this.onMove);
     this.el.removeEventListener('pointerup', this.onUp);
+    this.el.removeEventListener('pointercancel', this.onCancel);
+    this.el.removeEventListener('lostpointercapture', this.onCancel);
     this.el.removeEventListener('wheel', this.onWheel);
   }
 
@@ -1165,9 +1169,14 @@ export class OrbitController {
 
   private onUp = (e: PointerEvent): void => {
     if (e.pointerId !== this.pointerId) return;
-    this.el.releasePointerCapture(e.pointerId);
     this.pointerId = null;
+    this.el.releasePointerCapture(e.pointerId);
     if (this.moved < CLICK_SLOP_PX) this.onClick(e.clientX, e.clientY);
+  };
+
+  /** The browser took the pointer away (touch turned into a gesture, capture lost): end the drag, no click. */
+  private onCancel = (e: PointerEvent): void => {
+    if (e.pointerId === this.pointerId) this.pointerId = null;
   };
 
   private onWheel = (e: WheelEvent): void => {
@@ -1183,8 +1192,9 @@ export class OrbitController {
 import * as THREE from 'three';
 import type { RenderFrame } from '../sim/interpolate';
 import type { BodyInfo } from '../sim/protocol';
-import { displayRadius, logLerp, smoothstep } from './cameraMath';
+import { displayRadius, logLerp, smoothstep, worldPerPixel } from './cameraMath';
 import { OrbitController } from './OrbitController';
+import { pickBody, type PickCandidate } from './picking';
 
 /** Minimum on-screen radius in pixels ("visual" scale mode). */
 const MIN_RADIUS_PX = 3;
@@ -1215,7 +1225,6 @@ export class SceneView {
   private readonly sphere = new THREE.SphereGeometry(1, 64, 32);
   private readonly light = new THREE.PointLight(0xffffff, 3, 0, 0);
   private readonly stars = createStarfield(STAR_COUNT);
-  private readonly raycaster = new THREE.Raycaster();
   private readonly meshes = new Map<number, THREE.Mesh>();
   private readonly infos = new Map<number, BodyInfo>();
   private origin: Vec3 = [0, 0, 0];
@@ -1336,16 +1345,32 @@ export class SceneView {
     this.renderer.dispose();
   }
 
+  /**
+   * Picks in screen space rather than by ray casting: bodies are often only a few pixels across, so each
+   * visible body's centre is projected to pixels and the nearest one within reach (its drawn radius, or
+   * MIN_PICK_RADIUS_PX for tiny dots) wins.
+   */
   private pickAndFocus(clientX: number, clientY: number): void {
     const rect = this.canvas.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((clientX - rect.left) / rect.width) * 2 - 1,
-      -((clientY - rect.top) / rect.height) * 2 + 1,
-    );
-    this.raycaster.setFromCamera(ndc, this.camera);
-    const visible = [...this.meshes.values()].filter((m) => m.visible);
-    const hit = this.raycaster.intersectObjects(visible, false)[0];
-    if (hit) this.focusOn(hit.object.userData.id as number);
+    const fovY = THREE.MathUtils.degToRad(this.camera.fov);
+    const heightPx = rect.height || 1;
+    const candidates: PickCandidate[] = [];
+    const v = new THREE.Vector3();
+    for (const [id, mesh] of this.meshes) {
+      if (!mesh.visible) continue;
+      v.copy(mesh.position).project(this.camera);
+      if (v.z < -1 || v.z > 1) continue; // behind the camera or beyond the far plane
+      const distance = mesh.position.distanceTo(this.camera.position);
+      candidates.push({
+        id,
+        sx: ((v.x + 1) / 2) * rect.width,
+        sy: ((1 - v.y) / 2) * rect.height,
+        radiusPx: mesh.scale.x / worldPerPixel(distance, fovY, heightPx),
+        depth: v.z,
+      });
+    }
+    const id = pickBody(candidates, clientX - rect.left, clientY - rect.top);
+    if (id !== null) this.focusOn(id);
   }
 }
 
@@ -1371,6 +1396,82 @@ function createStarfield(count: number): THREE.Points {
   points.renderOrder = -1;
   points.frustumCulled = false;
   return points;
+}
+```
+
+**Step 2a (TDD): Screen-space picking.** Ray casting against the meshes missed 3 px dots in the browser smoke test, so `SceneView.pickAndFocus` projects every visible body centre to CSS pixels and picks the nearest within max(drawn radius, 12 px). The pure selection is `src/render/picking.ts`, tested first in `src/render/picking.test.ts`:
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { MIN_PICK_RADIUS_PX, pickBody, type PickCandidate } from './picking';
+
+const c = (id: number, sx: number, sy: number, radiusPx = 3, depth = 1): PickCandidate => ({ id, sx, sy, radiusPx, depth });
+
+describe('pickBody', () => {
+  it('returns null when nothing is there', () => {
+    expect(pickBody([], 10, 10)).toBeNull();
+    expect(pickBody([c(1, 100, 100)], 10, 10)).toBeNull();
+  });
+
+  it('hits a tiny body within the minimum pick radius', () => {
+    expect(pickBody([c(1, 100, 100, 3)], 100 + MIN_PICK_RADIUS_PX, 100)).toBe(1);
+    expect(pickBody([c(1, 100, 100, 3)], 100 + MIN_PICK_RADIUS_PX + 0.5, 100)).toBeNull();
+  });
+
+  it('uses the on-screen radius when it is larger than the minimum', () => {
+    expect(pickBody([c(1, 100, 100, 200)], 250, 100)).toBe(1);
+    expect(pickBody([c(1, 100, 100, 200)], 301, 100)).toBeNull();
+  });
+
+  it('takes the nearest centre in pixels', () => {
+    expect(pickBody([c(1, 100, 100), c(2, 108, 100)], 105, 100)).toBe(2);
+    expect(pickBody([c(1, 100, 100), c(2, 108, 100)], 103, 100)).toBe(1);
+  });
+
+  it('prefers the nearer body to the camera on a pixel-distance tie', () => {
+    expect(pickBody([c(1, 100, 100, 3, 0.9), c(2, 100, 100, 3, 0.5)], 100, 100)).toBe(2);
+    expect(pickBody([c(2, 100, 100, 3, 0.5), c(1, 100, 100, 3, 0.9)], 100, 100)).toBe(2);
+  });
+
+  it('accepts a custom minimum radius', () => {
+    expect(pickBody([c(1, 100, 100, 3)], 105, 100, 4)).toBeNull();
+  });
+});
+```
+
+```ts
+/** A body projected to the screen, in CSS pixels relative to the canvas. */
+export interface PickCandidate {
+  id: number;
+  sx: number;
+  sy: number;
+  /** Displayed radius on screen (px). */
+  radiusPx: number;
+  /** Normalized device depth (smaller is nearer); breaks ties between overlapping bodies. */
+  depth: number;
+}
+
+/** Bodies drawn smaller than this still catch a click within this many pixels of their centre. */
+export const MIN_PICK_RADIUS_PX = 12;
+
+/**
+ * The body whose centre is nearest to (x, y) in pixels, among those within max(radiusPx, minRadiusPx);
+ * on a tie the one nearer the camera. Null when none is in reach.
+ */
+export function pickBody(
+  candidates: readonly PickCandidate[], x: number, y: number, minRadiusPx = MIN_PICK_RADIUS_PX,
+): number | null {
+  let best: PickCandidate | null = null;
+  let bestDist = Infinity;
+  for (const cand of candidates) {
+    const d = Math.hypot(cand.sx - x, cand.sy - y);
+    if (d > Math.max(cand.radiusPx, minRadiusPx)) continue;
+    if (d < bestDist || (d === bestDist && best !== null && cand.depth < best.depth)) {
+      best = cand;
+      bestDist = d;
+    }
+  }
+  return best === null ? null : best.id;
 }
 ```
 
@@ -1530,6 +1631,11 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // A focused control handles its own keys. Space on a HUD button (focused after a click) activates that
+      // button natively, so toggling pause here too would fire twice, or pause when "Faster" was meant.
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (e.code === 'Space' && target?.closest('button')) return;
       if (e.code === 'Space') {
         e.preventDefault();
         togglePause();

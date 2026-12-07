@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import type { RenderFrame } from '../sim/interpolate';
 import type { BodyInfo } from '../sim/protocol';
-import { displayRadius, logLerp, smoothstep } from './cameraMath';
+import { displayRadius, logLerp, smoothstep, worldPerPixel } from './cameraMath';
 import { OrbitController } from './OrbitController';
+import { pickBody, type PickCandidate } from './picking';
 
 /** Minimum on-screen radius in pixels ("visual" scale mode). */
 const MIN_RADIUS_PX = 3;
@@ -33,7 +34,6 @@ export class SceneView {
   private readonly sphere = new THREE.SphereGeometry(1, 64, 32);
   private readonly light = new THREE.PointLight(0xffffff, 3, 0, 0);
   private readonly stars = createStarfield(STAR_COUNT);
-  private readonly raycaster = new THREE.Raycaster();
   private readonly meshes = new Map<number, THREE.Mesh>();
   private readonly infos = new Map<number, BodyInfo>();
   private origin: Vec3 = [0, 0, 0];
@@ -154,16 +154,32 @@ export class SceneView {
     this.renderer.dispose();
   }
 
+  /**
+   * Picks in screen space rather than by ray casting: bodies are often only a few pixels across, so each
+   * visible body's centre is projected to pixels and the nearest one within reach (its drawn radius, or
+   * MIN_PICK_RADIUS_PX for tiny dots) wins.
+   */
   private pickAndFocus(clientX: number, clientY: number): void {
     const rect = this.canvas.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((clientX - rect.left) / rect.width) * 2 - 1,
-      -((clientY - rect.top) / rect.height) * 2 + 1,
-    );
-    this.raycaster.setFromCamera(ndc, this.camera);
-    const visible = [...this.meshes.values()].filter((m) => m.visible);
-    const hit = this.raycaster.intersectObjects(visible, false)[0];
-    if (hit) this.focusOn(hit.object.userData.id as number);
+    const fovY = THREE.MathUtils.degToRad(this.camera.fov);
+    const heightPx = rect.height || 1;
+    const candidates: PickCandidate[] = [];
+    const v = new THREE.Vector3();
+    for (const [id, mesh] of this.meshes) {
+      if (!mesh.visible) continue;
+      v.copy(mesh.position).project(this.camera);
+      if (v.z < -1 || v.z > 1) continue; // behind the camera or beyond the far plane
+      const distance = mesh.position.distanceTo(this.camera.position);
+      candidates.push({
+        id,
+        sx: ((v.x + 1) / 2) * rect.width,
+        sy: ((1 - v.y) / 2) * rect.height,
+        radiusPx: mesh.scale.x / worldPerPixel(distance, fovY, heightPx),
+        depth: v.z,
+      });
+    }
+    const id = pickBody(candidates, clientX - rect.left, clientY - rect.top);
+    if (id !== null) this.focusOn(id);
   }
 }
 
