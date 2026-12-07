@@ -97,6 +97,16 @@ export function App() {
     client.onBodyRemoved = (id) => {
       if (!disposed) store.getState().bodyRemoved(id);
     };
+    client.onBodyAdded = (info) => {
+      if (disposed) return;
+      view.addBody(info);
+      store.getState().bodyAdded(info);
+    };
+    client.onCollisions = (events) => {
+      if (!disposed) view.addCollisions(events, performance.now());
+    };
+    // Dev only: a handle for browser checks from the console (`__orbital.client.send({ type: 'addBody', … })`).
+    if (import.meta.env.DEV) (window as unknown as { __orbital?: object }).__orbital = { client, view, store };
 
     const unsubscribe = store.subscribe((s, prev) => {
       if (disposed) return;
@@ -144,6 +154,7 @@ export function App() {
       client.dispose();
       view.dispose();
       clientRef.current = null;
+      if (import.meta.env.DEV) delete (window as unknown as { __orbital?: object }).__orbital;
     };
   }, [webgl]);
 

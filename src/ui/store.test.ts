@@ -168,6 +168,18 @@ describe('sim store', () => {
     expect(store.getState().selectedId).toBe(3);
   });
 
+  it('bodyAdded lists the new body, keeping the others and the selection', () => {
+    const store = loadedStore();
+    const before = store.getState().bodies;
+    store.getState().bodyAdded(info(9, 'Rocky planet 1'));
+    const s = store.getState();
+    expect(s.bodies).not.toBe(before);
+    expect(s.bodies.get(9)?.name).toBe('Rocky planet 1');
+    expect(s.bodies.size).toBe(4);
+    expect(s.selectedId).toBe(2);
+    expect(s.focusId).toBe(2);
+  });
+
   it('keeps the first error', () => {
     const store = createSimStore();
     store.getState().setError('a');

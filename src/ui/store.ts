@@ -73,6 +73,8 @@ export interface SimState {
    */
   receiveInspect(data: InspectData | null, present: (id: number) => boolean): void;
   bodyRemoved(id: number): void;
+  /** A body created in the running simulation: listed with the others (the hierarchy follows from the worker). */
+  bodyAdded(info: BodyInfo): void;
   /** Keeps the first error: later ones are usually consequences. */
   setError(message: string): void;
 }
@@ -152,6 +154,7 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
         hierarchy: s.hierarchy.filter(([b]) => b !== id),
         ...(s.selectedId === id ? { selectedId: null, inspect: null } : {}),
       })),
+    bodyAdded: (info) => set((s) => ({ bodies: new Map(s.bodies).set(info.id, info) })),
     setError: (message) => {
       if (get().error === null) set({ error: message });
     },

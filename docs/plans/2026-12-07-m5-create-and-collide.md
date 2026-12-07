@@ -155,6 +155,15 @@ Each template has: id, name, mass, radius, colour, `star?`, and `style?` (the bo
    - The line is cyan.
    - If the prediction hits a body, draw a red marker at the impact point.
 
+**Implemented as:**
+- **`addBody`:** `setBodies` now clears and calls `addBody` per body, so both paths build the same visual, label and trail (a known id is ignored). `App` calls it on `bodyAdded`, and the store gains `bodyAdded(info)` (lists the body; the tree's row follows with the next hierarchy).
+- **Debris:** test particles never had a `BodyInfo`, so they already had no group, label, trail or pick. They are now one `THREE.Points` (2 px, `#b3a594`, `sizeAttenuation: false`, not frustum-culled) whose float32 buffer is filled by the pure `packDebris` (`effects.ts`: relative to the origin, grown by doubling; a grown buffer gets a new geometry so the old GPU buffer is freed) with an update range of the live count.
+- **Flashes:** additive sprites with a shared radial-gradient `CanvasTexture`, colour (4, 2.9, 1.7) so the bloom picks them up while bright. Pure helpers in `effects.ts`: `flashSizePx` (12 px per decade of energy above 1e24 J, clamped to 16–200 px: an asteroid strike ~48 px, Jupiter into Earth ~125 px), `flashAlpha` ((1 − t)², 0 at 1.5 s), `flashGrowth` (half to full size, ease-out) and `addCapped` (16 at most, the oldest is disposed). A flash sits on the survivor's *drawn* surface along the impact normal (centre + n · drawn radius), so it follows the body and stays on the visible disc in 'visual' scale; once the survivor is gone it stays at the reported site. Drawn without depth test, so a flash on the far side shows through (it lasts 1.5 s; visibility wins).
+- **Prediction line:** `setPrediction({ points, refId, impact } | null)`. Points are relative to body `refId` (absolute when null) and the line is placed at that body's current position each frame (hidden while it is missing), so it stays attached to it while time runs. A new geometry per path (disposing the old one; replacing only the attribute would leak a GPU buffer per prediction); dashes are 1/100 of the path length (`dashLength`), cyan `#4fd8ff`. With `impact`, a red 14 px sprite marks the last point (the first contact).
+- **Addition:** when the focused body is absorbed, `addCollisions` moves the focus to the survivor (an automatic focus, as the fallback). Without it the fallback picked the largest body left, the Sun, and flew there. The events arrive before the frame without the absorbed body, so the fallback never runs first.
+- **Dev hook:** `window.__orbital = { client, view, store }` in dev builds only (`import.meta.env.DEV`); kept for the browser checks of Tasks 6–8.
+- **Browser check (dev, headless Chromium):** a gas giant thrown at Earth merged (survivor the giant, 1.9e34 J, ~80 km/s), 722 debris particles drawn as dots around it, the focus followed the survivor; a Moon thrown at Earth seen from the initial view bloomed at Earth; ~100 fps headless.
+
 **Controller browser check:** use a temporary dev hook, `window.__orbital` in dev only, to send `addBody` aimed at Earth. The check passes when:
 - a merge happens and debris appears;
 - the flash blooms;

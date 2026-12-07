@@ -5,10 +5,13 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { RenderFrame } from '../sim/interpolate';
-import type { BodyInfo } from '../sim/protocol';
+import type { BodyInfo, CollisionInfo } from '../sim/protocol';
 import { createBodyVisual, type BodyVisual } from './bodyVisual';
 import { displayRadius, logLerp, smoothstep, worldPerPixel } from './cameraMath';
 import { declutter, type LabelCandidate } from './declutter';
+import {
+  FLASH_MAX, FLASH_MS, addCapped, dashLength, flashAlpha, flashGrowth, flashSizePx, packDebris,
+} from './effects';
 import { fallbackFocus } from './focus';
 import { labelOffsetPx } from './labels';
 import { OrbitController } from './OrbitController';
@@ -48,6 +51,15 @@ const LABEL_CHAR_PX = 7.6;
 const LABEL_HEIGHT_PX = 15;
 /** A label never sits further than this fraction of the smaller viewport side from its body's centre. */
 const LABEL_MAX_OFFSET = 0.3;
+/** Debris particles: a fixed size in CSS px (PointsMaterial scales it by the pixel ratio) and a warm grey. */
+const DEBRIS_SIZE_PX = 2;
+const DEBRIS_COLOR = 0xb3a594;
+/** Linear flash colour, above 1 so the bloom pass (threshold 1) picks it up while it is bright. */
+const FLASH_COLOR = new THREE.Color(4, 2.9, 1.7);
+const PREDICTION_COLOR = 0x4fd8ff;
+const IMPACT_MARKER_COLOR = new THREE.Color(1, 0.12, 0.08);
+/** Diameter of the red impact marker at the end of a prediction that hits a body (CSS px). */
+const IMPACT_MARKER_PX = 14;
 
 interface Label {
   object: CSS2DObject;
@@ -71,6 +83,23 @@ interface Projected {
 }
 
 type Vec3 = [number, number, number];
+
+/** An impact flash: drawn on the survivor's surface along the impact normal while the survivor exists. */
+interface Flash {
+  sprite: THREE.Sprite;
+  start: number;
+  sizePx: number;
+  survivorId: number;
+  normal: Vec3;
+  /** The impact site in world metres, used once the survivor is gone. */
+  site: Vec3;
+}
+
+/** The predicted path, relative to body `refId` (absolute when null), in float32 on the GPU. */
+interface Prediction {
+  refId: number | null;
+  impact: boolean;
+}
 
 interface Flight {
   fromOrigin: Vec3;
@@ -117,6 +146,15 @@ export class SceneView {
   private origin: Vec3 = [0, 0, 0];
   private focusId: number | null = null;
   private flight: Flight | null = null;
+  /** Every test particle (debris) of the frame, as one point cloud; not pickable, no labels or trails. */
+  private readonly debris: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
+  private debrisBuffer = new Float32Array(0);
+  /** Soft radial dot shared by the flashes and the impact marker. */
+  private readonly glowTexture: THREE.Texture;
+  private readonly flashes: Flash[] = [];
+  private readonly predictionLine: THREE.Line<THREE.BufferGeometry, THREE.LineDashedMaterial>;
+  private readonly impactMarker: THREE.Sprite;
+  private prediction: Prediction | null = null;
   private readonly resizeObserver: ResizeObserver;
   /** Matches the current devicePixelRatio; replaced on every change (moving to another monitor, zoom). */
   private dprQuery: MediaQueryList | null = null;
@@ -148,6 +186,15 @@ export class SceneView {
     this.sky = this.createSky();
     this.scene.add(this.sky);
     this.requestSky();
+    this.glowTexture = createGlowTexture();
+    this.debris = createDebris();
+    this.predictionLine = createPredictionLine();
+    this.impactMarker = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: this.glowTexture, color: IMPACT_MARKER_COLOR, depthTest: false, depthWrite: false, transparent: true,
+    }));
+    this.impactMarker.visible = false;
+    this.impactMarker.renderOrder = 2;
+    this.scene.add(this.debris, this.predictionLine, this.impactMarker);
     // Overlay above the canvas. Its root lets the pointer through (styles.css); only the labels catch it.
     this.labelRenderer.domElement.className = 'label-layer';
     canvas.after(this.labelRenderer.domElement);
@@ -170,19 +217,85 @@ export class SceneView {
     this.focusId = null;
     this.flight = null;
     this.requestSky();
-    for (const b of bodies) {
-      const visual = createBodyVisual(b, { sphere: this.sphere, textures: this.textures });
-      visual.group.visible = false;
-      this.scene.add(visual.group);
-      this.visuals.set(b.id, visual);
-      this.infos.set(b.id, b);
-      this.labels.set(b.id, this.createLabel(b, visual.group));
-      if (!b.star) {
-        const trail = new TrailLine(b.color);
-        this.scene.add(trail.line);
-        this.trails.set(b.id, trail);
-      }
+    this.clearFlashes();
+    this.setPrediction(null);
+    for (const b of bodies) this.addBody(b);
+  }
+
+  /**
+   * Adds one body (created in the running simulation) with its visual, label and trail; the others are
+   * kept. Shown from the first frame that contains it. A known id is ignored.
+   */
+  addBody(b: BodyInfo): void {
+    if (this.infos.has(b.id)) return;
+    const visual = createBodyVisual(b, { sphere: this.sphere, textures: this.textures });
+    visual.group.visible = false;
+    this.scene.add(visual.group);
+    this.visuals.set(b.id, visual);
+    this.infos.set(b.id, b);
+    this.labels.set(b.id, this.createLabel(b, visual.group));
+    if (!b.star) {
+      const trail = new TrailLine(b.color);
+      this.scene.add(trail.line);
+      this.trails.set(b.id, trail);
     }
+  }
+
+  /**
+   * One flash per merge, at its impact site, sized by log(energy); it fades over FLASH_MS of wall time
+   * (`now`, ms, the clock of `render`). At most FLASH_MAX at once: a new one replaces the oldest.
+   * If the focused body was absorbed, the focus moves to its survivor.
+   */
+  addCollisions(events: readonly CollisionInfo[], now: number): void {
+    for (const ev of events) {
+      // The focused body was absorbed: follow the body that absorbed it (an automatic focus, like the
+      // fallback, which would otherwise pick the largest body left, often the star). Events arrive before
+      // the frame without the absorbed body; survivorId is the final survivor of a chain.
+      if (ev.absorbedId === this.focusId) this.focusOn(ev.survivorId, true);
+      const material = new THREE.SpriteMaterial({
+        map: this.glowTexture, color: FLASH_COLOR, blending: THREE.AdditiveBlending,
+        depthTest: false, depthWrite: false, transparent: true,
+      });
+      const sprite = new THREE.Sprite(material);
+      sprite.renderOrder = 3;
+      sprite.visible = false;
+      this.scene.add(sprite);
+      const flash: Flash = {
+        sprite, start: now, sizePx: flashSizePx(ev.energy), survivorId: ev.survivorId,
+        normal: [ev.nx, ev.ny, ev.nz], site: [ev.x, ev.y, ev.z],
+      };
+      for (const old of addCapped(this.flashes, flash, FLASH_MAX)) this.disposeFlash(old);
+    }
+  }
+
+  /**
+   * Shows a predicted path: `points` (x, y, z per point, m) relative to body `refId` (absolute when null),
+   * dashed and cyan; with `impact`, a red marker at the last point. Null hides it. The line is drawn at the
+   * reference body's current position, so it stays attached to it while time runs.
+   */
+  setPrediction(p: { points: Float64Array; refId: number | null; impact: boolean } | null): void {
+    const line = this.predictionLine;
+    if (!p || p.points.length < 6) {
+      this.prediction = null;
+      line.visible = false;
+      this.impactMarker.visible = false;
+      return;
+    }
+    // A new geometry per path: disposing the old one frees its GPU buffers (replacing only the attribute
+    // would leak one buffer per prediction, ten a second while aiming).
+    line.geometry.dispose();
+    const geometry = new THREE.BufferGeometry();
+    const positions = new Float32Array(p.points);
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    line.geometry = geometry;
+    line.computeLineDistances();
+    const distances = geometry.getAttribute('lineDistance');
+    const dash = dashLength(distances.getX(distances.count - 1));
+    line.material.dashSize = dash;
+    line.material.gapSize = 0.6 * dash;
+    const n = positions.length;
+    this.impactMarker.userData.offset = [p.points[n - 3], p.points[n - 2], p.points[n - 1]];
+    this.prediction = { refId: p.refId, impact: p.impact };
   }
 
   /** Orbit trails around the star, around the focused body, or none. Changing it clears them. */
@@ -303,6 +416,9 @@ export class SceneView {
       visual.update(frame.time, sunDir);
     }
     this.updateTrails(frame, origin);
+    this.updateDebris(frame, origin);
+    this.updateFlashes(origin, now, fovY, heightPx);
+    this.updatePrediction(frame, origin, fovY, heightPx);
     this.composer.render();
     this.updateLabels();
     this.labelRenderer.render(this.scene, this.camera);
@@ -328,6 +444,13 @@ export class SceneView {
     this.dprQuery = null;
     this.controller.dispose();
     this.clearBodies();
+    this.clearFlashes();
+    this.debris.geometry.dispose();
+    this.debris.material.dispose();
+    this.predictionLine.geometry.dispose();
+    this.predictionLine.material.dispose();
+    this.impactMarker.material.dispose();
+    this.glowTexture.dispose();
     this.sphere.dispose();
     this.sky.geometry.dispose();
     this.sky.material.dispose();
@@ -415,6 +538,93 @@ export class SceneView {
       if (ri === undefined || bi === undefined || id === refId) trail.line.visible = false;
       else trail.update(frame.positions, bi, frame.positions, ri, origin);
     }
+  }
+
+  /** Uploads the debris positions, relative to the origin, into the point cloud. */
+  private updateDebris(frame: RenderFrame, origin: Vec3): void {
+    const { buffer, count } = packDebris(frame, origin, this.debrisBuffer);
+    let geometry = this.debris.geometry;
+    if (buffer !== this.debrisBuffer) {
+      // Grown (by doubling, so rarely): a new geometry, so the old GPU buffer is freed.
+      this.debrisBuffer = buffer;
+      geometry.dispose();
+      geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(buffer, 3).setUsage(THREE.DynamicDrawUsage));
+      this.debris.geometry = geometry;
+    }
+    geometry.setDrawRange(0, count);
+    this.debris.visible = count > 0;
+    if (count > 0) {
+      const attr = geometry.getAttribute('position') as THREE.BufferAttribute;
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(0, 3 * count);
+      attr.needsUpdate = true;
+    }
+  }
+
+  /**
+   * Places, sizes and fades the flashes; removes the finished ones. A flash sits on the survivor's drawn
+   * surface along the impact normal (so it follows the body), or at the impact site once the survivor is gone.
+   */
+  private updateFlashes(origin: Vec3, now: number, fovY: number, heightPx: number): void {
+    for (let k = this.flashes.length - 1; k >= 0; k--) {
+      const f = this.flashes[k];
+      const age = now - f.start;
+      if (age >= FLASH_MS) {
+        this.disposeFlash(f);
+        this.flashes.splice(k, 1);
+        continue;
+      }
+      const group = this.index.has(f.survivorId) ? this.visuals.get(f.survivorId)?.group : undefined;
+      const pos = f.sprite.position;
+      if (group?.visible) {
+        const r = group.scale.x;
+        pos.set(group.position.x + f.normal[0] * r, group.position.y + f.normal[1] * r, group.position.z + f.normal[2] * r);
+      } else {
+        pos.set(f.site[0] - origin[0], f.site[1] - origin[1], f.site[2] - origin[2]);
+      }
+      const size = f.sizePx * flashGrowth(age) * worldPerPixel(pos.distanceTo(this.camera.position), fovY, heightPx);
+      f.sprite.scale.set(size, size, 1);
+      f.sprite.material.opacity = flashAlpha(age);
+      f.sprite.visible = true;
+    }
+  }
+
+  /** Places the prediction line (and the impact marker) at its reference body; hidden if that body is gone. */
+  private updatePrediction(frame: RenderFrame, origin: Vec3, fovY: number, heightPx: number): void {
+    const p = this.prediction;
+    const line = this.predictionLine;
+    const marker = this.impactMarker;
+    if (!p) return;
+    let ref: Vec3 = [0, 0, 0];
+    if (p.refId !== null) {
+      const ri = this.index.get(p.refId);
+      if (ri === undefined) {
+        line.visible = false;
+        marker.visible = false;
+        return;
+      }
+      ref = [frame.positions[3 * ri], frame.positions[3 * ri + 1], frame.positions[3 * ri + 2]];
+    }
+    line.position.set(ref[0] - origin[0], ref[1] - origin[1], ref[2] - origin[2]);
+    line.visible = true;
+    marker.visible = p.impact;
+    if (p.impact) {
+      const o = marker.userData.offset as Vec3;
+      marker.position.set(line.position.x + o[0], line.position.y + o[1], line.position.z + o[2]);
+      const size = IMPACT_MARKER_PX * worldPerPixel(marker.position.distanceTo(this.camera.position), fovY, heightPx);
+      marker.scale.set(size, size, 1);
+    }
+  }
+
+  private disposeFlash(f: Flash): void {
+    this.scene.remove(f.sprite);
+    f.sprite.material.dispose();
+  }
+
+  private clearFlashes(): void {
+    for (const f of this.flashes) this.disposeFlash(f);
+    this.flashes.length = 0;
   }
 
   /** The star with the largest radius in this frame, else the largest body; null for an empty frame. */
@@ -547,4 +757,48 @@ export class SceneView {
     const id = pickBody(candidates, clientX - rect.left, clientY - rect.top);
     if (id !== null) this.focusOn(id);
   }
+}
+
+/** A white radial gradient (opaque centre, transparent edge) for the flashes and the impact marker. */
+function createGlowTexture(): THREE.Texture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.25, 'rgba(255,255,255,0.8)');
+    g.addColorStop(0.6, 'rgba(255,255,255,0.2)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.NoColorSpace;
+  return texture;
+}
+
+function createDebris(): THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial> {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
+  const points = new THREE.Points(
+    geometry,
+    new THREE.PointsMaterial({ color: DEBRIS_COLOR, size: DEBRIS_SIZE_PX, sizeAttenuation: false }),
+  );
+  points.frustumCulled = false; // its bounding sphere is never recomputed
+  points.visible = false;
+  return points;
+}
+
+function createPredictionLine(): THREE.Line<THREE.BufferGeometry, THREE.LineDashedMaterial> {
+  const line = new THREE.Line(
+    new THREE.BufferGeometry(),
+    new THREE.LineDashedMaterial({ color: PREDICTION_COLOR, transparent: true, opacity: 0.85, depthWrite: false }),
+  );
+  line.frustumCulled = false;
+  line.visible = false;
+  line.renderOrder = 1;
+  return line;
 }
