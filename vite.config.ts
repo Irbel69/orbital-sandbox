@@ -23,6 +23,7 @@ function copyLegacy(): Plugin {
 export default defineConfig({
   base: './',
   plugins: [react(), copyLegacy()],
+  worker: { format: 'es' },
   test: {
     include: ['src/**/*.test.ts'],
     environment: 'node',
