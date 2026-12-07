@@ -13,6 +13,7 @@ These items came up in code reviews and were deferred on purpose. Fold each one 
 - **Benchmark:** add a gravity-kernel benchmark to CI (design §6).
 - **Snapshot memory:** for the M6 ring buffer, store packed snapshots without accelerations.
 - **Restore:** `restore()` replaces the `sim.state` object, so the worker must read `sim.state` again afterwards.
+- **Start time:** `Simulation.time` is now a getter derived from the step epoch. Add `setTime(t)`, which resets the epoch, if a scenario needs a non-zero start time. `Snapshot.time` is informational only, and `restore()` uses the epoch fields.
 
 ## M4 (inspector)
 
