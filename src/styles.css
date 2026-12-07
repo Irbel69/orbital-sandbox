@@ -27,6 +27,45 @@ canvas.viewport:active { cursor: grabbing; }
 .tree-focus { color: #8fb3ff; font-size: 11px; }
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5); }
 .dot.is-star { box-shadow: 0 0 6px 1px rgba(255, 207, 107, 0.7); }
+.inspector { position: absolute; top: 46px; right: 16px; width: 272px; max-height: calc(100vh - 150px);
+  overflow: auto; padding: 10px 14px 12px; }
+.inspector-head { display: flex; align-items: center; gap: 9px; }
+.inspector-head h2 { flex: 1; margin: 0; font-size: 15px; font-weight: 600; letter-spacing: 0.03em;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inspector-head .dot { width: 10px; height: 10px; }
+.inspector-sub { margin: 2px 0 8px 19px; font-size: 12px; opacity: 0.6; }
+.inspector section { padding: 8px 0; border-top: 1px solid rgba(255, 255, 255, 0.07); }
+.inspector h3 { margin: 0 0 6px; font-size: 11px; font-weight: normal; letter-spacing: 0.12em; text-transform: uppercase;
+  color: #9aa6bd; }
+.inspector .panel-empty { padding: 4px 0 0; }
+.hud button.icon { background: none; border: 1px solid transparent; border-radius: 5px; padding: 0 7px; font-size: 16px;
+  line-height: 1.4; opacity: 0.65; }
+.hud button.icon:hover { opacity: 1; background: rgba(255, 255, 255, 0.08); }
+.field { display: grid; grid-template-columns: 62px 1fr; align-items: center; column-gap: 8px; margin-bottom: 5px; }
+.field label { font-size: 12px; opacity: 0.7; }
+.field-input { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.field input, .field select { font: inherit; color: inherit; background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 5px; padding: 3px 6px; }
+.field input { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+.field input:hover:not(:disabled), .field select:hover { border-color: rgba(255, 255, 255, 0.25); }
+.field input:focus { background: rgba(143, 179, 255, 0.08); border-color: rgba(143, 179, 255, 0.55); outline: none; }
+.field input:disabled { opacity: 0.45; cursor: not-allowed; }
+.field input[aria-invalid="true"] { border-color: rgba(255, 120, 120, 0.7); background: rgba(255, 90, 90, 0.08); }
+.field select { padding: 3px 2px; cursor: pointer; }
+.field select option { background: #141a28; }
+.field-unit { width: 3.2em; font-size: 12px; opacity: 0.6; }
+.field-error { grid-column: 2; margin-top: 3px; font-size: 11px; color: #ff9b9b; }
+.readouts { display: grid; grid-template-columns: 62px 1fr; column-gap: 8px; row-gap: 3px; margin: 4px 0 0; }
+.readouts dt { font-size: 12px; opacity: 0.7; }
+.readouts dd { margin: 0; text-align: right; }
+.inspector-actions { display: flex; gap: 8px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.07); }
+.inspector-actions button { flex: 1; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px; padding: 4px 10px; }
+.inspector-actions button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); }
+.inspector-actions button:disabled { opacity: 0.45; cursor: default; }
+.inspector-actions .danger { color: #ff9b9b; border-color: rgba(255, 120, 120, 0.3); }
+.inspector-actions .danger.is-armed { color: #fff; background: rgba(200, 50, 60, 0.75); border-color: rgba(255, 120, 120, 0.8); }
+.inspector-actions .danger.is-armed:hover { background: rgba(220, 60, 70, 0.9); }
 .hud-top { position: absolute; top: 12px; left: 16px; letter-spacing: 0.04em; }
 .hud-top a { color: #8fb3ff; }
 .timebar { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);

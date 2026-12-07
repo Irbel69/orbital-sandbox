@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { SceneView } from './render/SceneView';
 import { SimClient } from './sim/client';
 import type { FrameSnapshot } from './sim/protocol';
 import { BodyTree } from './ui/BodyTree';
 import { Hud } from './ui/Hud';
+import { Inspector, type BodyEdit } from './ui/Inspector';
 import { keyAction, type KeyAction } from './ui/keys';
 import { simStore, useSim, type Display, type SimState } from './ui/store';
 import { TimeBar } from './ui/TimeBar';
@@ -47,6 +48,7 @@ const KEY_HANDLERS: Record<KeyAction, (s: SimState) => void> = {
  */
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const clientRef = useRef<SimClient | null>(null);
   const [webgl] = useState(hasWebGL2);
   const storeError = useSim((s) => s.error);
   const error = webgl ? storeError : NO_WEBGL;
@@ -69,6 +71,7 @@ export function App() {
     // effect twice, so nothing below may touch the view after it was disposed.
     let disposed = false;
     const client = new SimClient();
+    clientRef.current = client;
     view.onFocusChange = (id) => {
       if (!disposed) store.getState().focus(id);
     };
@@ -137,6 +140,7 @@ export function App() {
       window.removeEventListener('resize', onResize);
       client.dispose();
       view.dispose();
+      clientRef.current = null;
     };
   }, [webgl]);
 
@@ -159,12 +163,17 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // The inspector validates every value before it calls these (the worker stops on an invalid one).
+  const onEdit = useCallback((id: number, edit: BodyEdit) => clientRef.current?.send({ type: 'setBody', id, ...edit }), []);
+  const onDelete = useCallback((id: number) => clientRef.current?.send({ type: 'removeBody', id }), []);
+
   return (
     <>
       <canvas ref={canvasRef} className="viewport" />
       <div className="hud">
         <Hud />
         <BodyTree />
+        <Inspector onEdit={onEdit} onDelete={onDelete} />
         <TimeBar />
       </div>
       {error && (

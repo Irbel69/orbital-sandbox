@@ -12,7 +12,7 @@ const SIG = 4;
  * 4 significant figures. Values that round into [1e-3, 1e6) are written without an exponent
  * ("1.000", "0.001235", "123500"); everything else as "5.972e+24". Non-finite values are "—".
  */
-function formatSig(v: number): string {
+export function formatSig(v: number): string {
   if (!Number.isFinite(v)) return DASH;
   if (v === 0) return '0';
   const rounded = Number(v.toPrecision(SIG));
@@ -31,11 +31,17 @@ export function formatMass(kg: number, unit: MassUnit): string {
 /** A plain decimal number with an optional exponent: no hex, no "Infinity", no separators or units. */
 const DECIMAL = /^\+?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
 
+/** A plain, non-negative decimal (see DECIMAL; surrounding spaces allowed), or null. Can be Infinity ("1e999"). */
+export function parseDecimal(text: string): number | null {
+  const t = text.trim();
+  return DECIMAL.test(t) ? Number(t) : null;
+}
+
 /** Mass in kg from text in `unit`, or null unless it is a finite number > 0 (also after conversion). */
 export function parseMass(text: string, unit: MassUnit): number | null {
-  const t = text.trim();
-  if (!DECIMAL.test(t)) return null;
-  const kg = Number(t) * MASS_UNITS[unit];
+  const v = parseDecimal(text);
+  if (v === null) return null;
+  const kg = v * MASS_UNITS[unit];
   return Number.isFinite(kg) && kg > 0 ? kg : null;
 }
 
