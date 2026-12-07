@@ -21,7 +21,7 @@ These items came up in code reviews and were deferred on purpose. Fold each one 
 From the final M2 review:
 
 - **Picking inside a disc:** done in M4 (`pickBody`): when the click falls on drawn discs, the front-most of them hides every body behind it; it and the bodies in front of it (within the pick radius) then compete by nearest centre. A large planet in front wins over a moon behind it, and a small moon in front of the planet stays pickable.
-- **Per-frame allocations (render side):** partly done in M3: `SceneView.render` reuses its id → index `Map` and sun-direction vector. Still open: `interpolateFrames` allocates a new `Float64Array` every frame; `pickAndFocus` allocates its candidate list per click (fine). Reuse buffers (see also M5/M6 below).
+- **Per-frame allocations (render side):** partly done in M3: `SceneView.render` reuses its id → index `Map` and sun-direction vector. Still open: `interpolateFrames` allocates a new `Float64Array` and index `Map`s every frame (since M4 also a curr-index `Map` and a state array when the hierarchy is known); `pickAndFocus` allocates its candidate list per click (fine). Reuse buffers (see also M5/M6 below).
 - **Interpolation chord at high warp:** done in M4: `interpolateFrames` takes the parent map (`SimClient` keeps the latest hierarchy) and blends a body with a known parent along the arc around it (direction rotated uniformly, distance linear), recursively up the hierarchy. A frame interval that spans more than half an orbit still aliases; Hermite with velocities in the frame would not fix that either. Test particles have no parent and still blend linearly.
 - **Minimum on-screen radius:** done in M3: 3 px radius (`MIN_RADIUS_PX`), a 6 px diameter; design §4 now says "diameter".
 - **Resize and DPR:** done in M4: `SceneView` observes its canvas with a `ResizeObserver` (App's `window.resize` listener is gone) and re-arms a `(resolution: Xdppx)` `matchMedia` listener on every change; `resize()` re-reads the pixel ratio (capped at 2).
@@ -30,7 +30,7 @@ From the final M2 review:
 
 ## M4 (inspector)
 
-- **Trail sampling at high warp:** trails are sampled on the main thread from interpolated frames, at most once per rendered frame. At 1 yr/s Mercury does ~4 orbits per second, so a 60 Hz display gets ~15 samples per orbit (fewer on a slow frame) and the trail is a jagged polygon. Sample in the worker at sim-step resolution (by the same `shouldSample` rule) and ship new trail points with each frame.
+- **Trail sampling at high warp (open after M4):** trails are sampled on the main thread from interpolated frames, at most once per rendered frame. At 1 yr/s Mercury does ~4 orbits per second, so a 60 Hz display gets ~15 samples per orbit (fewer on a slow frame) and the trail is a jagged polygon. Sample in the worker at sim-step resolution (by the same `shouldSample` rule) and ship new trail points with each frame.
 
 - **Display rules:** done in M4 (`src/sim/inspect.ts`): hyperbolic true anomaly in (−π, π]; ω is NaN ("—") when e < 1e-6, and the anomaly is then the argument of latitude.
 - **Hill radius:** done in M4: capped at d/2 (`computeParents`). The Eggleton Roche lobe would be more accurate for very unequal close binaries if it ever matters.
@@ -50,7 +50,7 @@ From the final M2 review:
 
 ## From the final M3 review
 
-These go to M4 (performance and polish):
+These went to M4 (performance and polish); all but the trail mode label are done:
 
 - **Trail uploads:** done in M4 (`trailLine.ts`): a frame without a new sample uploads only the live vertex (`addUpdateRange`), and nothing when it did not move (paused); a new sample uploads the whole buffer (a full ring shifts every point); colours are rewritten only when the length changes, so never once the buffer is full; `TrailBuffer.lastInto(out)` replaces the per-frame tuple. A live range is not added while a whole-buffer upload is still pending (cleared in `onAfterRender`), which would shrink it to the range.
 - **Sky texture retry:** done in M4: `SceneView.requestSky()` runs in the constructor and again in every `setBodies` while the sky has no texture (`TextureCache` forgets failed loads, so the next scenario retries).
