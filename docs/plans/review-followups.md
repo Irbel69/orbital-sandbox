@@ -10,6 +10,9 @@ These items came up in code reviews and were deferred on purpose. Fold each one 
 - **Lookups:** `indexOf` is O(n). Add an id → index map if UI commands by id become frequent.
 - **`computeParents`:** O(n²) `Math.hypot`. Run it a few times per second, not every frame. Possible optimization: compare squared distances against cached hill².
 - **Profiling:** cache `G * mass[j]` in gravity only if profiling shows it matters.
+- **Benchmark:** add a gravity-kernel benchmark to CI (design §6).
+- **Snapshot memory:** for the M6 ring buffer, store packed snapshots without accelerations.
+- **Restore:** `restore()` replaces the `sim.state` object, so the worker must read `sim.state` again afterwards.
 
 ## M4 (inspector)
 
@@ -21,4 +24,4 @@ These items came up in code reviews and were deferred on purpose. Fold each one 
 
 - **Chained merges:** in a chain within one step, an earlier event's survivor may already be absorbed, and its debris is skipped. Fix: follow an `absorbedId → survivorId` map to the final survivor.
 - **Galaxy scenario:** run it with `collisions: false`, because softened stars should not merge.
-- **Rewind:** `Simulation.restore` does not rewind the RNG, so debris after a rewind can differ.
+- **Collision broadphase:** sort-and-sweep or a uniform grid is needed. The full step measured 647 ms (about 590 ms on a rerun) and is now about 275 ms at 2000 massive bodies + 5000 debris (O(N·M) gravity, early reject in the swept test). The design target is 8 ms per frame. Revisit the '2000 massive' target, or allow a step to span several frames.

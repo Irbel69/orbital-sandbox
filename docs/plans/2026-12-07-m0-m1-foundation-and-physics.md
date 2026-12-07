@@ -2891,7 +2891,7 @@ git commit -m "feat(physics): J2000 Solar System ephemeris validated against JPL
 npm run lint && npm run typecheck && npm test && npm run build
 ```
 
-Expected: everything passes. There are 68 tests in 11 files, plus `dist/` and `dist/legacy/`.
+Expected: everything passes. There are 81 tests in 12 files, plus `dist/` and `dist/legacy/`.
 
 **Step 2:** Make sure `src/physics/` does not import anything outside itself. ESLint already enforces this (`no-restricted-imports` and `no-restricted-globals` on `src/physics/**`, so `npm run lint` fails on a violation); the grep is a second check:
 
