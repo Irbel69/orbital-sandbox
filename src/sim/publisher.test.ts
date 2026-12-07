@@ -1,8 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AU } from '../physics/constants';
 import { BodyState } from '../physics/state';
 import type { FromWorker } from './protocol';
 import { LivePublisher } from './publisher';
+
+/** Counts computeParents calls (the publisher should not recompute when nothing can have changed). */
+const calls = vi.hoisted(() => ({ parents: 0 }));
+vi.mock('../physics/hill', async (importOriginal) => {
+  const hill = await importOriginal<typeof import('../physics/hill')>();
+  return {
+    ...hill,
+    computeParents: (s: Parameters<typeof hill.computeParents>[0]) => {
+      calls.parents++;
+      return hill.computeParents(s);
+    },
+  };
+});
 
 const M_SUN = 1.989e30;
 const M_EARTH = 5.972e24;
@@ -22,17 +35,54 @@ const inspectOf = (msgs: FromWorker[]) => {
 };
 
 describe('LivePublisher', () => {
+  beforeEach(() => {
+    calls.parents = 0;
+  });
+
   it('posts the hierarchy at once, then at most every 500 ms and only when it changed', () => {
     const { s, sun, earth, moon, pub } = setup();
     const first = pub.publish(s, 0, 1000);
     expect(first).toEqual([{ type: 'hierarchy', entries: [[sun, null], [earth, sun], [moon, earth]] }]);
-    expect(pub.publish(s, 0, 1499)).toEqual([]);
+    expect(pub.publish(s, 1, 1499)).toEqual([]);
     // Due, but unchanged.
-    expect(pub.publish(s, 0, 1500)).toEqual([]);
+    expect(pub.publish(s, 2, 1500)).toEqual([]);
     // Moved the Moon out of Earth's Hill sphere: changed, but not due yet.
     s.x[s.indexOf(moon)] = 2 * AU;
-    expect(pub.publish(s, 0, 1999)).toEqual([]);
-    expect(pub.publish(s, 0, 2000)).toEqual([{ type: 'hierarchy', entries: [[sun, null], [earth, sun], [moon, sun]] }]);
+    expect(pub.publish(s, 3, 1999)).toEqual([]);
+    expect(pub.publish(s, 4, 2000)).toEqual([{ type: 'hierarchy', entries: [[sun, null], [earth, sun], [moon, sun]] }]);
+    expect(calls.parents).toBe(3);
+  });
+
+  it('skips the timed recompute while the simulated time stands still, but not a forced one', () => {
+    const { s, pub } = setup();
+    pub.publish(s, 5, 1000);
+    expect(calls.parents).toBe(1);
+    for (let t = 1500; t <= 5000; t += 500) pub.publish(s, 5, t);
+    expect(calls.parents).toBe(1);
+    pub.invalidate();
+    pub.publish(s, 5, 5001);
+    expect(calls.parents).toBe(2);
+    pub.publish(s, 6, 5501);
+    expect(calls.parents).toBe(3);
+  });
+
+  it('refresh computes the parents once; the next publish posts from them without recomputing', () => {
+    const { s, sun, earth, moon, pub } = setup();
+    pub.select(moon);
+    pub.publish(s, 0, 1000);
+    expect(calls.parents).toBe(1);
+    // An edit that changes the hierarchy: the Moon outweighs Earth.
+    s.setMass(moon, 1e25);
+    const parents = pub.refresh(s);
+    expect(parents.get(moon)).toBe(sun);
+    expect(parents.get(earth)).toBe(moon);
+    expect(calls.parents).toBe(2);
+    // Same simulated time (paused) and not due: still posted at once, from the refreshed parents.
+    const msgs = pub.publish(s, 0, 1001);
+    expect(calls.parents).toBe(2);
+    expect(msgs.find((m) => m.type === 'hierarchy')).toEqual({ type: 'hierarchy', entries: [[sun, null], [moon, sun], [earth, moon]] });
+    expect(inspectOf(msgs)?.data?.parentId).toBe(sun);
+    expect(pub.parents).toBe(parents);
   });
 
   it('invalidate recomputes the hierarchy on the next publish, without waiting', () => {

@@ -27,7 +27,7 @@ const F64_FIELDS = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'ax', 'ay', 'az', 'mass', '
  * Indices are dense (0..count-1) and change when bodies are removed; ids are stable and never reused.
  */
 export class BodyState {
-  count = 0;
+  private n = 0;
   /** False whenever ax/ay/az no longer match the positions and masses. */
   accValid = false;
   /** Softening (m) that the cached ax/ay/az were computed with. */
@@ -45,11 +45,20 @@ export class BodyState {
   radius!: Float64Array;
   born!: Float64Array;
   kind!: Uint8Array;
+  /**
+   * Stable id of the body at each index. Do not write it: only add, removeAt and clone may change ids
+   * or move bodies between slots, because the id → index map depends on it.
+   */
   id!: Uint32Array;
   private capacity = 0;
   private nextId = 1;
   /** id → index of every live body; kept in step with `id` by add, removeAt and clone. */
   private readonly index = new Map<number, number>();
+
+  /** Number of bodies. Read-only: it changes only through add and removeAt (the id map depends on it). */
+  get count(): number {
+    return this.n;
+  }
 
   constructor(initialCapacity = 16) {
     this.grow(Math.max(1, initialCapacity));
@@ -71,7 +80,7 @@ export class BodyState {
     if (!(Number.isFinite(b.mass) && b.mass >= 0)) throw new RangeError(`mass must be finite and >= 0, got ${b.mass}`);
     if (kind === Kind.Massive && b.mass === 0) throw new RangeError('a massive body needs mass > 0');
     if (this.count === this.capacity) this.grow(this.capacity * 2);
-    const i = this.count++;
+    const i = this.n++;
     this.x[i] = b.x;
     this.y[i] = b.y;
     this.z[i] = b.z;
@@ -143,7 +152,7 @@ export class BodyState {
    */
   removeAt(i: number): void {
     if (i < 0 || i >= this.count) throw new RangeError(`index ${i} out of range [0, ${this.count})`);
-    const last = --this.count;
+    const last = --this.n;
     this.index.delete(this.id[i]);
     if (i !== last) {
       for (const f of F64_FIELDS) this[f][i] = this[f][last];
@@ -166,7 +175,7 @@ export class BodyState {
     for (const f of F64_FIELDS) c[f].set(this[f].subarray(0, this.count));
     c.kind.set(this.kind.subarray(0, this.count));
     c.id.set(this.id.subarray(0, this.count));
-    c.count = this.count;
+    c.n = this.n;
     for (const [id, i] of this.index) c.index.set(id, i);
     c.nextId = this.nextId;
     c.accValid = this.accValid;

@@ -22,9 +22,15 @@ export class LivePublisher {
   private latestParents: Parents = new Map();
   private lastEntries: HierarchyEntry[] | null = null;
   private hierarchyAt = -Infinity;
+  /** Simulated time of the last recomputation: while it stands still, positions have not moved. */
+  private hierarchySimTime = NaN;
+  /** Parents were computed (by publish or refresh) but not yet compared with what was posted. */
+  private parentsUnposted = false;
   private inspectAt = -Infinity;
   private inspectSimTime = NaN;
   private forced = true;
+  /** Post inspect on the next publish even if it is not due (after refresh). */
+  private inspectForced = false;
   private readonly hierarchyMs: number;
   private readonly inspectMs: number;
 
@@ -52,21 +58,43 @@ export class LivePublisher {
     this.forced = true;
   }
 
+  /**
+   * Recomputes the parents now, for an edit that needs them (a speed relative to the parent). Call it after
+   * every change to masses or positions of that edit. The next publish posts the hierarchy (if changed) and
+   * the inspection from these same parents without computing them again.
+   */
+  refresh(s: BodyState): Parents {
+    this.latestParents = computeParents(s);
+    this.parentsUnposted = true;
+    this.inspectForced = true;
+    return this.latestParents;
+  }
+
   /** A new scenario: forget the selection and the last hierarchy posted. */
   reset(): void {
     this.selected = null;
     this.selectionChanged = false;
     this.latestParents = new Map();
     this.lastEntries = null;
+    this.parentsUnposted = false;
+    this.inspectForced = false;
     this.forced = true;
   }
 
   /** The messages due at wall time `now` (ms) for state `s` at simulated time `simTime`. */
   publish(s: BodyState, simTime: number, now: number): FromWorker[] {
     const out: FromWorker[] = [];
-    if (this.forced || now - this.hierarchyAt >= this.hierarchyMs) {
+    // Timed recomputes are skipped while paused or hidden: nothing moved. Forced ones (edits) still run.
+    const timed = now - this.hierarchyAt >= this.hierarchyMs && simTime !== this.hierarchySimTime;
+    const forceInspect = this.forced || this.inspectForced;
+    if (this.forced || (timed && !this.parentsUnposted)) {
       this.latestParents = computeParents(s);
+      this.parentsUnposted = true;
+    }
+    if (this.parentsUnposted) {
       this.hierarchyAt = now;
+      this.hierarchySimTime = simTime;
+      this.parentsUnposted = false;
       const entries = hierarchyOf(this.latestParents);
       if (!this.lastEntries || !sameHierarchy(entries, this.lastEntries)) {
         out.push({ type: 'hierarchy', entries });
@@ -74,7 +102,7 @@ export class LivePublisher {
       }
     }
     const due = now - this.inspectAt >= this.inspectMs && simTime !== this.inspectSimTime;
-    if (this.selectionChanged || (this.selected !== null && (this.forced || due))) {
+    if (this.selectionChanged || (this.selected !== null && (forceInspect || due))) {
       const data = this.selected === null ? null : inspectBody(s, this.latestParents, this.selected);
       out.push({ type: 'inspect', data });
       if (!data) this.selected = null;
@@ -83,6 +111,7 @@ export class LivePublisher {
     }
     this.selectionChanged = false;
     this.forced = false;
+    this.inspectForced = false;
     return out;
   }
 }

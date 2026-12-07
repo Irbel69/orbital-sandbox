@@ -219,6 +219,14 @@ describe('BodyState', () => {
     expect(s.indexOf(everAdded[everAdded.length - 1] + 1)).toBe(-1);
   });
 
+  it('count is read-only outside the class (the id map depends on it)', () => {
+    const s = new BodyState();
+    s.add(body(1));
+    // @ts-expect-error count may only change through add and removeAt.
+    expect(() => (s.count = 5)).toThrow(TypeError);
+    expect(s.count).toBe(1);
+  });
+
   it('clone keeps the id map, and the copies stay independent', () => {
     const s = new BodyState();
     const a = s.add(body(1));

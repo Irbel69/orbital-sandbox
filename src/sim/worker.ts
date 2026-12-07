@@ -1,4 +1,3 @@
-import { computeParents } from '../physics/hill';
 import { Simulation } from '../physics/simulation';
 import { loadScenario } from '../scenarios';
 import { velocityForSpeed } from './inspect';
@@ -82,12 +81,16 @@ function handle(msg: ToWorker): void {
       // The body may be gone already (merged, or deleted while this edit was in flight).
       if (!s || s.indexOf(msg.id) < 0) break;
       // Each setter validates before writing. An invalid value is a UI bug and stops the simulation (fail),
-      // so a mass applied before an invalid radius throws does not matter.
-      const v = msg.speed === undefined ? null : velocityForSpeed(s, computeParents(s), msg.id, msg.speed);
+      // so a mass applied before an invalid radius or speed throws does not matter.
       if (msg.mass !== undefined) s.setMass(msg.id, msg.mass);
       if (msg.radius !== undefined) s.setRadius(msg.id, msg.radius);
-      if (v) s.setVelocity(msg.id, v.vx, v.vy, v.vz);
-      publisher.invalidate();
+      // One parents computation per edit, after the mass change: the speed is relative to the same parent
+      // that the hierarchy and inspect messages posted next will show (a velocity does not change parents).
+      const parents = publisher.refresh(s);
+      if (msg.speed !== undefined) {
+        const v = velocityForSpeed(s, parents, msg.id, msg.speed);
+        s.setVelocity(msg.id, v.vx, v.vy, v.vz);
+      }
       break;
     }
     case 'removeBody':
