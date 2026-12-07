@@ -3,8 +3,10 @@ import { BodyState, Kind } from './state';
 /**
  * Gravitational parent of every massive body (id → parent id, or null for the root).
  * Bodies are processed from heaviest to lightest. A body's parent is the heavier body with the
- * smallest Hill sphere that contains it, r_H = d(parent) · ∛(m / 3M_parent). The root's sphere is
- * infinite, so the root is the fallback.
+ * smallest Hill sphere that contains it, r_H = min(d · ∛(m / 3M_parent), d / 2) with d the distance to
+ * the parent. The cap matters only for comparable masses (m > 3M/8), where ∛(m/3M) alone would give two
+ * equal stars spheres of 0.69d that reach past each other's midpoint. The root's sphere is infinite, so
+ * the root is the fallback.
  */
 export function computeParents(s: BodyState): Map<number, number | null> {
   const order: number[] = [];
@@ -27,7 +29,8 @@ export function computeParents(s: BodyState): Map<number, number | null> {
       if (dist(i, j) < hill[j] && hill[j] < hill[best]) best = j;
     }
     parents.set(s.id[i], s.id[best]);
-    hill[i] = dist(i, best) * Math.cbrt(s.mass[i] / (3 * s.mass[best]));
+    const d = dist(i, best);
+    hill[i] = Math.min(d * Math.cbrt(s.mass[i] / (3 * s.mass[best])), d / 2);
   });
   return parents;
 }

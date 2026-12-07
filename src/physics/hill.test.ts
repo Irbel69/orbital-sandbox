@@ -34,4 +34,38 @@ describe('computeParents', () => {
     const dust = s.add(at(AU, 0, Kind.Test));
     expect(computeParents(s).has(dust)).toBe(false);
   });
+
+  describe('equal-mass binary (A at 0, B at d)', () => {
+    const d = 10 * AU;
+    const binary = (planetX: number) => {
+      const s = new BodyState();
+      const a = s.add(at(0, M_SUN));
+      const b = s.add(at(d, M_SUN));
+      const planet = s.add(at(planetX, M_EARTH));
+      return { p: computeParents(s), a, b, planet };
+    };
+
+    it('an S-type planet 0.3d from B, on either side, orbits B', () => {
+      for (const x of [1.3 * d, 0.7 * d]) {
+        const { p, b, planet } = binary(x);
+        expect(p.get(planet)).toBe(b);
+      }
+    });
+
+    it('an S-type planet 0.4d from the root star A orbits A, not B', () => {
+      // Uncapped, B's Hill sphere would be d·∛(1/3) ≈ 0.69d and swallow this planet, 0.6d from B.
+      const { p, a, b, planet } = binary(0.4 * d);
+      expect(p.get(b)).toBe(a);
+      expect(p.get(planet)).toBe(a);
+    });
+
+    it('the cap also binds for a companion of half the mass', () => {
+      // Uncapped: d·∛(1/6) ≈ 0.55d; capped at 0.5d, so a body 0.52d from B (0.48d from A) belongs to A.
+      const s = new BodyState();
+      const a = s.add(at(0, M_SUN));
+      s.add(at(d, M_SUN / 2));
+      const planet = s.add(at(0.48 * d, M_EARTH));
+      expect(computeParents(s).get(planet)).toBe(a);
+    });
+  });
 });
