@@ -1,0 +1,38 @@
+import { computeAccelerations } from './gravity';
+import { BodyState } from './state';
+
+/**
+ * Leapfrog kick-drift-kick: 2nd order, symplectic, time-reversible.
+ * Reuses the accelerations left by the previous step when they are still valid.
+ */
+export function kdk(s: BodyState, dt: number, softening = 0): void {
+  if (!s.accValid) computeAccelerations(s, softening);
+  const n = s.count;
+  const h = dt / 2;
+  const { x, y, z, vx, vy, vz, ax, ay, az } = s;
+  for (let i = 0; i < n; i++) {
+    vx[i] += ax[i] * h;
+    vy[i] += ay[i] * h;
+    vz[i] += az[i] * h;
+    x[i] += vx[i] * dt;
+    y[i] += vy[i] * dt;
+    z[i] += vz[i] * dt;
+  }
+  computeAccelerations(s, softening);
+  for (let i = 0; i < n; i++) {
+    vx[i] += ax[i] * h;
+    vy[i] += ay[i] * h;
+    vz[i] += az[i] * h;
+  }
+}
+
+const CBRT2 = Math.cbrt(2);
+const W1 = 1 / (2 - CBRT2);
+const W0 = -CBRT2 / (2 - CBRT2);
+
+/** Yoshida 4th-order composition of three KDK steps (3 force evaluations per step). */
+export function yoshida4(s: BodyState, dt: number, softening = 0): void {
+  kdk(s, W1 * dt, softening);
+  kdk(s, W0 * dt, softening);
+  kdk(s, W1 * dt, softening);
+}
