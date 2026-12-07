@@ -199,6 +199,17 @@ describe('sim store', () => {
     expect(store.getState().placement.mode).toBe('idle');
   });
 
+  it('N cycles: idle starts the first template, placing moves to the next', () => {
+    const store = loadedStore();
+    store.getState().cycleTemplate();
+    expect(store.getState().placement).toMatchObject({ mode: 'placing', template: 'asteroid', refId: 2 });
+    store.getState().cycleTemplate();
+    expect(store.getState().placement).toMatchObject({ mode: 'placing', template: 'moon' });
+    store.getState().placementEvent({ type: 'down', point: [0, 0, 0], metresPerPx: 1 });
+    store.getState().cycleTemplate();
+    expect(store.getState().placement).toMatchObject({ mode: 'placing', template: 'rocky-planet' });
+  });
+
   it('keeps the first error', () => {
     const store = createSimStore();
     store.getState().setError('a');

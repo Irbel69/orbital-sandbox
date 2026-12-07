@@ -45,10 +45,21 @@ From the final M2 review:
 
 ## M5 and M6 (collisions, scenarios)
 
-- **Per-frame allocation:** interpolation and render allocate every frame (a `Float64Array` and `Map`s). Before debris reaches scale, add a fast path for when ids match in order, and reuse buffers.
-- **Chained merges:** in a chain within one step, an earlier event's survivor may already be absorbed, and its debris is skipped. Fix: follow an `absorbedId → survivorId` map to the final survivor.
+- **Per-frame allocation (still open):** interpolation and render allocate every frame (a `Float64Array` and `Map`s, plus the label candidate lists). Debris is now drawn (M5: one reused `Float32Array`), so this grows with it. Add a fast path for when ids match in order, and reuse buffers.
+- **Chained merges:** done in M5 (Task 1): every event of a chain reports the final survivor.
 - **Galaxy scenario:** run it with `collisions: false`, because softened stars should not merge.
-- **Collision broadphase:** sort-and-sweep or a uniform grid is needed. The full step measured 647 ms (about 590 ms on a rerun) and is now about 275 ms at 2000 massive bodies + 5000 debris (O(N·M) gravity, early reject in the swept test). The design target is 8 ms per frame. Revisit the '2000 massive' target, or allow a step to span several frames.
+- **Collision broadphase:** done in M5 (Task 2): sort-and-sweep, 37× faster than brute force for the collision pass at 2000 massive + 5000 debris (13 ms). The whole step is still dominated by O(M² + N·M) gravity, far above the design's 8 ms per frame at 2000 massive bodies. Revisit the '2000 massive' target, or allow a step to span several frames.
+
+## From M5 (create, throw, collide; open)
+
+- **Impact speed at a coarse step:** the adaptive step near a close encounter distorts the impact speed by several per cent (±several %): a 50 km/s throw at Earth merged at 48.35 km/s, because the merge uses the velocity at the start of a 1,440 s step whose first Yoshida-4 sub-drift overshoots deep into Earth's well. Impact energy and debris counts inherit it. Fix with a step limited near close encounters (e.g. dt below a fraction of the time to contact), or by integrating the pair to the contact time before merging.
+- **Prediction horizon:** a prediction is capped by a work budget (1e6 pair evaluations, ~4,760 steps in the Solar System), so a path around the Sun covers ~6.5 months, not two orbits; above ~260 massive bodies it is `tooExpensive` and nothing is drawn (the UI shows no message yet). Spread the prediction over ticks, or run it in a second worker.
+- **Prediction vs. reality:** the prediction does not merge other bodies and ignores debris, and it starts from the worker's state when the request arrives; the body is created a little later (one throttle interval at most), so at high warp the committed path can differ from the last drawn one.
+- **Flashes through bodies:** flash sprites are drawn without depth test, so an impact on the far side of a planet shows through it for 1.5 s.
+- **Drag reference:** the drag velocity is relative to the focus (the reference body), and the scale is the circular speed around the dominant body there. Outside the focus's Hill sphere that scale can be large (30 km/s per 100 px near Earth but outside its Hill sphere). A drag readout (speed in km/s next to the cursor) would help.
+- **Placement plane:** the plane is z = const through the reference body; viewed edge-on (elevation near 0) the ray misses it or hits it far away (capped at 1000 camera distances). Consider the plane facing the camera when the ecliptic is nearly edge-on.
+- **Fallback focus for a new body:** `SceneView` waits up to 1 s for an added body to appear in the frames before the "focused body vanished" fallback applies; a worker stalled longer than that would still fly to the largest body.
+- **Component tests:** `Palette` and the glue in `placementInput.ts` are verified by browser checks only (see "Component tests" above).
 
 ## Design deviations
 

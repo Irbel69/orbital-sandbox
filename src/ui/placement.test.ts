@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { TEMPLATES } from '../scenarios/templates';
 import {
-  IDLE, PX_PER_CIRCULAR, aimVelocity, dragVelocity, placementStep, rayPlaneZ,
+  IDLE, PX_PER_CIRCULAR, aimVelocity, dragVelocity, nextTemplate, placementStep, rayPlaneZ,
   type AimFrame, type Placement, type PlacementEvent,
 } from './placement';
 
@@ -159,5 +160,13 @@ describe('rayPlaneZ', () => {
   it('returns null beyond maxDistance', () => {
     expect(rayPlaneZ([0, 0, 1], [1, 0, -0.001], 0, 100)).toBeNull();
     expect(rayPlaneZ([0, 0, 1], [1, 0, -0.1], 0, 100)).not.toBeNull();
+  });
+});
+
+describe('nextTemplate', () => {
+  it('starts with the first template and cycles through the palette in order', () => {
+    expect(nextTemplate(null)).toBe(TEMPLATES[0].id);
+    for (let i = 0; i + 1 < TEMPLATES.length; i++) expect(nextTemplate(TEMPLATES[i].id)).toBe(TEMPLATES[i + 1].id);
+    expect(nextTemplate(TEMPLATES[TEMPLATES.length - 1].id)).toBe(TEMPLATES[0].id);
   });
 });

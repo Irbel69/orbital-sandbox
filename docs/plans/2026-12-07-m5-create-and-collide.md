@@ -212,4 +212,10 @@ Each template has: id, name, mass, radius, colour, `star?`, and `style?` (the bo
 - throw a Jupiter at Earth: the prediction shows the impact, and it merges with debris;
 - `Esc` cancels.
 
+**Implemented as:**
+- **Palette** (`Palette.tsx`): a `role="toolbar"` panel centred above the time bar, one button per template (dot plus name, `aria-pressed` on the active one; pressing the active one cancels), Left/Right/Home/End between the buttons besides Tab. Below 720 px it spans the width and wraps to two rows. While placing, the general key hint gives way to the mode hint ("click to place · drag to throw · C circular orbit · Esc cancel"; while aiming: "drag to set the speed (100 px = circular orbit) · release to throw · …", `role="status"`), which stays visible on narrow screens.
+- **N:** the palette is always shown (it is compact), so N does not open it: from idle it starts placing the first template, while placing or aiming it switches to the next one (pure `nextTemplate`, store `cycleTemplate`, `keys.ts` `newBody`; tested). The general hint lists "N new body".
+- **Docs:** `CLAUDE.md` (physics broadphase/prediction, templates, the new commands, messages and `BodyInfo.style`, render and UI additions, the dev hook) and `review-followups.md` (M5 items done; open: impact speed at a coarse step, prediction horizon, prediction vs. reality, flashes through bodies, drag reference, edge-on placement plane, fallback wait, component tests).
+- **Browser check (dev, headless):** Earth focused through the tree; the Rocky planet button + C placed "Rocky planet 1" around Earth (focused, selected, e ≈ 0.005 after 2.5 s next to the Moon); N N → Moon; Esc → idle; keyboard: focus Asteroid, → , Enter → placing a Moon; the narrow layout wraps the palette. The throw of a gas giant at Earth (prediction with impact marker, merge, flash, debris) was checked in Task 7 with the same code path.
+
 **Commit:** `feat(ui): template palette; docs: M5 status`

@@ -5,6 +5,7 @@ import type { FrameSnapshot } from './sim/protocol';
 import { BodyTree } from './ui/BodyTree';
 import { Hud } from './ui/Hud';
 import { Inspector, type BodyEdit } from './ui/Inspector';
+import { Palette } from './ui/Palette';
 import { keyAction, type KeyAction } from './ui/keys';
 import { attachPlacement, type PlacementInput } from './ui/placementInput';
 import { simStore, useSim, type Display, type SimState } from './ui/store';
@@ -41,6 +42,7 @@ const KEY_HANDLERS: Record<Exclude<KeyAction, 'circular'>, (s: SimState) => void
   trails: (s) => s.cycleTrails(),
   scale: (s) => s.toggleScale(),
   cancel: (s) => s.cancelPlacement(),
+  newBody: (s) => s.cycleTemplate(),
 };
 
 /**
@@ -202,6 +204,7 @@ export function App() {
         <Hud />
         <BodyTree />
         <Inspector onEdit={onEdit} onDelete={onDelete} />
+        <Palette />
         <TimeBar />
       </div>
       {error && (

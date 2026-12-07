@@ -16,6 +16,7 @@ describe('keyAction', () => {
     for (const k of ['r', 'R']) expect(key(k)).toBe('scale');
     for (const k of ['c', 'C']) expect(key(k)).toBe('circular');
     expect(key('Escape')).toBe('cancel');
+    for (const k of ['n', 'N']) expect(key(k)).toBe('newBody');
     expect(key('x')).toBeNull();
     expect(key('Enter')).toBeNull();
   });

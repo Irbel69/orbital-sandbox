@@ -1,4 +1,4 @@
-import type { TemplateId } from '../scenarios/templates';
+import { TEMPLATES, type TemplateId } from '../scenarios/templates';
 import type { Vec3 } from '../sim/protocol';
 
 /**
@@ -106,6 +106,12 @@ export function placementStep(s: Placement, ev: PlacementEvent): { state: Placem
 
 function commitBase(s: Exclude<Placement, { mode: 'idle' }>, position: Vec3): Omit<Commit, 'velocity'> {
   return { template: s.template, refId: s.refId, position };
+}
+
+/** The palette template after `current` (wrapping), or the first one: what N switches to. */
+export function nextTemplate(current: TemplateId | null): TemplateId {
+  const i = current === null ? -1 : TEMPLATES.findIndex((t) => t.id === current);
+  return TEMPLATES[(i + 1) % TEMPLATES.length].id;
 }
 
 /**

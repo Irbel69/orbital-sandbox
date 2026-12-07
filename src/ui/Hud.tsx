@@ -7,6 +7,8 @@ const { toggleLabels, cycleTrails, toggleScale } = simStore.getState();
 /** Title, display toggles and the key hint. */
 export function Hud() {
   const display = useSim((s) => s.display);
+  // While placing a body, the palette shows its own hint in this place.
+  const placing = useSim((s) => s.placement.mode !== 'idle');
   return (
     <>
       <div className="hud-top">
@@ -29,10 +31,12 @@ export function Hud() {
           Scale: {display.scale}
         </button>
       </div>
-      <div className="hud-hint">
-        click a body to fly to it · drag to orbit · scroll to zoom · space pause · &lt; &gt; speed · L labels · T
-        trails · R scale
-      </div>
+      {!placing && (
+        <div className="hud-hint">
+          click a body to fly to it · drag to orbit · scroll to zoom · space pause · &lt; &gt; speed · N new body · L
+          labels · T trails · R scale
+        </div>
+      )}
     </>
   );
 }

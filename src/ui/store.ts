@@ -6,7 +6,7 @@ import type { HierarchyEntry, InspectData } from '../sim/inspect';
 import type { BodyInfo } from '../sim/protocol';
 import type { TemplateId } from '../scenarios/templates';
 import { nextWarp } from './format';
-import { IDLE, placementStep, type Commit, type Placement, type PlacementEvent } from './placement';
+import { IDLE, nextTemplate, placementStep, type Commit, type Placement, type PlacementEvent } from './placement';
 import { acceptSample, smoothAchieved, snapWarp } from './warp';
 
 export const INITIAL_WARP = DAY;
@@ -84,6 +84,8 @@ export interface SimState {
   /** Starts placing a body from `template`, relative to the focused body. */
   startPlacement(template: TemplateId): void;
   cancelPlacement(): void;
+  /** N: start placing the first template, or switch to the next one while placing or aiming. */
+  cycleTemplate(): void;
   /** Keeps the first error: later ones are usually consequences. */
   setError(message: string): void;
 }
@@ -172,6 +174,10 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     },
     startPlacement: (template) => {
       get().placementEvent({ type: 'start', template, refId: get().focusId });
+    },
+    cycleTemplate: () => {
+      const p = get().placement;
+      get().startPlacement(nextTemplate(p.mode === 'idle' ? null : p.template));
     },
     cancelPlacement: () => {
       get().placementEvent({ type: 'cancel' });
