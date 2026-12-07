@@ -76,7 +76,11 @@ export class TrailLine {
       if (this.buffer.length !== this.colorsFor) this.writeColors();
     } else if (this.writeLive(this.buffer.length)) {
       // Only the live vertex moved; nothing at all while paused.
-      if (!this.fullPending) pos.addUpdateRange(3 * this.buffer.length, 3);
+      const start = 3 * this.buffer.length;
+      // Once per pending upload: the line may be updated several times before it is drawn (hidden).
+      if (!this.fullPending && !pos.updateRanges.some((r) => r.start === start && r.count === 3)) {
+        pos.addUpdateRange(start, 3);
+      }
       pos.needsUpdate = true;
     }
     const n = this.buffer.length;

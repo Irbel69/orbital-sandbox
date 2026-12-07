@@ -87,9 +87,9 @@ describe('interpolation', () => {
     it('chains through the hierarchy (Sun → Earth → Moon) and blends the distance linearly', () => {
       const AU = 1.496e11;
       const prev = frame3(0, [[0, 0, 0], [1, AU, 0], [2, AU + R, 0]]);
-      // Earth sweeps 60° around the Sun; the Moon 120° around Earth and 10% further out.
+      // Earth sweeps 60° around the Sun; the Moon 100° around Earth (below the 120° limit) and 10% further out.
       const e1 = [AU * Math.cos(Math.PI / 3), AU * Math.sin(Math.PI / 3)];
-      const m1 = [e1[0] + 1.1 * R * Math.cos((2 * Math.PI) / 3), e1[1] + 1.1 * R * Math.sin((2 * Math.PI) / 3)];
+      const m1 = [e1[0] + 1.1 * R * Math.cos((5 * Math.PI) / 9), e1[1] + 1.1 * R * Math.sin((5 * Math.PI) / 9)];
       const curr = frame3(10, [[2, m1[0], m1[1]], [0, 0, 0], [1, e1[0], e1[1]]]);
       const out = interpolateFrames(prev, curr, 0.5, new Map([[1, 0], [2, 1], [0, null]]));
       const [mx, my] = at(out, 0);
@@ -97,7 +97,7 @@ describe('interpolation', () => {
       expect(Math.hypot(ex, ey) / AU).toBeCloseTo(1, 12);
       expect(Math.atan2(ey, ex)).toBeCloseTo(Math.PI / 6, 12);
       expect(Math.hypot(mx - ex, my - ey) / R).toBeCloseTo(1.05, 9);
-      expect(Math.atan2(my - ey, mx - ex)).toBeCloseTo(Math.PI / 3, 9);
+      expect(Math.atan2(my - ey, mx - ex)).toBeCloseTo((5 * Math.PI) / 18, 9);
     });
 
     it('is exact at both ends', () => {
@@ -125,6 +125,23 @@ describe('interpolation', () => {
       expect(interpolateFrames(prev, opposite, 0.5, new Map([[2, 1]])).positions[3]).toBeCloseTo(0, 6);
       const onTop = frame3(10, [[1, 0, 0], [2, 0, 0]]);
       expect(interpolateFrames(prev, onTop, 0.5, new Map([[2, 1]])).positions[3]).toBeCloseTo(R / 2, 6);
+    });
+
+    it('falls back to plain blending beyond 120° per frame rather than sweeping backwards', () => {
+      // 200° forwards between the frames: the short arc would go 160° backwards.
+      const rad = (d: number) => (d * Math.PI) / 180;
+      const prev = frame3(0, [[1, 0, 0], [2, R, 0]]);
+      const curr = frame3(10, [[1, 0, 0], [2, R * Math.cos(rad(200)), R * Math.sin(rad(200))]]);
+      const parents = new Map([[2, 1]]);
+      const plain = interpolateFrames(prev, curr, 0.5).positions;
+      expect([...interpolateFrames(prev, curr, 0.5, parents).positions]).toEqual([...plain]);
+      // 125° also falls back; 115° still follows the arc.
+      const at125 = frame3(10, [[1, 0, 0], [2, R * Math.cos(rad(125)), R * Math.sin(rad(125))]]);
+      expect([...interpolateFrames(prev, at125, 0.5, parents).positions]).toEqual([...interpolateFrames(prev, at125, 0.5).positions]);
+      const at115 = frame3(10, [[1, 0, 0], [2, R * Math.cos(rad(115)), R * Math.sin(rad(115))]]);
+      const out = interpolateFrames(prev, at115, 0.5, parents).positions;
+      expect(Math.hypot(out[3], out[4]) / R).toBeCloseTo(1, 12);
+      expect(Math.atan2(out[4], out[3])).toBeCloseTo(rad(57.5), 12);
     });
 
     it('survives a cycle in a stale hierarchy', () => {

@@ -20,11 +20,13 @@ export function alphaFor(now: number, prevAt: number, currAt: number): number {
   return Math.min(1, Math.max(0, (now - currAt) / (currAt - prevAt)));
 }
 
+/** Below this sine of the angle the offsets are (anti)parallel and the arc is not defined: blend linearly. */
+const MIN_SIN = 1e-6;
 /**
- * Below this angle the relative direction is blended linearly (the arc is the chord), and within it of π
- * (opposite directions, where the plane of the arc is undefined) too.
+ * Beyond this angle between the offsets (a frame spans more than a third of an orbit) the shorter arc may be
+ * the wrong way round (backwards past 180°), so the offset is blended linearly.
  */
-const MIN_SIN = 1e-9;
+const MAX_ARC = (2 * Math.PI) / 3;
 
 /**
  * Blends two offsets from a parent along the arc between them: the direction rotates uniformly through the
@@ -37,10 +39,13 @@ function arcBlend(
   const r0 = Math.hypot(x0, y0, z0);
   const r1 = Math.hypot(x1, y1, z1);
   if (r0 === 0 || r1 === 0) return false;
-  const cos = Math.min(1, Math.max(-1, (x0 * x1 + y0 * y1 + z0 * z1) / (r0 * r1)));
-  const theta = Math.acos(cos);
+  // atan2(|a × b|, a · b): accurate at every angle, where acos loses precision near 0 and π.
+  const cx = y0 * z1 - z0 * y1;
+  const cy = z0 * x1 - x0 * z1;
+  const cz = x0 * y1 - y0 * x1;
+  const theta = Math.atan2(Math.hypot(cx, cy, cz), x0 * x1 + y0 * y1 + z0 * z1);
   const sin = Math.sin(theta);
-  if (sin < MIN_SIN) return false;
+  if (sin < MIN_SIN || theta > MAX_ARC) return false;
   const r = r0 + (r1 - r0) * a;
   const w0 = (Math.sin((1 - a) * theta) / sin) * (r / r0);
   const w1 = (Math.sin(a * theta) / sin) * (r / r1);
@@ -59,7 +64,8 @@ function arcBlend(
  * blended relative to it: the parent's blended position plus the offset blended along the arc
  * (`arcBlend`), recursively up the hierarchy. At high warp a frame can span a large part of a moon's orbit,
  * and a linear blend would pull it inside the orbit, towards its parent. Everything else, and an offset of
- * zero length or reversed direction, is blended linearly. Both ends are exact for any parent map, so a
+ * zero length, a near-zero angle or an angle above 120° (a frame spanning more than a third of an orbit, where
+ * the shorter arc could run backwards), is blended linearly. Both ends are exact for any parent map, so a
  * stale hierarchy (it is sent at most every 500 ms) only changes the path between frames.
  */
 export function interpolateFrames(

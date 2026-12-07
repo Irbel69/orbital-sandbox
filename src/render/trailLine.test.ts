@@ -32,6 +32,15 @@ describe('TrailLine uploads', () => {
     expect(pos.updateRanges).toEqual([{ start: 3, count: 3 }]); // vertex n = 1
   });
 
+  it('adds the live-vertex range once when it moves twice before the line is drawn', () => {
+    const t = new TrailLine('#ffffff');
+    t.update(at(0), 0, REF, 0, ORIGIN);
+    drawn(t);
+    t.update(at(TRAIL_MIN_ANGLE / 4), 0, REF, 0, ORIGIN);
+    t.update(at(TRAIL_MIN_ANGLE / 3), 0, REF, 0, ORIGIN);
+    expect(attrs(t).pos.updateRanges).toEqual([{ start: 3, count: 3 }]);
+  });
+
   it('keeps a pending whole-buffer upload whole when the live vertex moves before the line is drawn', () => {
     const t = new TrailLine('#ffffff');
     t.update(at(0), 0, REF, 0, ORIGIN);

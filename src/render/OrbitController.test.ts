@@ -4,13 +4,17 @@ import { OrbitController } from './OrbitController';
 type Handler = (e: unknown) => void;
 
 /** A stand-in element that records listeners, so pointer events can be fired without a DOM. */
-function setup() {
+function setup(captureFails: (id: number) => boolean = () => false) {
   const handlers = new Map<string, Handler>();
   const captured = new Set<number>();
   const el = {
     addEventListener: (type: string, fn: Handler) => handlers.set(type, fn),
     removeEventListener: (type: string) => handlers.delete(type),
-    setPointerCapture: (id: number) => captured.add(id),
+    setPointerCapture: (id: number) => {
+      // Like the DOM's NotFoundError for a pointer that is no longer active.
+      if (captureFails(id)) throw new Error('NotFoundError');
+      captured.add(id);
+    },
     releasePointerCapture: (id: number) => captured.delete(id),
     hasPointerCapture: (id: number) => captured.has(id),
   };
@@ -74,5 +78,26 @@ describe('OrbitController pointers', () => {
     fire('pointerdown', 4, 50);
     fire('pointerup', 4, 50);
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('a pinch that starts with both fingers on one spot re-bases once they move apart', () => {
+    const { c, fire } = setup();
+    fire('pointerdown', 1, 100);
+    fire('pointerdown', 2, 100); // spread 0
+    fire('pointermove', 2, 150); // spread 50: the new start, no zoom yet
+    expect(c.distance).toBe(1000);
+    fire('pointermove', 2, 200); // spread 100: doubled
+    expect(c.distance).toBe(500);
+  });
+
+  it('skips a pointer whose capture fails', () => {
+    const { c, fire, onClick } = setup((id) => id === 2);
+    fire('pointerdown', 1, 100);
+    fire('pointerdown', 2, 200); // not tracked: no pinch
+    fire('pointermove', 2, 400);
+    expect(c.distance).toBe(1000);
+    fire('pointerup', 1, 100);
+    expect(onClick).toHaveBeenCalledTimes(1); // still a plain tap
+    expect(() => fire('pointerdown', 2, 10)).not.toThrow();
   });
 });

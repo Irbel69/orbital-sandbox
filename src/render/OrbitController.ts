@@ -55,8 +55,12 @@ export class OrbitController {
   private onDown = (e: PointerEvent): void => {
     // Primary button (every touch is one) and at most two pointers: one rotates, two pinch to zoom.
     if (e.button !== 0 || this.pointers.size >= 2 || this.pointers.has(e.pointerId)) return;
+    try {
+      this.el.setPointerCapture(e.pointerId);
+    } catch {
+      return; // the pointer is no longer active (NotFoundError): never track one without capture
+    }
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    this.el.setPointerCapture(e.pointerId);
     if (this.pointers.size === 1) {
       this.startDrag(e.pointerId, e.clientX, e.clientY);
       this.moved = 0;
@@ -73,6 +77,11 @@ export class OrbitController {
     p.x = e.clientX;
     p.y = e.clientY;
     if (this.pinch) {
+      if (this.pinch.spread === 0) {
+        // Both fingers started on one spot: the first spread becomes the reference, with no zoom.
+        this.pinch = { spread: this.spread(), distance: this.distance };
+        return;
+      }
       this.distance = pinchDistance(this.pinch.distance, this.pinch.spread, this.spread(), this.minDistance, this.maxDistance);
       this.onZoom();
       return;
