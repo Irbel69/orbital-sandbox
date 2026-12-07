@@ -54,13 +54,13 @@ describe('sweepPairs', () => {
     for (let k = 0; k < 200; k++) {
       const s = randomScene(rng, k);
       const seen = new Set<string>();
-      sweepPairs(s, 60, (a, b) => {
+      for (const [a, b] of pairsOf(s, 60)) {
         const key = `${Math.min(a, b)},${Math.max(a, b)}`;
         if (a === b) problems.push(`scene ${k}: self pair ${a}`);
         if (s.kind[a] === Kind.Test && s.kind[b] === Kind.Test) problems.push(`scene ${k}: test pair ${key}`);
         if (seen.has(key)) problems.push(`scene ${k}: duplicate ${key}`);
         seen.add(key);
-      });
+      }
       // Every pair that touches within the step must have been a candidate.
       for (let i = 0; i < s.count; i++) {
         for (let j = i + 1; j < s.count; j++) {
@@ -88,9 +88,7 @@ describe('sweepPairs', () => {
         s.add(test);
         s.add(massive);
       }
-      const pairs: number[][] = [];
-      sweepPairs(s, 1, (a, b) => pairs.push([Math.min(a, b), Math.max(a, b)]));
-      expect(pairs).toEqual([[0, 1]]);
+      expect(pairsOf(s, 1).map(([a, b]) => [Math.min(a, b), Math.max(a, b)])).toEqual([[0, 1]]);
     }
   });
 
@@ -99,13 +97,68 @@ describe('sweepPairs', () => {
     const s = new BodyState();
     s.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 6e24, radius: 6.371e6 });
     s.add({ x: -3e7, y: 0, z: 0, vx: 1e5, vy: 0, vz: 0, mass: 1e3, radius: 1 });
-    const pairs: [number, number][] = [];
-    sweepPairs(s, 600, (a, b) => pairs.push([a, b]));
-    expect(pairs).toHaveLength(1);
-    sweepPairs(s, 1, (a, b) => pairs.push([a, b]));
-    expect(pairs).toHaveLength(1);
+    expect(pairsOf(s, 600)).toHaveLength(1);
+    expect(pairsOf(s, 1)).toHaveLength(0);
+  });
+
+  it('gives a moving, changing state the same candidates as a fresh copy (the kept order is only a hint)', () => {
+    // The test-particle order is kept between calls on the same state and re-sorted incrementally. A clone
+    // has no kept order, so it is sorted from scratch: both must give the same candidate set every step,
+    // while particles move (and overtake each other), expire, and are spawned.
+    const rng = mulberry32(5);
+    const s = new BodyState();
+    for (let i = 0; i < 8; i++) {
+      s.add({ x: 4e7 * i, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 1e22, radius: 3e6 });
+    }
+    const spawn = (n: number) => {
+      for (let p = 0; p < n; p++) {
+        s.add({
+          x: 3e8 * rng.next(), y: 1e7 * (rng.next() - 0.5), z: 1e7 * (rng.next() - 0.5),
+          vx: 2e3 * (rng.next() - 0.5), vy: 0, vz: 0, mass: 0, radius: 1e5, kind: Kind.Test,
+        });
+      }
+    };
+    spawn(800);
+    let total = 0;
+    for (let step = 0; step < 40; step++) {
+      // Step 20 reverses every particle's place along x: far too many inversions for insertion sort,
+      // so the full-sort fallback runs.
+      for (let i = 0; i < s.count; i++) {
+        if (s.kind[i] !== Kind.Test) continue;
+        s.x[i] = step === 20 ? 3e8 - s.x[i] : s.x[i] + s.vx[i] * 3600;
+      }
+      for (let r = 0; r < 20; r++) {
+        const i = Math.floor(rng.next() * s.count);
+        if (s.kind[i] === Kind.Test) s.removeAt(i);
+      }
+      spawn(15);
+      const key = (p: [number, number][]) => p.map(([a, b]) => `${Math.min(a, b)},${Math.max(a, b)}`).sort();
+      const kept = key(pairsOf(s, 3600));
+      expect(kept).toEqual(key(pairsOf(s.clone(), 3600)));
+      total += kept.length;
+    }
+    expect(total).toBeGreaterThan(1000);
+  });
+
+  it('keeps an order per state, so interleaved states do not disturb each other', () => {
+    const rng = mulberry32(8);
+    const a = randomScene(rng, 1), b = randomScene(rng, 2);
+    const key = (p: [number, number][]) => p.map(([i, j]) => `${Math.min(i, j)},${Math.max(i, j)}`).sort();
+    const expectA = key(pairsOf(a.clone(), 60)), expectB = key(pairsOf(b.clone(), 60));
+    for (let k = 0; k < 3; k++) {
+      expect(key(pairsOf(a, 60))).toEqual(expectA);
+      expect(key(pairsOf(b, 60))).toEqual(expectB);
+    }
   });
 });
+
+/** The candidate pairs of one sweep, copied out of the reused buffers. */
+function pairsOf(s: BodyState, dt: number): [number, number][] {
+  const list = sweepPairs(s, dt);
+  const out: [number, number][] = [];
+  for (let k = 0; k < list.count; k++) out.push([list.a[k], list.b[k]]);
+  return out;
+}
 
 /** Straight-line relative motion: do i and j come closer than the sum of radii within [0, dt]? */
 function touches(s: BodyState, i: number, j: number, dt: number): boolean {

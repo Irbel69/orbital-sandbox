@@ -25,7 +25,7 @@ npm run build       # tsc + vite build; copies legacy/ to dist/legacy/
   - `BodyState`: a float64 structure of arrays. Indices change on removal; ids are stable.
   - `Simulation`: fixed `dt`; each step resolves collisions, then spawns or expires debris, then runs one Yoshida-4 step.
   - Debris is massless `Kind.Test` particles.
-  - Collisions (M5): a sort-and-sweep broadphase on the swept x interval (`broadphase.ts`; `resolveCollisionsBruteForce` is the test reference). A chained merge reports the final survivor; `CollisionEvent` carries the impact site on the survivor's surface.
+  - Collisions (M5): a sort-and-sweep broadphase on the swept x interval (`broadphase.ts`: test particles keep their sorted order between steps and are re-sorted by insertion sort; `resolveCollisionsBruteForce` is the test reference). A chained merge reports the final survivor; `CollisionEvent` carries the impact site on the survivor's surface.
   - `predictTrajectory` (`predict.ts`): the path of a new body on a clone without debris, stopping at the first contact.
 - `src/scenarios/`: initial conditions. `ScenarioBody` = `BodyInit` + name, colour and the star flag. `templates.ts` (M5): the palette's templates and `nextName` ("Rocky planet 1", 2, …).
 - `src/sim/` (M2, M4, M5): Web Worker (`worker.ts`) that owns a `Simulation`, drives it with `SimRunner` (adaptive dt, per-tick budget) and streams packed, transferable frames (`protocol.ts`). The worker owns all simulation state.

@@ -42,11 +42,13 @@ interface Contact {
  */
 export function resolveCollisions(s: BodyState, dt: number): CollisionEvent[] {
   const contacts: Contact[] = [];
-  sweepPairs(s, dt, (a, b) => {
-    const i = Math.min(a, b), j = Math.max(a, b);
+  const { a, b, count } = sweepPairs(s, dt);
+  for (let k = 0; k < count; k++) {
+    const i = Math.min(a[k], b[k]), j = Math.max(a[k], b[k]);
     const tc = contactTime(s, i, j, dt);
+    // A Contact object only for an actual contact (rare), not per candidate.
     if (tc >= 0) contacts.push({ i, j, tc });
-  });
+  }
   return resolveContacts(s, contacts);
 }
 

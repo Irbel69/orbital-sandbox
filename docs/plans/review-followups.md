@@ -12,7 +12,7 @@ These items came up in code reviews and were deferred on purpose. Fold each one 
 - **Invalidation:** done in M4 for edits: `BodyState.setMass`/`setRadius`/`setVelocity` validate and call `invalidate()`. Any other external write to positions, masses or kinds must still call it.
 - **Lookups:** done in M4: `BodyState` keeps an id → index `Map`, so `indexOf` is O(1).
 - **`computeParents`:** O(n²) `Math.hypot`. Done in M4: the worker runs it at most every 500 ms (`LivePublisher`), plus once per edit. Possible optimization: compare squared distances against cached hill².
-- **Profiling:** cache `G * mass[j]` in gravity only if profiling shows it matters.
+- **Profiling:** done in M5: profiling showed it matters with debris. `computeAccelerations` packs the massive bodies' x/y/z and G·m into contiguous scratch arrays each call, so the test-particle loop reads sequential memory and no longer recomputes G·m per pair (bit-identical to the plain kernel, tested). Yoshida-4 at Solar System + 5000 debris: 8.5 → 4.1 ms on the dev machine.
 - **Benchmark:** add a gravity-kernel benchmark to CI (design §6).
 - **Snapshot memory:** for the M6 ring buffer, store packed snapshots without accelerations.
 - **Restore:** `restore()` replaces the `sim.state` object, so the worker must read `sim.state` again afterwards.
@@ -49,6 +49,7 @@ From the final M2 review:
 - **Chained merges:** done in M5 (Task 1): every event of a chain reports the final survivor.
 - **Galaxy scenario:** run it with `collisions: false`, because softened stars should not merge.
 - **Collision broadphase:** done in M5 (Task 2): sort-and-sweep, 37× faster than brute force for the collision pass at 2000 massive + 5000 debris (13 ms). The whole step is still dominated by O(M² + N·M) gravity, far above the design's 8 ms per frame at 2000 massive bodies. Revisit the '2000 massive' target, or allow a step to span several frames.
+- **Debris step cost:** done in M5 (perf pass). The broadphase keeps each state's test-particle order between steps (by id, with the old index as a fast path, in a `WeakMap` keyed by the state) and re-sorts it by insertion sort, falling back to the library sort when the order is far off; it returns a reused pair buffer instead of calling a closure per pair. Measured on the dev machine (dt = 1 h, a debris cloud around Earth, mean of 200 steps, before → after): Solar System + 500 debris: step 1.3 → 0.9 ms (collisions 0.27 → 0.10, Yoshida-4 0.85 → 0.37); + 5000 debris: step 12.6 → 5.2 ms (collisions 3.3 → 1.2, Yoshida-4 8.5 → 4.1). This machine is slower than the reviewer's (who measured 5.5 ms before); the ratio is what carries over. Remaining: gravity is now ~80 % of the step; further gains need fewer force evaluations per step for debris (e.g. a cheaper integrator for test particles) or SIMD/WASM.
 
 ## From M5 (create, throw, collide; open)
 

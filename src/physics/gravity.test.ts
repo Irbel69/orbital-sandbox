@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { G } from './constants';
 import { computeAccelerations } from './gravity';
+import { mulberry32 } from './rng';
 import { BodyState, Kind, type BodyInit } from './state';
 
 const at = (x: number, mass: number, kind: BodyInit['kind'] = Kind.Massive): BodyInit => ({
@@ -118,6 +119,84 @@ describe('computeAccelerations', () => {
       expect(scale).toBeGreaterThan(0);
       // Measured worst case 7.5e-16 (summation order only).
       expect(Math.hypot(s.ax[i] - ax, s.ay[i] - ay, s.az[i] - az) / scale).toBeLessThan(5e-15);
+    }
+  });
+});
+
+/**
+ * The straightforward kernel (as before the contiguous scratch arrays), kept as the reference: the
+ * optimized kernel must give bit-identical accelerations, so every trajectory and replay is unchanged.
+ */
+function referenceAccelerations(s: BodyState, softening = 0) {
+  const n = s.count;
+  const { x, y, z, mass, kind } = s;
+  const eps2 = softening * softening;
+  const ax = new Float64Array(n), ay = new Float64Array(n), az = new Float64Array(n);
+  const m: number[] = [], t: number[] = [];
+  for (let i = 0; i < n; i++) (kind[i] === Kind.Massive ? m : t).push(i);
+  for (let a = 0; a < m.length; a++) {
+    const i = m[a];
+    const xi = x[i], yi = y[i], zi = z[i];
+    const gmi = G * mass[i];
+    let axi = 0, ayi = 0, azi = 0;
+    for (let b = a + 1; b < m.length; b++) {
+      const j = m[b];
+      const dx = x[j] - xi, dy = y[j] - yi, dz = z[j] - zi;
+      const r2 = dx * dx + dy * dy + dz * dz + eps2;
+      const inv = 1 / (r2 * Math.sqrt(r2));
+      const gmj = G * mass[j];
+      axi += gmj * dx * inv;
+      ayi += gmj * dy * inv;
+      azi += gmj * dz * inv;
+      ax[j] -= gmi * dx * inv;
+      ay[j] -= gmi * dy * inv;
+      az[j] -= gmi * dz * inv;
+    }
+    ax[i] += axi;
+    ay[i] += ayi;
+    az[i] += azi;
+  }
+  for (const i of t) {
+    const xi = x[i], yi = y[i], zi = z[i];
+    let axi = 0, ayi = 0, azi = 0;
+    for (const j of m) {
+      const dx = x[j] - xi, dy = y[j] - yi, dz = z[j] - zi;
+      const r2 = dx * dx + dy * dy + dz * dz + eps2;
+      const f = (G * mass[j]) / (r2 * Math.sqrt(r2));
+      axi += f * dx;
+      ayi += f * dy;
+      azi += f * dz;
+    }
+    ax[i] = axi;
+    ay[i] = ayi;
+    az[i] = azi;
+  }
+  return { ax, ay, az };
+}
+
+describe('computeAccelerations (optimized kernel)', () => {
+  it('is bit-identical to the reference kernel on random mixed scenes, with and without softening', () => {
+    const rng = mulberry32(77);
+    for (let k = 0; k < 40; k++) {
+      const s = new BodyState(4);
+      const n = 1 + Math.floor(rng.next() * 120);
+      for (let i = 0; i < n; i++) {
+        const test = rng.next() < 0.5;
+        s.add({
+          x: (rng.next() - 0.5) * 1e12, y: (rng.next() - 0.5) * 1e12, z: (rng.next() - 0.5) * 1e10,
+          vx: 0, vy: 0, vz: 0, mass: test ? 0 : 10 ** (18 + 12 * rng.next()), radius: 1,
+          kind: test ? Kind.Test : Kind.Massive,
+        });
+      }
+      // Removals shuffle the index order, as debris expiry does.
+      for (let r = 0; r < n / 4; r++) s.removeAt(Math.floor(rng.next() * s.count));
+      const softening = k % 3 === 0 ? 1e9 : 0;
+      const ref = referenceAccelerations(s, softening);
+      computeAccelerations(s, softening);
+      const c = s.count;
+      expect(Array.from(s.ax.subarray(0, c))).toEqual(Array.from(ref.ax));
+      expect(Array.from(s.ay.subarray(0, c))).toEqual(Array.from(ref.ay));
+      expect(Array.from(s.az.subarray(0, c))).toEqual(Array.from(ref.az));
     }
   });
 });
