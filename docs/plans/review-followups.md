@@ -30,6 +30,8 @@ From the final M2 review:
 
 ## M4 (inspector)
 
+- **Trail sampling at high warp:** trails are sampled on the main thread from interpolated frames, at most once per rendered frame. At 1 yr/s Mercury does ~4 orbits per second, so a 60 Hz display gets ~15 samples per orbit (fewer on a slow frame) and the trail is a jagged polygon. Sample in the worker at sim-step resolution (by the same `shouldSample` rule) and ship new trail points with each frame.
+
 - **Display rules:** for hyperbolic orbits show the true anomaly in (−π, π]. Show ω as "—" when e < 1e-6.
 - **Hill radius:** ∛(m/3M) is poor for comparable masses (binary stars). Cap it, for example at d/2 or the Eggleton Roche lobe.
 - **Test particles:** they have no Hill parent. Add a `parentOf` that classifies any body against the computed Hill radii, and return the hill array so the UI can draw the spheres.

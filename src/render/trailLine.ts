@@ -4,31 +4,37 @@ import { shouldSample, TrailBuffer } from './trails';
 /** 720 samples at 0.5° each: one full revolution around the reference body. */
 export const TRAIL_CAPACITY = 720;
 export const TRAIL_MIN_ANGLE = THREE.MathUtils.degToRad(0.5);
-/** Brightness of the newest point; the oldest is 0. */
+/** Opacity of the newest point; the oldest is 0. */
 const TRAIL_MAX_ALPHA = 0.6;
+/**
+ * Scales the body colour (linear, ≤ 1): with normal blending a trail never gets brighter than its colour,
+ * so its luminance stays ≤ 0.8, well below the bloom threshold (1.0), even where segments overlap.
+ */
+const TRAIL_COLOR_GAIN = 0.8;
 
 /**
  * One body's orbit trail: a `TrailBuffer` of float64 positions relative to the reference body, drawn as a
  * `THREE.Line` whose points are uploaded as float32 relative to that body and placed at `ref − origin`, so
- * the floating origin stays precise. The last vertex is always the body's current position. The fade is
- * colour × alpha with additive blending, so the old end fades into the sky instead of darkening it.
+ * the floating origin stays precise. The last vertex is always the body's current position. Vertex colours
+ * are RGBA: the body colour, and the fade in alpha (normal blending), so the old end fades to transparent.
+ * Additive blending was tried first: dense inner trails summed above the bloom threshold and bloomed.
  */
 export class TrailLine {
   readonly line: THREE.Line<THREE.BufferGeometry, THREE.LineBasicMaterial>;
   private readonly buffer = new TrailBuffer(TRAIL_CAPACITY);
   private readonly positions = new Float32Array((TRAIL_CAPACITY + 1) * 3);
-  private readonly colors = new Float32Array((TRAIL_CAPACITY + 1) * 3);
+  private readonly colors = new Float32Array((TRAIL_CAPACITY + 1) * 4);
   private readonly color: THREE.Color;
   private readonly rel: [number, number, number] = [0, 0, 0];
 
   constructor(color: string) {
-    this.color = new THREE.Color(color);
+    this.color = new THREE.Color(color).multiplyScalar(TRAIL_COLOR_GAIN);
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3).setUsage(THREE.DynamicDrawUsage));
-    geometry.setAttribute('color', new THREE.BufferAttribute(this.colors, 3).setUsage(THREE.DynamicDrawUsage));
+    geometry.setAttribute('color', new THREE.BufferAttribute(this.colors, 4).setUsage(THREE.DynamicDrawUsage));
     geometry.setDrawRange(0, 0);
     const material = new THREE.LineBasicMaterial({
-      vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+      vertexColors: true, transparent: true, blending: THREE.NormalBlending, depthWrite: false, toneMapped: true,
     });
     this.line = new THREE.Line(geometry, material);
     this.line.frustumCulled = false; // the bounding sphere is never recomputed
@@ -72,14 +78,14 @@ export class TrailLine {
     this.line.material.dispose();
   }
 
-  /** Vertex k of n + 1 (the n samples, then the live point) gets colour × alpha, alpha 0 → TRAIL_MAX_ALPHA. */
+  /** Vertex k of n + 1 (the n samples, then the live point): the colour, alpha 0 → TRAIL_MAX_ALPHA. */
   private writeColors(): void {
     const n = this.buffer.length;
     for (let k = 0; k <= n; k++) {
-      const a = (TRAIL_MAX_ALPHA * k) / n;
-      this.colors[3 * k] = this.color.r * a;
-      this.colors[3 * k + 1] = this.color.g * a;
-      this.colors[3 * k + 2] = this.color.b * a;
+      this.colors[4 * k] = this.color.r;
+      this.colors[4 * k + 1] = this.color.g;
+      this.colors[4 * k + 2] = this.color.b;
+      this.colors[4 * k + 3] = (TRAIL_MAX_ALPHA * k) / n;
     }
     (this.line.geometry.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
   }
