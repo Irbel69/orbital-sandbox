@@ -24,7 +24,8 @@ interface Contact {
  * relative motion (a swept test, so fast bodies cannot tunnel through each other).
  * Massive + massive pairs merge; a test particle that touches a massive body is removed.
  * Pairs are processed in order of first contact, so the earliest contacts merge first.
- * Returns one event per merge.
+ * Returns one event per merge; every event's `survivorId` is the body that survives the whole pass
+ * (in a chain, the final survivor), so it still exists when the caller spawns debris.
  *
  * The merged body is placed at the pair's centre of mass at the start of the step, which can be up
  * to `dt` before the bodies visibly touch. This is intentional: it conserves the centre of mass and
@@ -71,7 +72,24 @@ export function resolveCollisions(s: BodyState, dt: number): CollisionEvent[] {
   }
   // Remove from the highest index down, so swap-removal never moves a body that is still to be removed.
   for (let i = n - 1; i >= 0; i--) if (dead[i]) s.removeAt(i);
+  finalSurvivors(events);
   return events;
+}
+
+/**
+ * A survivor may itself be absorbed later in the same pass (B absorbs C, then A absorbs B). Points every
+ * event at the body that is still alive at the end of the pass, following absorbedId → survivorId.
+ * Chains are acyclic (an absorbed body never absorbs again), so the walk terminates.
+ */
+function finalSurvivors(events: CollisionEvent[]): void {
+  if (events.length < 2) return;
+  const into = new Map<number, number>();
+  for (const ev of events) into.set(ev.absorbedId, ev.survivorId);
+  for (const ev of events) {
+    let id = ev.survivorId;
+    for (let next = into.get(id); next !== undefined; next = into.get(id)) id = next;
+    ev.survivorId = id;
+  }
 }
 
 /**

@@ -129,6 +129,29 @@ describe('Simulation', () => {
     expect(debris).toBeGreaterThan(0);
   });
 
+  it('chained merges in one step spawn debris for every event, from the final survivor', () => {
+    // A absorbs B, then C absorbs A, all within the first step. Both events must name C, which is the
+    // only one left, so spawnDebris finds it for both.
+    const debris = { ...DEFAULT_DEBRIS, energyThreshold: 1 };
+    const sim = new Simulation({ dt: 1, seed: 5, debris });
+    const s = sim.state;
+    const b = s.add({ x: -2e6, y: 0, z: 0, vx: 3e3, vy: 0, vz: 0, mass: 1e20, radius: 1.5e6 });
+    const a = s.add({ x: 0, y: 0, z: 0, vx: 0, vy: -2e3, vz: 0, mass: 1e22, radius: 1e6 });
+    const c = s.add({ x: 3e6, y: 0, z: 0, vx: 0, vy: 0, vz: 1e3, mass: 1e24, radius: 2.5e6 });
+    sim.step();
+    const events = sim.drainEvents();
+    expect(events.map((e) => [e.survivorId, e.absorbedId])).toEqual([
+      [c, b],
+      [c, a],
+    ]);
+    expect(countKind(sim, Kind.Massive)).toBe(1);
+    expect(sim.state.id[0]).toBe(c);
+    // Each event spawns 64·(1 + log10(E / 1 J)) particles; their sum proves both spawned.
+    const wanted = events.reduce((n, e) => n + Math.floor(64 * (1 + Math.log10(e.impactEnergy))), 0);
+    expect(countKind(sim, Kind.Test)).toBe(wanted);
+    expect(events.every((e) => e.impactEnergy > 1)).toBe(true);
+  });
+
   it('can run with collisions disabled', () => {
     const sim = new Simulation({ dt: 60, collisions: false });
     sim.state.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 6e24, radius: 6.4e6 });

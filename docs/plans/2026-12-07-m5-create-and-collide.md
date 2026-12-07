@@ -41,6 +41,8 @@ When a merge survivor is absorbed later in the same `resolveCollisions` pass, it
 
 **Test:** in a three-body chain (A absorbs B, then C absorbs A), both events end up with `survivorId = C`, and debris spawns for both.
 
+**Implemented as:** `finalSurvivors` in `collisions.ts` runs at the end of `resolveCollisions` and rewrites each event's `survivorId` by following the `absorbedId → survivorId` map (chains are acyclic: an absorbed body never absorbs again). `absorbedId` and the impact normal are unchanged, so debris for an earlier link of the chain ejects from the final survivor along the original normal. The two existing chain tests in `collisions.test.ts` now expect the final survivor; the new test is in `simulation.test.ts` (debris count equals the sum of both events' expected counts).
+
 **Commit:** `fix(physics): chained merges report the final survivor`
 
 ## Task 2: Sort-and-sweep broadphase (`src/physics/broadphase.ts`)

@@ -87,6 +87,7 @@ describe('resolveCollisions', () => {
 
   it('chains merges in one step, conserving total mass and momentum', () => {
     // small (0) touches medium (1), medium touches big (2); medium absorbs small, then big absorbs medium.
+    // Both events name the final survivor, big: medium no longer exists after the pass.
     const s = new BodyState();
     const small = s.add(body({ x: -2e6, vx: 3e3, mass: 1e20, radius: 1.5e6 }));
     const medium = s.add(body({ vy: -2e3, mass: 1e22, radius: 1e6 }));
@@ -94,7 +95,7 @@ describe('resolveCollisions', () => {
     const M = 1e20 + 1e22 + 1e24;
     const events = resolveCollisions(s, 1);
     expect(events.map((e) => [e.survivorId, e.absorbedId])).toEqual([
-      [medium, small],
+      [big, small],
       [big, medium],
     ]);
     expect(s.count).toBe(1);
@@ -138,8 +139,9 @@ describe('resolveCollisions', () => {
     const b = s.add(body({ x: -1e7, vx: 1e4, mass: 1e22, radius: 1e5 }));
     const c = s.add(body({ x: -9e6, mass: 1e20, radius: 1e4 }));
     const events = resolveCollisions(s, 1000);
+    // B absorbed C first, but B is absorbed in turn, so both events name the final survivor A.
     expect(events.map((e) => [e.survivorId, e.absorbedId])).toEqual([
-      [b, c],
+      [a, c],
       [a, b],
     ]);
     expect(s.count).toBe(1);
