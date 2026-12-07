@@ -1,4 +1,5 @@
-import { useMemo, type KeyboardEvent } from 'react';
+import { useMemo, useState, type KeyboardEvent } from 'react';
+import { isNarrowScreen } from './layout';
 import { simStore, useSim } from './store';
 import { buildTree, type TreeNode } from './tree';
 
@@ -54,8 +55,10 @@ export function BodyTree() {
   const selectedId = useSim((s) => s.selectedId);
   const focusId = useSim((s) => s.focusId);
   const tree = useMemo(() => buildTree(hierarchy, bodies), [hierarchy, bodies]);
+  // Collapsed by default on a narrow screen; afterwards the user's toggle rules (the prop never changes).
+  const [initiallyOpen] = useState(() => !isNarrowScreen());
   return (
-    <details className="panel tree" open>
+    <details className="panel tree" open={initiallyOpen}>
       <summary>
         Bodies <span className="panel-count">{hierarchy.length}</span>
       </summary>

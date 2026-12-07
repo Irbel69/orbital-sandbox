@@ -3,6 +3,7 @@ import type { InspectData } from '../sim/inspect';
 import {
   commitDraft, formatDensity, formatEccentricity, formatInputKm, formatInputKms, parseRadiusKm, parseSpeedKms,
 } from './inspectorInput';
+import { isNarrowScreen } from './layout';
 import { simStore, useSim } from './store';
 import {
   formatAngleDeg, formatDistance, formatMass, formatPeriod, MASS_UNITS, parseMass, type MassUnit,
@@ -149,10 +150,13 @@ function DeleteButton({ onConfirm }: { onConfirm: () => void }) {
 interface BodyPanelProps extends InspectorProps {
   id: number;
   data: InspectData | null;
+  /** Only the header, the parent line and the actions are shown. */
+  collapsed: boolean;
+  onToggle: () => void;
 }
 
 /** The inspector content for one body; remounted (fresh field state) when the selection changes. */
-function BodyPanel({ id, data, onEdit, onDelete }: BodyPanelProps) {
+function BodyPanel({ id, data, onEdit, onDelete, collapsed, onToggle }: BodyPanelProps) {
   const info = useSim((s) => s.bodies.get(id));
   const parent = useSim((s) => (data?.parentId == null ? undefined : s.bodies.get(data.parentId)));
   const focused = useSim((s) => s.focusId === id);
@@ -161,12 +165,19 @@ function BodyPanel({ id, data, onEdit, onDelete }: BodyPanelProps) {
   const el = data?.elements ?? null;
   const massless = data !== null && data.mass === 0;
   const noParent = data !== null && data.parentId === null;
+  const detailsId = useId();
 
   return (
     <>
       <header className="inspector-head">
         <span className={`dot${info?.star ? ' is-star' : ''}`} style={{ background: info?.color }} aria-hidden="true" />
         <h2>{name}</h2>
+        <button
+          type="button" className="icon" onClick={onToggle} aria-expanded={!collapsed} aria-controls={detailsId}
+          aria-label="Details" title={collapsed ? 'Show details' : 'Hide details'}
+        >
+          {collapsed ? '▸' : '▾'}
+        </button>
         <button type="button" className="icon" onClick={() => select(null)} aria-label="Close inspector" title="Close">
           ×
         </button>
@@ -174,8 +185,8 @@ function BodyPanel({ id, data, onEdit, onDelete }: BodyPanelProps) {
       <p className="inspector-sub">
         {data === null ? 'Waiting for data…' : parent ? `orbits ${parent.name}` : massless ? 'test particle' : 'no parent'}
       </p>
-      {data && (
-        <>
+      {data && !collapsed && (
+        <div id={detailsId}>
           <section aria-label="Body">
             <NumberField
               key={unit} label="Mass" value={formatMass(data.mass, unit)} parse={(t) => parseMass(t, unit)}
@@ -225,7 +236,7 @@ function BodyPanel({ id, data, onEdit, onDelete }: BodyPanelProps) {
               <p className="panel-empty">No orbit: {massless ? 'test particles have no parent' : 'this body has no parent'}.</p>
             )}
           </section>
-        </>
+        </div>
       )}
       <div className="inspector-actions">
         <button type="button" onClick={() => focus(id)} disabled={focused} title={focused ? 'Already the camera focus' : 'Fly to this body'}>
@@ -241,10 +252,15 @@ function BodyPanel({ id, data, onEdit, onDelete }: BodyPanelProps) {
 export function Inspector(props: InspectorProps) {
   const selectedId = useSim((s) => s.selectedId);
   const data = useSim((s) => s.inspect);
+  // Kept across selections; collapsed from the start on a narrow screen.
+  const [collapsed, setCollapsed] = useState(isNarrowScreen);
   if (selectedId === null) return null;
   return (
     <aside className="panel inspector" aria-label="Inspector">
-      <BodyPanel key={selectedId} id={selectedId} data={data} {...props} />
+      <BodyPanel
+        key={selectedId} id={selectedId} data={data} {...props}
+        collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)}
+      />
     </aside>
   );
 }
