@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { SceneView } from './render/SceneView';
+import { SceneView, type ScaleMode, type TrailFrame } from './render/SceneView';
 import { SimClient } from './sim/client';
 import { nextWarp } from './ui/format';
 import { Hud, type HudState } from './ui/Hud';
@@ -7,6 +7,14 @@ import { Hud, type HudState } from './ui/Hud';
 const INITIAL_WARP = 86_400; // 1 day per second
 const HUD_REFRESH_MS = 250;
 const NO_WEBGL = 'WebGL is not available in this browser.';
+const INITIAL_DISPLAY: Display = { labels: true, trails: 'star', scale: 'visual' };
+const NEXT_TRAILS: Record<TrailFrame, TrailFrame> = { off: 'star', star: 'focus', focus: 'off' };
+
+interface Display {
+  labels: boolean;
+  trails: TrailFrame;
+  scale: ScaleMode;
+}
 
 /** three.js needs WebGL 2. Probed once, on a throwaway canvas, before the scene is built. */
 function hasWebGL2(): boolean {
@@ -20,9 +28,11 @@ function hasWebGL2(): boolean {
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const clientRef = useRef<SimClient | null>(null);
+  const viewRef = useRef<SceneView | null>(null);
   const controlRef = useRef({ warp: INITIAL_WARP, paused: false });
+  const displayRef = useRef<Display>({ ...INITIAL_DISPLAY });
   const [hud, setHud] = useState<HudState>({
-    time: 0, warp: INITIAL_WARP, achievedWarp: 0, paused: false, focusName: '',
+    time: 0, warp: INITIAL_WARP, achievedWarp: 0, paused: false, focusName: '', ...INITIAL_DISPLAY,
   });
   const [webgl] = useState(hasWebGL2);
   const [error, setError] = useState<string | null>(webgl ? null : NO_WEBGL);
@@ -40,6 +50,11 @@ export function App() {
       queueMicrotask(() => setError(NO_WEBGL));
       return;
     }
+    const display = displayRef.current;
+    view.showLabels = display.labels;
+    view.trailFrame = display.trails;
+    view.scaleMode = display.scale;
+    viewRef.current = view;
     // Set by the cleanup. A terminated worker can still have a message in flight, and StrictMode runs this
     // effect twice, so nothing below may touch the view after it was disposed.
     let disposed = false;
@@ -76,6 +91,7 @@ export function App() {
         warp: controlRef.current.warp,
         paused: controlRef.current.paused,
         focusName: view.focusName(),
+        ...displayRef.current,
       });
     }, HUD_REFRESH_MS);
 
@@ -92,6 +108,7 @@ export function App() {
       window.removeEventListener('resize', onResize);
       client.dispose();
       view.dispose();
+      viewRef.current = null;
       clientRef.current = null;
     };
   }, [webgl]);
@@ -110,6 +127,23 @@ export function App() {
     setHud((h) => ({ ...h, paused: c.paused }));
   }, []);
 
+  /** Applies a display change to the view (if any) and the HUD. */
+  const setDisplay = useCallback((change: Partial<Display>) => {
+    const d = Object.assign(displayRef.current, change);
+    const view = viewRef.current;
+    if (view) {
+      view.showLabels = d.labels;
+      view.trailFrame = d.trails;
+      view.scaleMode = d.scale;
+    }
+    setHud((h) => ({ ...h, ...d }));
+  }, []);
+  const toggleLabels = useCallback(() => setDisplay({ labels: !displayRef.current.labels }), [setDisplay]);
+  const cycleTrails = useCallback(() => setDisplay({ trails: NEXT_TRAILS[displayRef.current.trails] }), [setDisplay]);
+  const toggleScale = useCallback(
+    () => setDisplay({ scale: displayRef.current.scale === 'real' ? 'visual' : 'real' }), [setDisplay],
+  );
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // A focused control handles its own keys. Space on a HUD button (focused after a click) activates that
@@ -120,17 +154,27 @@ export function App() {
       if (e.code === 'Space') {
         e.preventDefault();
         togglePause();
-      } else if (e.key === ',') changeWarp(-1);
-      else if (e.key === '.') changeWarp(1);
+      } else if (e.ctrlKey || e.metaKey || e.altKey) {
+        // Browser shortcuts (Ctrl+R reloads) are not ours.
+      } else if (e.key === ',' || e.key === '<') changeWarp(-1);
+      else if (e.key === '.' || e.key === '>') changeWarp(1);
+      else if (e.repeat) {
+        // A held toggle key would flicker.
+      } else if (e.code === 'KeyL') toggleLabels();
+      else if (e.code === 'KeyT') cycleTrails();
+      else if (e.code === 'KeyR') toggleScale();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [changeWarp, togglePause]);
+  }, [changeWarp, togglePause, toggleLabels, cycleTrails, toggleScale]);
 
   return (
     <>
       <canvas ref={canvasRef} className="viewport" />
-      <Hud state={hud} onSlower={() => changeWarp(-1)} onFaster={() => changeWarp(1)} onTogglePause={togglePause} />
+      <Hud
+        state={hud} onSlower={() => changeWarp(-1)} onFaster={() => changeWarp(1)} onTogglePause={togglePause}
+        onToggleLabels={toggleLabels} onCycleTrails={cycleTrails} onToggleScale={toggleScale}
+      />
       {error && (
         <div className="error-overlay" role="alert">
           {error}

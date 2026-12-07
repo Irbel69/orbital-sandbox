@@ -19,8 +19,10 @@ import { TrailLine } from './trailLine';
 
 /** Reference body of the orbit trails: none, the (largest) star, or the focused body. */
 export type TrailFrame = 'off' | 'star' | 'focus';
+/** 'visual' keeps every body at least MIN_RADIUS_PX on screen; 'real' draws the true radius. */
+export type ScaleMode = 'visual' | 'real';
 
-/** Minimum on-screen radius in pixels ("visual" scale mode). */
+/** Minimum on-screen radius in pixels ("visual" scale mode): a 6 px disc, the design's "about 6 px". */
 const MIN_RADIUS_PX = 3;
 const FLY_MS = 1500;
 /** Camera distance after flying to a body, in body radii. */
@@ -92,6 +94,7 @@ export class SceneView {
   /** One per non-star body. */
   private readonly trails = new Map<number, TrailLine>();
   private trailMode: TrailFrame = 'star';
+  private scale: ScaleMode = 'visual';
   /** The body the trails were last sampled around; when it changes they start over. */
   private trailRefId: number | null = null;
   private readonly infos = new Map<number, BodyInfo>();
@@ -165,6 +168,14 @@ export class SceneView {
 
   get trailFrame(): TrailFrame {
     return this.trailMode;
+  }
+
+  set scaleMode(mode: ScaleMode) {
+    this.scale = mode;
+  }
+
+  get scaleMode(): ScaleMode {
+    return this.scale;
   }
 
   /** Show or hide all body labels. */
@@ -245,7 +256,10 @@ export class SceneView {
       // float64 subtraction on the CPU: only the small relative offset reaches the GPU.
       group.position.set(p[3 * i] - origin[0], p[3 * i + 1] - origin[1], p[3 * i + 2] - origin[2]);
       const distance = group.position.distanceTo(this.camera.position);
-      group.scale.setScalar(displayRadius(frame.radii[i], distance, fovY, heightPx, MIN_RADIUS_PX));
+      const radius = frame.radii[i];
+      group.scale.setScalar(
+        this.scale === 'real' ? radius : displayRadius(radius, distance, fovY, heightPx, MIN_RADIUS_PX),
+      );
       group.visible = true;
       if (this.infos.get(id)?.star) this.light.position.copy(group.position);
     }
