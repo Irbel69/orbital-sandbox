@@ -80,6 +80,10 @@ Tests (`broadphase.test.ts`): every pair is visited once (including a test–mas
 - a body aimed at Earth reports Earth's id and stops early;
 - the input state is unchanged (deep-compare the arrays).
 
+**Implemented as:** `predict.ts`. The state is cloned and its test particles removed (rather than copying the massive bodies into a new state), so the massive bodies keep their ids and `impactId` is an id of the input state. The contact check runs **before** each step, as in `Simulation.step` (so a body placed inside another reports an impact at once), using `contactTime` from `collisions.ts` (now exported, `@internal`) against every massive body; the first contact wins. `points` holds the start, a sample every `sampleEvery` steps, and the end if `steps` is not a multiple; on an impact the last point is the body's position at first contact and `impactIndex` is its point index (−1 without an impact). Other massive bodies do not merge during a prediction. Invalid `dt`/`steps`/`sampleEvery` throw `RangeError`.
+
+Tolerance: the orbit closes to 5.7e-6 of the radius after one period at T/200 (Yoshida-4's phase error); the test asserts 1e-4 (17× margin), tighter than the 1e-3 above. Extra tests: an immediate impact, and debris that neither pulls nor stops the prediction.
+
 **Commit:** `feat(physics): trajectory prediction on a cloned state`
 
 ## Task 4: Templates (`src/scenarios/templates.ts`)

@@ -175,9 +175,10 @@ const REJECT_SLACK = 1 + 1e-9;
 
 /**
  * Time of first contact of bodies i and j within [0, dt], or -1 if they do not touch.
- * Assumes straight-line relative motion.
+ * Assumes straight-line relative motion. Exported for the trajectory prediction.
+ * @internal
  */
-function contactTime(s: BodyState, i: number, j: number, dt: number): number {
+export function contactTime(s: BodyState, i: number, j: number, dt: number): number {
   const { x, y, z, vx, vy, vz, radius } = s;
   const rx = x[j] - x[i], ry = y[j] - y[i], rz = z[j] - z[i];
   const ux = vx[j] - vx[i], uy = vy[j] - vy[i], uz = vz[j] - vz[i];
