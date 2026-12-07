@@ -30,6 +30,8 @@ export class BodyState {
   count = 0;
   /** False whenever ax/ay/az no longer match the positions and masses. */
   accValid = false;
+  /** Softening (m) that the cached ax/ay/az were computed with. */
+  accSoftening = 0;
   x!: Float64Array;
   y!: Float64Array;
   z!: Float64Array;
@@ -79,8 +81,17 @@ export class BodyState {
     return -1;
   }
 
-  /** Removes body `i` by moving the last body into its slot. */
+  /** Marks the cached accelerations stale. Call after writing positions, masses or kinds directly. */
+  invalidate(): void {
+    this.accValid = false;
+  }
+
+  /**
+   * Removes body `i` by moving the last body into its slot.
+   * Callers removing several bodies must iterate from high index to low.
+   */
   removeAt(i: number): void {
+    if (i < 0 || i >= this.count) throw new RangeError(`index ${i} out of range [0, ${this.count})`);
     const last = --this.count;
     if (i !== last) {
       for (const f of F64_FIELDS) this[f][i] = this[f][last];
@@ -105,6 +116,7 @@ export class BodyState {
     c.count = this.count;
     c.nextId = this.nextId;
     c.accValid = this.accValid;
+    c.accSoftening = this.accSoftening;
     return c;
   }
 

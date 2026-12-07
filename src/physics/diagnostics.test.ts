@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AU, G } from './constants';
 import { angularMomentum, centerOfMass, linearMomentum, totalEnergy } from './diagnostics';
-import { Kind } from './state';
+import { BodyState, Kind } from './state';
 import { M_EARTH, M_SUN, twoBody } from './testUtils';
 
 describe('diagnostics', () => {
@@ -35,5 +35,11 @@ describe('diagnostics', () => {
     const e0 = totalEnergy(state);
     state.add({ x: 2 * AU, y: 0, z: 0, vx: 0, vy: 1e4, vz: 0, mass: 0, radius: 1, kind: Kind.Test });
     expect(totalEnergy(state)).toBe(e0);
+  });
+
+  it('centre of mass of a massless system is all zeros, not NaN', () => {
+    const s = new BodyState();
+    s.add({ x: 5, y: 6, z: 7, vx: 1, vy: 2, vz: 3, mass: 0, radius: 1, kind: Kind.Test });
+    expect(centerOfMass(s)).toEqual({ mass: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 });
   });
 });

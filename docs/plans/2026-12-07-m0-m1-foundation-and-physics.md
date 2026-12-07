@@ -554,6 +554,29 @@ describe('BodyState', () => {
     expect(c.count).toBe(2);
     expect(b).toBeGreaterThan(a);
   });
+
+  it('removeAt rejects out-of-range indices', () => {
+    const s = new BodyState();
+    s.add(body(1));
+    expect(() => s.removeAt(-1)).toThrow(RangeError);
+    expect(() => s.removeAt(1)).toThrow(RangeError);
+    expect(s.count).toBe(1);
+  });
+
+  it('invalidate marks accelerations stale', () => {
+    const s = new BodyState();
+    s.add(body(1));
+    s.accValid = true;
+    s.invalidate();
+    expect(s.accValid).toBe(false);
+  });
+
+  it('clone keeps the softening of the cached accelerations', () => {
+    const s = new BodyState();
+    s.add(body(1));
+    s.accSoftening = 7;
+    expect(s.clone().accSoftening).toBe(7);
+  });
 });
 ```
 
@@ -594,6 +617,8 @@ export class BodyState {
   count = 0;
   /** False whenever ax/ay/az no longer match the positions and masses. */
   accValid = false;
+  /** Softening (m) that the cached ax/ay/az were computed with. */
+  accSoftening = 0;
   x!: Float64Array;
   y!: Float64Array;
   z!: Float64Array;
@@ -643,8 +668,17 @@ export class BodyState {
     return -1;
   }
 
-  /** Removes body `i` by moving the last body into its slot. */
+  /** Marks the cached accelerations stale. Call after writing positions, masses or kinds directly. */
+  invalidate(): void {
+    this.accValid = false;
+  }
+
+  /**
+   * Removes body `i` by moving the last body into its slot.
+   * Callers removing several bodies must iterate from high index to low.
+   */
   removeAt(i: number): void {
+    if (i < 0 || i >= this.count) throw new RangeError(`index ${i} out of range [0, ${this.count})`);
     const last = --this.count;
     if (i !== last) {
       for (const f of F64_FIELDS) this[f][i] = this[f][last];
@@ -669,6 +703,7 @@ export class BodyState {
     c.count = this.count;
     c.nextId = this.nextId;
     c.accValid = this.accValid;
+    c.accSoftening = this.accSoftening;
     return c;
   }
 
@@ -690,7 +725,7 @@ export class BodyState {
 }
 ```
 
-**Step 5:** Run the test again. Expected: PASS (6 tests).
+**Step 5:** Run the test again. Expected: PASS (9 tests).
 
 **Step 6: Commit**
 
@@ -751,6 +786,48 @@ describe('computeAccelerations', () => {
     const expected = (G * 1e24 * 1e7) / (1e14 + eps * eps) ** 1.5;
     expect(s.ax[1] / -expected).toBeCloseTo(1, 12);
   });
+
+  it('a test particle at a lower index than a massive body still feels its pull', () => {
+    const s = new BodyState();
+    s.add(at(0, 0, Kind.Test));
+    s.add(at(1e7, 1e24));
+    computeAccelerations(s);
+    expect(s.ax[0] / ((G * 1e24) / 1e14)).toBeCloseTo(1, 12);
+    expect(s.ax[1]).toBe(0);
+  });
+
+  it('accelerations do not depend on the order of the bodies', () => {
+    const bodies: BodyInit[] = [
+      { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 1e24, radius: 1 },
+      { x: 1e7, y: 3e6, z: -2e6, vx: 0, vy: 0, vz: 0, mass: 5e22, radius: 1 },
+      { x: -4e6, y: 8e6, z: 1e6, vx: 0, vy: 0, vz: 0, mass: 0, radius: 1, kind: Kind.Test },
+      { x: 2e6, y: -9e6, z: 5e6, vx: 0, vy: 0, vz: 0, mass: 3e23, radius: 1 },
+    ];
+    const accByBody = (order: number[]) => {
+      const s = new BodyState();
+      const ids = new Map<number, number>();
+      for (const k of order) ids.set(k, s.add(bodies[k]));
+      computeAccelerations(s);
+      return bodies.map((_, k) => {
+        const i = s.indexOf(ids.get(k)!);
+        return [s.ax[i], s.ay[i], s.az[i]];
+      });
+    };
+    const a = accByBody([0, 1, 2, 3]);
+    const b = accByBody([2, 3, 1, 0]);
+    for (let k = 0; k < bodies.length; k++) {
+      const scale = Math.hypot(...a[k]);
+      expect(scale).toBeGreaterThan(0);
+      for (let c = 0; c < 3; c++) expect((b[k][c] - a[k][c]) / scale).toBeCloseTo(0, 12);
+    }
+  });
+
+  it('records the softening the accelerations were computed with', () => {
+    const s = new BodyState();
+    s.add(at(0, 1e24));
+    computeAccelerations(s, 5);
+    expect(s.accSoftening).toBe(5);
+  });
 });
 ```
 
@@ -765,7 +842,9 @@ import { BodyState, Kind } from './state';
 /**
  * Fills ax/ay/az with the gravitational acceleration on every body.
  * Each pair is visited once and contributes ±F, which keeps momentum conservation exact.
- * Pairs of two test particles are skipped.
+ * Only massive bodies pull; pairs of two test particles are skipped. The result does not
+ * depend on the order of the bodies.
+ * Records `softening` in `s.accSoftening` so integrators can tell whether the cache matches.
  * `softening` (m) replaces r² with r² + ε² for collisionless systems such as galaxies.
  */
 export function computeAccelerations(s: BodyState, softening = 0): void {
@@ -776,17 +855,21 @@ export function computeAccelerations(s: BodyState, softening = 0): void {
   ay.fill(0, 0, n);
   az.fill(0, 0, n);
   for (let i = 0; i < n; i++) {
-    if (kind[i] !== Kind.Massive) continue;
+    const mi = kind[i] === Kind.Massive;
     const xi = x[i], yi = y[i], zi = z[i];
     const gmi = G * mass[i];
     for (let j = i + 1; j < n; j++) {
+      const mj = kind[j] === Kind.Massive;
+      if (!mi && !mj) continue;
       const dx = x[j] - xi, dy = y[j] - yi, dz = z[j] - zi;
       const r2 = dx * dx + dy * dy + dz * dz + eps2;
       const inv = 1 / (r2 * Math.sqrt(r2));
-      ax[j] -= gmi * dx * inv;
-      ay[j] -= gmi * dy * inv;
-      az[j] -= gmi * dz * inv;
-      if (kind[j] === Kind.Massive) {
+      if (mi) {
+        ax[j] -= gmi * dx * inv;
+        ay[j] -= gmi * dy * inv;
+        az[j] -= gmi * dz * inv;
+      }
+      if (mj) {
         const gmj = G * mass[j];
         ax[i] += gmj * dx * inv;
         ay[i] += gmj * dy * inv;
@@ -795,12 +878,13 @@ export function computeAccelerations(s: BodyState, softening = 0): void {
     }
   }
   s.accValid = true;
+  s.accSoftening = softening;
 }
 ```
 
-Note: a test particle at index `i` paired with a massive body at index `j < i` is handled when the outer loop is at `j`.
+Note: the outer loop must not skip test particles. Indices change on swap-removal, so a test particle can sit below a massive body; each pair is visited once and each side receives the pull only from a massive partner.
 
-**Step 4:** Run it. Expected: PASS (3 tests).
+**Step 4:** Run it. Expected: PASS (6 tests).
 
 **Step 5: Commit**
 
@@ -847,11 +931,12 @@ export function relativeAngle(s: BodyState): number {
 
 ```ts
 import { describe, expect, it } from 'vitest';
-import { AU } from './constants';
-import { totalEnergy } from './diagnostics';
+import { AU, G } from './constants';
+import { linearMomentum, totalEnergy } from './diagnostics';
+import { computeAccelerations } from './gravity';
 import { kdk, yoshida4 } from './integrator';
-import { BodyState } from './state';
-import { M_EARTH, M_SUN, relativeAngle, twoBody } from './testUtils';
+import { BodyState, Kind } from './state';
+import { M_EARTH, M_MOON, M_SUN, relativeAngle, twoBody } from './testUtils';
 
 describe('integrators', () => {
   it('move a free body in a straight line', () => {
@@ -897,6 +982,47 @@ describe('integrators', () => {
     };
     expect(phaseError(yoshida4)).toBeLessThan(phaseError(kdk) / 10);
   });
+
+  it('kdk recomputes cached accelerations computed with a different softening', () => {
+    const eps = 1e7;
+    const make = () => {
+      const s = new BodyState();
+      s.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 1e24, radius: 1 });
+      s.add({ x: 1e7, y: 0, z: 0, vx: 0, vy: 2e3, vz: 0, mass: 1, radius: 1 });
+      return s;
+    };
+    const cached = make();
+    computeAccelerations(cached, 0);
+    kdk(cached, 60, eps);
+    const fresh = make();
+    kdk(fresh, 60, eps);
+    for (const f of ['x', 'y', 'vx', 'vy'] as const) expect(cached[f][1]).toBe(fresh[f][1]);
+  });
+
+  it('yoshida4 conserves momentum and energy for Sun–Earth–Moon plus a test particle', () => {
+    const s = new BodyState();
+    const vEarth = Math.sqrt((G * M_SUN) / AU);
+    const dMoon = 3.844e8;
+    const vMoon = Math.sqrt((G * M_EARTH) / dMoon);
+    // The test particle sits at index 0, below the massive bodies.
+    s.add({ x: 1.5 * AU, y: 0, z: 0, vx: 0, vy: 2.4e4, vz: 0, mass: 0, radius: 1, kind: Kind.Test });
+    s.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: M_SUN, radius: 1 });
+    s.add({ x: AU, y: 0, z: 0, vx: 0, vy: vEarth, vz: 0, mass: M_EARTH, radius: 1 });
+    s.add({ x: AU + dMoon, y: 0, z: 0, vx: 0, vy: vEarth + vMoon, vz: 0, mass: M_MOON, radius: 1 });
+    const p0 = linearMomentum(s);
+    const e0 = totalEnergy(s);
+    const v0 = [s.vx[0], s.vy[0]];
+    const dt = 3600;
+    for (let k = 0; k < 30 * 24; k++) yoshida4(s, dt);
+    const p = linearMomentum(s);
+    const dp = Math.hypot(p[0] - p0[0], p[1] - p0[1], p[2] - p0[2]) / (M_EARTH * 3e4);
+    const drift = Math.abs((totalEnergy(s) - e0) / e0);
+    // Measured at 1.8e-15 (momentum) and 2.2e-16 (energy): round-off level.
+    expect(dp).toBeLessThan(1e-13);
+    expect(drift).toBeLessThan(1e-14);
+    // About 0.28 rad around the Sun at 24 km/s turns the velocity by roughly 6.7 km/s.
+    expect(Math.hypot(s.vx[0] - v0[0], s.vy[0] - v0[1])).toBeGreaterThan(1e3);
+  });
 });
 ```
 
@@ -912,10 +1038,11 @@ import { BodyState } from './state';
 
 /**
  * Leapfrog kick-drift-kick: 2nd order, symplectic, time-reversible.
- * Reuses the accelerations left by the previous step when they are still valid.
+ * Reuses the accelerations left by the previous step when they are still valid
+ * and were computed with the same softening.
  */
 export function kdk(s: BodyState, dt: number, softening = 0): void {
-  if (!s.accValid) computeAccelerations(s, softening);
+  if (!s.accValid || s.accSoftening !== softening) computeAccelerations(s, softening);
   const n = s.count;
   const h = dt / 2;
   const { x, y, z, vx, vy, vz, ax, ay, az } = s;
@@ -947,7 +1074,7 @@ export function yoshida4(s: BodyState, dt: number, softening = 0): void {
 }
 ```
 
-**Step 5:** Run it. Expected: PASS (4 tests, a few seconds at most).
+**Step 5:** Run it. Expected: PASS (6 tests, well under a second).
 
 **Step 6: Commit**
 
@@ -968,7 +1095,7 @@ git commit -m "feat(physics): leapfrog KDK and Yoshida-4 integrators"
 import { describe, expect, it } from 'vitest';
 import { AU, G } from './constants';
 import { angularMomentum, centerOfMass, linearMomentum, totalEnergy } from './diagnostics';
-import { Kind } from './state';
+import { BodyState, Kind } from './state';
 import { M_EARTH, M_SUN, twoBody } from './testUtils';
 
 describe('diagnostics', () => {
@@ -1002,6 +1129,12 @@ describe('diagnostics', () => {
     const e0 = totalEnergy(state);
     state.add({ x: 2 * AU, y: 0, z: 0, vx: 0, vy: 1e4, vz: 0, mass: 0, radius: 1, kind: Kind.Test });
     expect(totalEnergy(state)).toBe(e0);
+  });
+
+  it('centre of mass of a massless system is all zeros, not NaN', () => {
+    const s = new BodyState();
+    s.add({ x: 5, y: 6, z: 7, vx: 1, vy: 2, vz: 3, mass: 0, radius: 1, kind: Kind.Test });
+    expect(centerOfMass(s)).toEqual({ mass: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 });
   });
 });
 ```
@@ -1071,11 +1204,12 @@ export function centerOfMass(s: BodyState) {
     vy += m * s.vy[i];
     vz += m * s.vz[i];
   }
+  if (mass === 0) return { mass: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
   return { mass, x: x / mass, y: y / mass, z: z / mass, vx: vx / mass, vy: vy / mass, vz: vz / mass };
 }
 ```
 
-**Step 4:** Run it. Expected: PASS (4 tests). Then run Task 9's test if it is still pending.
+**Step 4:** Run it. Expected: PASS (5 tests). Then run Task 9's test if it is still pending.
 
 **Step 5: Commit**
 

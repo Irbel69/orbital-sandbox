@@ -58,5 +58,6 @@ export function centerOfMass(s: BodyState) {
     vy += m * s.vy[i];
     vz += m * s.vz[i];
   }
+  if (mass === 0) return { mass: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
   return { mass, x: x / mass, y: y / mass, z: z / mass, vx: vx / mass, vy: vy / mass, vz: vz / mass };
 }

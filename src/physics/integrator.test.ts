@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { AU } from './constants';
-import { totalEnergy } from './diagnostics';
+import { AU, G } from './constants';
+import { linearMomentum, totalEnergy } from './diagnostics';
+import { computeAccelerations } from './gravity';
 import { kdk, yoshida4 } from './integrator';
-import { BodyState } from './state';
-import { M_EARTH, M_SUN, relativeAngle, twoBody } from './testUtils';
+import { BodyState, Kind } from './state';
+import { M_EARTH, M_MOON, M_SUN, relativeAngle, twoBody } from './testUtils';
 
 describe('integrators', () => {
   it('move a free body in a straight line', () => {
@@ -48,5 +49,46 @@ describe('integrators', () => {
       return Math.abs(relativeAngle(state));
     };
     expect(phaseError(yoshida4)).toBeLessThan(phaseError(kdk) / 10);
+  });
+
+  it('kdk recomputes cached accelerations computed with a different softening', () => {
+    const eps = 1e7;
+    const make = () => {
+      const s = new BodyState();
+      s.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 1e24, radius: 1 });
+      s.add({ x: 1e7, y: 0, z: 0, vx: 0, vy: 2e3, vz: 0, mass: 1, radius: 1 });
+      return s;
+    };
+    const cached = make();
+    computeAccelerations(cached, 0);
+    kdk(cached, 60, eps);
+    const fresh = make();
+    kdk(fresh, 60, eps);
+    for (const f of ['x', 'y', 'vx', 'vy'] as const) expect(cached[f][1]).toBe(fresh[f][1]);
+  });
+
+  it('yoshida4 conserves momentum and energy for Sun–Earth–Moon plus a test particle', () => {
+    const s = new BodyState();
+    const vEarth = Math.sqrt((G * M_SUN) / AU);
+    const dMoon = 3.844e8;
+    const vMoon = Math.sqrt((G * M_EARTH) / dMoon);
+    // The test particle sits at index 0, below the massive bodies.
+    s.add({ x: 1.5 * AU, y: 0, z: 0, vx: 0, vy: 2.4e4, vz: 0, mass: 0, radius: 1, kind: Kind.Test });
+    s.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: M_SUN, radius: 1 });
+    s.add({ x: AU, y: 0, z: 0, vx: 0, vy: vEarth, vz: 0, mass: M_EARTH, radius: 1 });
+    s.add({ x: AU + dMoon, y: 0, z: 0, vx: 0, vy: vEarth + vMoon, vz: 0, mass: M_MOON, radius: 1 });
+    const p0 = linearMomentum(s);
+    const e0 = totalEnergy(s);
+    const v0 = [s.vx[0], s.vy[0]];
+    const dt = 3600;
+    for (let k = 0; k < 30 * 24; k++) yoshida4(s, dt);
+    const p = linearMomentum(s);
+    const dp = Math.hypot(p[0] - p0[0], p[1] - p0[1], p[2] - p0[2]) / (M_EARTH * 3e4);
+    const drift = Math.abs((totalEnergy(s) - e0) / e0);
+    // Measured at 1.8e-15 (momentum) and 2.2e-16 (energy): round-off level.
+    expect(dp).toBeLessThan(1e-13);
+    expect(drift).toBeLessThan(1e-14);
+    // About 0.28 rad around the Sun at 24 km/s turns the velocity by roughly 6.7 km/s.
+    expect(Math.hypot(s.vx[0] - v0[0], s.vy[0] - v0[1])).toBeGreaterThan(1e3);
   });
 });

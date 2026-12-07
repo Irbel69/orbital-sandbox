@@ -3,10 +3,11 @@ import { BodyState } from './state';
 
 /**
  * Leapfrog kick-drift-kick: 2nd order, symplectic, time-reversible.
- * Reuses the accelerations left by the previous step when they are still valid.
+ * Reuses the accelerations left by the previous step when they are still valid
+ * and were computed with the same softening.
  */
 export function kdk(s: BodyState, dt: number, softening = 0): void {
-  if (!s.accValid) computeAccelerations(s, softening);
+  if (!s.accValid || s.accSoftening !== softening) computeAccelerations(s, softening);
   const n = s.count;
   const h = dt / 2;
   const { x, y, z, vx, vy, vz, ax, ay, az } = s;

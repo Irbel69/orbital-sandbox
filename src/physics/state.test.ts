@@ -60,4 +60,27 @@ describe('BodyState', () => {
     expect(c.count).toBe(2);
     expect(b).toBeGreaterThan(a);
   });
+
+  it('removeAt rejects out-of-range indices', () => {
+    const s = new BodyState();
+    s.add(body(1));
+    expect(() => s.removeAt(-1)).toThrow(RangeError);
+    expect(() => s.removeAt(1)).toThrow(RangeError);
+    expect(s.count).toBe(1);
+  });
+
+  it('invalidate marks accelerations stale', () => {
+    const s = new BodyState();
+    s.add(body(1));
+    s.accValid = true;
+    s.invalidate();
+    expect(s.accValid).toBe(false);
+  });
+
+  it('clone keeps the softening of the cached accelerations', () => {
+    const s = new BodyState();
+    s.add(body(1));
+    s.accSoftening = 7;
+    expect(s.clone().accSoftening).toBe(7);
+  });
 });
