@@ -900,7 +900,7 @@ describe('integrators', () => {
 });
 ```
 
-This test imports `totalEnergy` from `./diagnostics`. Create that module first (Task 10, Steps 1 to 4), then come back to this step. Alternatively, do Task 10 before Task 9; either order is fine.
+This test imports `totalEnergy` from `./diagnostics`, and Task 10's test imports `./testUtils` from Step 1 above. So create `testUtils.ts` (Step 1), then do all of Task 10 (its commit carries `testUtils.ts`), then come back to this step.
 
 **Step 3:** Run it. Expected: FAIL, `./integrator` is missing.
 
@@ -952,14 +952,14 @@ export function yoshida4(s: BodyState, dt: number, softening = 0): void {
 **Step 6: Commit**
 
 ```bash
-git add src/physics/testUtils.ts src/physics/integrator.ts src/physics/integrator.test.ts
+git add src/physics/integrator.ts src/physics/integrator.test.ts
 git commit -m "feat(physics): leapfrog KDK and Yoshida-4 integrators"
 ```
 
 ## Task 10: Diagnostics
 
 **Files:**
-- Create: `src/physics/diagnostics.ts`
+- Create: `src/physics/diagnostics.ts` (plus `src/physics/testUtils.ts` from Task 9, Step 1)
 - Test: `src/physics/diagnostics.test.ts`
 
 **Step 1: Write the failing test**
@@ -1080,7 +1080,7 @@ export function centerOfMass(s: BodyState) {
 **Step 5: Commit**
 
 ```bash
-git add src/physics/diagnostics.ts src/physics/diagnostics.test.ts
+git add src/physics/testUtils.ts src/physics/diagnostics.ts src/physics/diagnostics.test.ts
 git commit -m "feat(physics): energy, momentum and centre-of-mass diagnostics"
 ```
 
