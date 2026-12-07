@@ -1,17 +1,25 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import type { RenderFrame } from '../sim/interpolate';
 import type { BodyInfo } from '../sim/protocol';
+import { createBodyVisual, type BodyVisual } from './bodyVisual';
 import { displayRadius, logLerp, smoothstep, worldPerPixel } from './cameraMath';
 import { fallbackFocus } from './focus';
 import { OrbitController } from './OrbitController';
 import { pickBody, type PickCandidate } from './picking';
+import { TextureCache } from './textures';
 
 /** Minimum on-screen radius in pixels ("visual" scale mode). */
 const MIN_RADIUS_PX = 3;
 const FLY_MS = 1500;
 /** Camera distance after flying to a body, in body radii. */
 const FOCUS_DISTANCE_RADII = 8;
-const STAR_COUNT = 4000;
+/** Star light: a PointLight without decay, so every planet is lit alike. Tuned by eye under ACES. */
+const LIGHT_INTENSITY = 3;
+const BLOOM = { strength: 1.2, radius: 0.6, threshold: 1.0 };
 
 type Vec3 = [number, number, number];
 
@@ -34,10 +42,14 @@ export class SceneView {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(50, 1, 1, 1e18);
   private readonly controller: OrbitController;
-  private readonly sphere = new THREE.SphereGeometry(1, 64, 32);
-  private readonly light = new THREE.PointLight(0xffffff, 3, 0, 0);
-  private readonly stars = createStarfield(STAR_COUNT);
-  private readonly meshes = new Map<number, THREE.Mesh>();
+  private readonly composer: EffectComposer;
+  private readonly renderPass: RenderPass;
+  private readonly bloomPass: UnrealBloomPass;
+  private readonly outputPass = new OutputPass();
+  private readonly textures: TextureCache;
+  private readonly sphere = new THREE.SphereGeometry(1, 96, 48);
+  private readonly light = new THREE.PointLight(0xffffff, LIGHT_INTENSITY, 0, 0);
+  private readonly visuals = new Map<number, BodyVisual>();
   private readonly infos = new Map<number, BodyInfo>();
   private origin: Vec3 = [0, 0, 0];
   private focusId: number | null = null;
@@ -46,8 +58,22 @@ export class SceneView {
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
+    this.textures = new TextureCache(this.renderer.capabilities.getMaxAnisotropy());
     this.camera.up.set(0, 0, 1);
-    this.scene.add(new THREE.AmbientLight(0xffffff, 0.05), this.light, this.stars);
+    this.scene.add(new THREE.AmbientLight(0xffffff, 0.05), this.light);
+    // RenderPass draws into a half-float target, so the Sun's colour above 1 survives until the bloom
+    // threshold; OutputPass then applies ACES tone mapping and the sRGB conversion. The target is
+    // multisampled: the canvas's own antialiasing does not apply to off-screen passes.
+    this.composer = new EffectComposer(
+      this.renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }),
+    );
+    this.renderPass = new RenderPass(this.scene, this.camera);
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), BLOOM.strength, BLOOM.radius, BLOOM.threshold);
+    this.composer.addPass(this.renderPass);
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(this.outputPass);
     this.controller = new OrbitController(
       canvas,
       (x, y) => this.pickAndFocus(x, y),
@@ -59,23 +85,14 @@ export class SceneView {
   }
 
   setBodies(bodies: BodyInfo[]): void {
-    for (const mesh of this.meshes.values()) {
-      this.scene.remove(mesh);
-      (mesh.material as THREE.Material).dispose();
-    }
-    this.meshes.clear();
-    this.infos.clear();
+    this.clearBodies();
     this.focusId = null;
     this.flight = null;
     for (const b of bodies) {
-      const material = b.star
-        ? new THREE.MeshBasicMaterial({ color: b.color })
-        : new THREE.MeshStandardMaterial({ color: b.color, roughness: 0.9, metalness: 0 });
-      const mesh = new THREE.Mesh(this.sphere, material);
-      mesh.userData.id = b.id;
-      mesh.visible = false;
-      this.scene.add(mesh);
-      this.meshes.set(b.id, mesh);
+      const visual = createBodyVisual(b, { sphere: this.sphere, textures: this.textures });
+      visual.group.visible = false;
+      this.scene.add(visual.group);
+      this.visuals.set(b.id, visual);
       this.infos.set(b.id, b);
     }
   }
@@ -133,43 +150,64 @@ export class SceneView {
     }
     this.origin = origin;
     this.controller.applyTo(this.camera);
+    this.camera.updateMatrixWorld();
 
     const fovY = THREE.MathUtils.degToRad(this.camera.fov);
     const heightPx = this.canvas.clientHeight || 1;
-    for (const [id, mesh] of this.meshes) {
+    for (const [id, { group }] of this.visuals) {
       const i = index.get(id);
       if (i === undefined) {
-        mesh.visible = false;
+        group.visible = false;
         continue;
       }
       // float64 subtraction on the CPU: only the small relative offset reaches the GPU.
-      mesh.position.set(p[3 * i] - origin[0], p[3 * i + 1] - origin[1], p[3 * i + 2] - origin[2]);
-      const distance = mesh.position.distanceTo(this.camera.position);
-      mesh.scale.setScalar(displayRadius(frame.radii[i], distance, fovY, heightPx, MIN_RADIUS_PX));
-      mesh.visible = true;
-      if (this.infos.get(id)?.star) this.light.position.copy(mesh.position);
+      group.position.set(p[3 * i] - origin[0], p[3 * i + 1] - origin[1], p[3 * i + 2] - origin[2]);
+      const distance = group.position.distanceTo(this.camera.position);
+      group.scale.setScalar(displayRadius(frame.radii[i], distance, fovY, heightPx, MIN_RADIUS_PX));
+      group.visible = true;
+      if (this.infos.get(id)?.star) this.light.position.copy(group.position);
     }
-    this.stars.position.copy(this.camera.position);
-    this.renderer.render(this.scene, this.camera);
+    // Second pass, once the star is placed: spin, and the sun direction in view space for the shaders.
+    const sunDir = new THREE.Vector3();
+    for (const visual of this.visuals.values()) {
+      if (!visual.group.visible) continue;
+      sunDir.subVectors(this.light.position, visual.group.position).transformDirection(this.camera.matrixWorldInverse);
+      visual.update(frame.time, sunDir);
+    }
+    this.composer.render();
   }
 
   resize(): void {
     const width = this.canvas.clientWidth || 1;
     const height = this.canvas.clientHeight || 1;
     this.renderer.setSize(width, height, false);
+    this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer.setSize(width, height);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
   }
 
   dispose(): void {
     this.controller.dispose();
-    for (const mesh of this.meshes.values()) (mesh.material as THREE.Material).dispose();
+    this.clearBodies();
     this.sphere.dispose();
-    this.stars.geometry.dispose();
-    (this.stars.material as THREE.Material).dispose();
+    this.textures.dispose();
+    this.renderPass.dispose();
+    this.bloomPass.dispose();
+    this.outputPass.dispose();
+    this.composer.dispose();
     // No forceContextLoss(): React StrictMode unmounts and remounts the effect on the same canvas, and the
     // new renderer gets the same WebGL context back from getContext(). A lost context would stay lost.
     this.renderer.dispose();
+  }
+
+  private clearBodies(): void {
+    for (const visual of this.visuals.values()) {
+      this.scene.remove(visual.group);
+      visual.dispose();
+    }
+    this.visuals.clear();
+    this.infos.clear();
   }
 
   /**
@@ -183,44 +221,20 @@ export class SceneView {
     const heightPx = rect.height || 1;
     const candidates: PickCandidate[] = [];
     const v = new THREE.Vector3();
-    for (const [id, mesh] of this.meshes) {
-      if (!mesh.visible) continue;
-      v.copy(mesh.position).project(this.camera);
+    for (const [id, { group }] of this.visuals) {
+      if (!group.visible) continue;
+      v.copy(group.position).project(this.camera);
       if (v.z < -1 || v.z > 1) continue; // behind the camera or beyond the far plane
-      const distance = mesh.position.distanceTo(this.camera.position);
+      const distance = group.position.distanceTo(this.camera.position);
       candidates.push({
         id,
         sx: ((v.x + 1) / 2) * rect.width,
         sy: ((1 - v.y) / 2) * rect.height,
-        radiusPx: mesh.scale.x / worldPerPixel(distance, fovY, heightPx),
+        radiusPx: group.scale.x / worldPerPixel(distance, fovY, heightPx),
         depth: v.z,
       });
     }
     const id = pickBody(candidates, clientX - rect.left, clientY - rect.top);
     if (id !== null) this.focusOn(id);
   }
-}
-
-/** Background stars that move with the camera and are drawn first, behind everything. */
-function createStarfield(count: number): THREE.Points {
-  const positions = new Float32Array(count * 3);
-  for (let i = 0; i < count; i++) {
-    const u = Math.random() * 2 - 1;
-    const phi = Math.random() * 2 * Math.PI;
-    const s = Math.sqrt(1 - u * u);
-    positions[3 * i] = 1000 * s * Math.cos(phi);
-    positions[3 * i + 1] = 1000 * s * Math.sin(phi);
-    positions[3 * i + 2] = 1000 * u;
-  }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  // Opaque on purpose: three.js draws every transparent object after the opaque ones, so a transparent
-  // starfield without a depth test would be painted over the planets. 0xbfbfbf is white at 75 %.
-  const material = new THREE.PointsMaterial({
-    size: 1.5, sizeAttenuation: false, color: 0xbfbfbf, depthTest: false, depthWrite: false,
-  });
-  const points = new THREE.Points(geometry, material);
-  points.renderOrder = -1;
-  points.frustumCulled = false;
-  return points;
 }
