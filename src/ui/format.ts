@@ -8,15 +8,24 @@ const UNITS: readonly (readonly [number, string])[] = [
   [1, 's'],
 ];
 
-/** "1.5 min", "7.0 d", "30 s": the largest unit not exceeding the value. */
+const fixed = (v: number) => (v < 9.95 ? v.toFixed(1) : v.toFixed(0));
+
+/**
+ * "1.5 min", "7.0 d", "30 s": the largest unit not exceeding the value, moved up when rounding reaches
+ * the next unit (59.97 s is "1.0 min", not "60 s"). Non-finite values are "—".
+ */
 export function formatDuration(seconds: number): string {
-  const [size, unit] = UNITS.find(([s]) => seconds >= s) ?? UNITS[UNITS.length - 1];
-  const v = seconds / size;
-  return `${v < 10 ? v.toFixed(1) : v.toFixed(0)} ${unit}`;
+  if (!Number.isFinite(seconds)) return '—';
+  let i = UNITS.findIndex(([s]) => seconds >= s);
+  if (i < 0) i = UNITS.length - 1;
+  while (i > 0 && Number(fixed(seconds / UNITS[i][0])) * UNITS[i][0] >= UNITS[i - 1][0]) i--;
+  const [size, unit] = UNITS[i];
+  return `${fixed(seconds / size)} ${unit}`;
 }
 
 /** Simulated seconds per real second. */
 export function formatWarp(warp: number): string {
+  if (!Number.isFinite(warp)) return '—';
   return warp <= 0 ? 'paused' : `${formatDuration(warp)}/s`;
 }
 
@@ -31,7 +40,21 @@ export function nextWarp(current: number, dir: 1 | -1): number {
 
 const J2000_MS = Date.UTC(2000, 0, 1, 12, 0, 0);
 
-/** Simulated time (s since J2000) as a calendar date. The ~64 s TDB−UTC offset is ignored. */
+/** The largest |ms| from the Unix epoch that a JavaScript Date can hold. */
+const MAX_DATE_MS = 8.64e15;
+
+const pad = (n: number, width = 2) => String(n).padStart(width, '0');
+
+/**
+ * Simulated time (s since J2000) as a calendar date, "YYYY-MM-DD hh:mm UTC". Years past 9999 get more
+ * digits and years before 0 a minus sign. Times outside the Date range, or non-finite, are "—".
+ * The ~64 s TDB−UTC offset is ignored.
+ */
 export function formatDate(t: number): string {
-  return `${new Date(J2000_MS + t * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  const ms = J2000_MS + t * 1000;
+  if (!(Math.abs(ms) <= MAX_DATE_MS)) return '—';
+  const d = new Date(ms);
+  const y = d.getUTCFullYear();
+  const year = y < 0 ? `-${pad(-y, 4)}` : pad(y, 4);
+  return `${year}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
 }

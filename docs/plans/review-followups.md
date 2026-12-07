@@ -20,9 +20,15 @@ These items came up in code reviews and were deferred on purpose. Fold each one 
 - **Display rules:** for hyperbolic orbits show the true anomaly in (−π, π]. Show ω as "—" when e < 1e-6.
 - **Hill radius:** ∛(m/3M) is poor for comparable masses (binary stars). Cap it, for example at d/2 or the Eggleton Roche lobe.
 - **Test particles:** they have no Hill parent. Add a `parentOf` that classifies any body against the computed Hill radii, and return the hill array so the UI can draw the spheres.
+- **Achieved-warp readout:** smooth it with a moving average. `nextWarp` from off-ladder values should snap to the nearest rung (for the slider).
 
 ## M5 and M6 (collisions, scenarios)
 
+- **Per-frame allocation:** interpolation and render allocate every frame (a `Float64Array` and `Map`s). Before debris reaches scale, add a fast path for when ids match in order, and reuse buffers.
 - **Chained merges:** in a chain within one step, an earlier event's survivor may already be absorbed, and its debris is skipped. Fix: follow an `absorbedId → survivorId` map to the final survivor.
 - **Galaxy scenario:** run it with `collisions: false`, because softened stars should not merge.
 - **Collision broadphase:** sort-and-sweep or a uniform grid is needed. The full step measured 647 ms (about 590 ms on a rerun) and is now about 275 ms at 2000 massive bodies + 5000 debris (O(N·M) gravity, early reject in the swept test). The design target is 8 ms per frame. Revisit the '2000 massive' target, or allow a step to span several frames.
+
+## Design deviations
+
+- **Runner over budget:** `SimRunner` drops the backlog when a tick runs out of budget, instead of growing `dt` up to the stability cap (period/200). Revisit with a `maxStableDt` in M4/M5.

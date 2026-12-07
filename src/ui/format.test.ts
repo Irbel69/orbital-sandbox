@@ -13,6 +13,15 @@ describe('format', () => {
     expect(formatDuration(0.5)).toBe('0.5 s');
   });
 
+  it('picks the unit after rounding, so a value never shows as 60 s or 10.0 s', () => {
+    expect(formatDuration(59.97)).toBe('1.0 min');
+    expect(formatDuration(3599.9)).toBe('1.0 h');
+    expect(formatDuration(9.97)).toBe('10 s');
+    expect(formatDuration(57)).toBe('57 s');
+    expect(formatDuration(NaN)).toBe('—');
+    expect(formatWarp(Infinity)).toBe('—');
+  });
+
   it('formats warp, with 0 as paused', () => {
     expect(formatWarp(DAY)).toBe('1.0 d/s');
     expect(formatWarp(0)).toBe('paused');
@@ -29,5 +38,15 @@ describe('format', () => {
   it('formats the simulated date from J2000', () => {
     expect(formatDate(0)).toBe('2000-01-01 12:00 UTC');
     expect(formatDate(DAY)).toBe('2000-01-02 12:00 UTC');
+  });
+
+  it('formats years past 9999 and before year 0, and gives up outside the Date range', () => {
+    const J2000_MS = Date.UTC(2000, 0, 1, 12);
+    const at = (ms: number) => (ms - J2000_MS) / 1000;
+    expect(formatDate(at(Date.UTC(12000, 2, 1, 12, 5)))).toBe('12000-03-01 12:05 UTC');
+    expect(formatDate(at(Date.UTC(-500, 0, 1, 12)))).toBe('-0500-01-01 12:00 UTC');
+    expect(formatDate(NaN)).toBe('—');
+    expect(formatDate(Infinity)).toBe('—');
+    expect(formatDate(1e15)).toBe('—'); // ~3e7 years: beyond the ±8.64e15 ms that Date supports
   });
 });

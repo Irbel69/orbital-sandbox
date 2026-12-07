@@ -38,6 +38,17 @@ describe('interpolation', () => {
     expect(interpolateFrames(null, curr, 0.5).positions[0]).toBe(10);
   });
 
+  it('drops bodies removed since the previous frame and passes kinds through', () => {
+    const prev = frame(0, [[1, 0], [2, 100], [3, 300]]);
+    const curr = frame(10, [[3, 310], [1, 10]]);
+    curr.kinds[0] = 1;
+    const out = interpolateFrames(prev, curr, 0.5);
+    expect(out.count).toBe(2);
+    expect([...out.ids]).toEqual([3, 1]);
+    expect([...out.positions]).toEqual([305, 0, 0, 5, 0, 0]);
+    expect([...out.kinds]).toEqual([1, 0]);
+  });
+
   it('does not modify its inputs', () => {
     const prev = frame(0, [[1, 0]]);
     const curr = frame(10, [[1, 10]]);

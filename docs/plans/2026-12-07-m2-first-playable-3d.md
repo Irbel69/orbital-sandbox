@@ -7,7 +7,7 @@
 **Architecture:**
 - `src/scenarios/` builds the initial conditions: the M1 ephemeris, with the Earth–Moon barycentre split into Earth and the Moon.
 - `src/sim/` holds:
-  - a pure `SimRunner` that steps a `Simulation` within a wall-clock budget and reports the *achieved* warp;
+  - a pure `SimRunner` that sizes `dt` from the warp (up to the scenario's `dt`), steps a `Simulation` within a wall-clock budget and reports the *achieved* warp;
   - a packed, transferable frame protocol;
   - the thin worker glue;
   - a main-thread client that interpolates between the last two frames.
@@ -61,6 +61,15 @@ describe('format', () => {
     expect(formatDuration(0.5)).toBe('0.5 s');
   });
 
+  it('picks the unit after rounding, so a value never shows as 60 s or 10.0 s', () => {
+    expect(formatDuration(59.97)).toBe('1.0 min');
+    expect(formatDuration(3599.9)).toBe('1.0 h');
+    expect(formatDuration(9.97)).toBe('10 s');
+    expect(formatDuration(57)).toBe('57 s');
+    expect(formatDuration(NaN)).toBe('—');
+    expect(formatWarp(Infinity)).toBe('—');
+  });
+
   it('formats warp, with 0 as paused', () => {
     expect(formatWarp(DAY)).toBe('1.0 d/s');
     expect(formatWarp(0)).toBe('paused');
@@ -77,6 +86,16 @@ describe('format', () => {
   it('formats the simulated date from J2000', () => {
     expect(formatDate(0)).toBe('2000-01-01 12:00 UTC');
     expect(formatDate(DAY)).toBe('2000-01-02 12:00 UTC');
+  });
+
+  it('formats years past 9999 and before year 0, and gives up outside the Date range', () => {
+    const J2000_MS = Date.UTC(2000, 0, 1, 12);
+    const at = (ms: number) => (ms - J2000_MS) / 1000;
+    expect(formatDate(at(Date.UTC(12000, 2, 1, 12, 5)))).toBe('12000-03-01 12:05 UTC');
+    expect(formatDate(at(Date.UTC(-500, 0, 1, 12)))).toBe('-0500-01-01 12:00 UTC');
+    expect(formatDate(NaN)).toBe('—');
+    expect(formatDate(Infinity)).toBe('—');
+    expect(formatDate(1e15)).toBe('—'); // ~3e7 years: beyond the ±8.64e15 ms that Date supports
   });
 });
 ```
@@ -96,15 +115,24 @@ const UNITS: readonly (readonly [number, string])[] = [
   [1, 's'],
 ];
 
-/** "1.5 min", "7.0 d", "30 s": the largest unit not exceeding the value. */
+const fixed = (v: number) => (v < 9.95 ? v.toFixed(1) : v.toFixed(0));
+
+/**
+ * "1.5 min", "7.0 d", "30 s": the largest unit not exceeding the value, moved up when rounding reaches
+ * the next unit (59.97 s is "1.0 min", not "60 s"). Non-finite values are "—".
+ */
 export function formatDuration(seconds: number): string {
-  const [size, unit] = UNITS.find(([s]) => seconds >= s) ?? UNITS[UNITS.length - 1];
-  const v = seconds / size;
-  return `${v < 10 ? v.toFixed(1) : v.toFixed(0)} ${unit}`;
+  if (!Number.isFinite(seconds)) return '—';
+  let i = UNITS.findIndex(([s]) => seconds >= s);
+  if (i < 0) i = UNITS.length - 1;
+  while (i > 0 && Number(fixed(seconds / UNITS[i][0])) * UNITS[i][0] >= UNITS[i - 1][0]) i--;
+  const [size, unit] = UNITS[i];
+  return `${fixed(seconds / size)} ${unit}`;
 }
 
 /** Simulated seconds per real second. */
 export function formatWarp(warp: number): string {
+  if (!Number.isFinite(warp)) return '—';
   return warp <= 0 ? 'paused' : `${formatDuration(warp)}/s`;
 }
 
@@ -119,9 +147,23 @@ export function nextWarp(current: number, dir: 1 | -1): number {
 
 const J2000_MS = Date.UTC(2000, 0, 1, 12, 0, 0);
 
-/** Simulated time (s since J2000) as a calendar date. The ~64 s TDB−UTC offset is ignored. */
+/** The largest |ms| from the Unix epoch that a JavaScript Date can hold. */
+const MAX_DATE_MS = 8.64e15;
+
+const pad = (n: number, width = 2) => String(n).padStart(width, '0');
+
+/**
+ * Simulated time (s since J2000) as a calendar date, "YYYY-MM-DD hh:mm UTC". Years past 9999 get more
+ * digits and years before 0 a minus sign. Times outside the Date range, or non-finite, are "—".
+ * The ~64 s TDB−UTC offset is ignored.
+ */
 export function formatDate(t: number): string {
-  return `${new Date(J2000_MS + t * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  const ms = J2000_MS + t * 1000;
+  if (!(Math.abs(ms) <= MAX_DATE_MS)) return '—';
+  const d = new Date(ms);
+  const y = d.getUTCFullYear();
+  const year = y < 0 ? `-${pad(-y, 4)}` : pad(y, 4);
+  return `${year}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
 }
 ```
 
@@ -297,6 +339,13 @@ describe('solarSystemScenario', () => {
       z: (earth.mass * earth.z + moon.mass * moon.z) / M,
     };
     expect(dist(com, emb)).toBeLessThan(1); // metres
+    const comV = {
+      x: (earth.mass * earth.vx + moon.mass * moon.vx) / M,
+      y: (earth.mass * earth.vy + moon.mass * moon.vy) / M,
+      z: (earth.mass * earth.vz + moon.mass * moon.vz) / M,
+    };
+    // Measured 3.6e-12 m/s: one ulp at the EMB's ~3e4 m/s. 1e-9 leaves a margin of about 275×.
+    expect(dist(comV, { x: emb.vx, y: emb.vy, z: emb.vz })).toBeLessThan(1e-9);
     const d = dist(earth, moon);
     expect(d).toBeGreaterThan(3.56e8);
     expect(d).toBeLessThan(4.07e8);
@@ -569,6 +618,17 @@ describe('interpolation', () => {
     expect(interpolateFrames(null, curr, 0.5).positions[0]).toBe(10);
   });
 
+  it('drops bodies removed since the previous frame and passes kinds through', () => {
+    const prev = frame(0, [[1, 0], [2, 100], [3, 300]]);
+    const curr = frame(10, [[3, 310], [1, 10]]);
+    curr.kinds[0] = 1;
+    const out = interpolateFrames(prev, curr, 0.5);
+    expect(out.count).toBe(2);
+    expect([...out.ids]).toEqual([3, 1]);
+    expect([...out.positions]).toEqual([305, 0, 0, 5, 0, 0]);
+    expect([...out.kinds]).toEqual([1, 0]);
+  });
+
   it('does not modify its inputs', () => {
     const prev = frame(0, [[1, 0]]);
     const curr = frame(10, [[1, 10]]);
@@ -590,6 +650,7 @@ export interface RenderFrame {
   achievedWarp: number;
   count: number;
   ids: Uint32Array;
+  kinds: Uint8Array;
   radii: Float64Array;
   positions: Float64Array;
 }
@@ -604,7 +665,11 @@ export function alphaFor(now: number, prevAt: number, currAt: number): number {
   return Math.min(1, Math.max(0, (now - currAt) / (currAt - prevAt)));
 }
 
-/** Linear blend of positions between two frames, matched by id. Returns new arrays; inputs are untouched. */
+/**
+ * Linear blend of positions between two frames, matched by id. Bodies absent from `curr` are dropped;
+ * bodies new in `curr` use their latest position. Only `positions` is a new array: `ids`, `kinds` and
+ * `radii` are the same arrays as in `curr`. The inputs are not modified.
+ */
 export function interpolateFrames(prev: FrameSnapshot | null, curr: FrameSnapshot, alpha: number): RenderFrame {
   const positions = new Float64Array(curr.positions);
   let time = curr.time;
@@ -622,7 +687,7 @@ export function interpolateFrames(prev: FrameSnapshot | null, curr: FrameSnapsho
       }
     }
   }
-  return { time, achievedWarp: curr.achievedWarp, count: curr.count, ids: curr.ids, radii: curr.radii, positions };
+  return { time, achievedWarp: curr.achievedWarp, count: curr.count, ids: curr.ids, kinds: curr.kinds, radii: curr.radii, positions };
 }
 ```
 
@@ -634,6 +699,7 @@ export function interpolateFrames(prev: FrameSnapshot | null, curr: FrameSnapsho
 
 ```ts
 import { describe, expect, it } from 'vitest';
+import { DAY } from '../physics/constants';
 import { Simulation } from '../physics/simulation';
 import { SimRunner } from './runner';
 
@@ -643,9 +709,13 @@ function makeSim(dt: number) {
   return sim;
 }
 
+function makeRunner(baseDt: number, now: () => number = () => 0) {
+  return new SimRunner(makeSim(baseDt), { budgetMs: 8, now, baseDt });
+}
+
 describe('SimRunner', () => {
   it('steps the requested amount when within budget and reports the requested warp', () => {
-    const runner = new SimRunner(makeSim(60), { budgetMs: 8, now: () => 0 });
+    const runner = makeRunner(60);
     runner.warp = 3600;
     for (let k = 0; k < 60; k++) runner.tick(1 / 60);
     expect(runner.sim.steps).toBe(60);
@@ -654,33 +724,106 @@ describe('SimRunner', () => {
   });
 
   it('carries fractions of a step between ticks', () => {
-    const runner = new SimRunner(makeSim(60), { budgetMs: 8, now: () => 0 });
-    runner.warp = 600; // 10 sim seconds per tick at 60 fps, so one step every 6 ticks
+    const runner = makeRunner(60);
+    runner.warp = 600; // dt = 600 / 60 = 10 s; half-length ticks advance 5 s, so one step every 2 ticks
+    for (let k = 0; k < 60; k++) runner.tick(1 / 120);
+    expect(runner.sim.dt).toBeCloseTo(10, 12);
+    expect(runner.sim.steps).toBe(30);
+    expect(runner.sim.time).toBeCloseTo(300, 9);
+  });
+
+  it('shrinks dt at low warp so every tick steps once', () => {
+    const runner = makeRunner(3600);
+    runner.warp = 60;
     for (let k = 0; k < 60; k++) runner.tick(1 / 60);
-    expect(runner.sim.steps).toBe(10);
+    expect(runner.sim.dt).toBeCloseTo(1, 12);
+    expect(runner.sim.steps).toBe(60);
+    expect(runner.sim.time).toBeCloseTo(60, 9);
+
+    runner.warp = DAY;
+    for (let k = 0; k < 60; k++) runner.tick(1 / 60);
+    expect(runner.sim.dt).toBeCloseTo(1440, 9);
+    expect(runner.sim.steps).toBe(120);
+    expect(runner.sim.time).toBeCloseTo(60 + DAY, 6);
+  });
+
+  it('clamps dt to [minDt, baseDt]', () => {
+    const runner = makeRunner(3600);
+    runner.warp = 1e6;
+    runner.tick(1 / 60);
+    expect(runner.sim.dt).toBe(3600);
+    runner.warp = 1e-3;
+    runner.tick(1 / 60);
+    expect(runner.sim.dt).toBe(1e-3);
+  });
+
+  it('drops the leftover fraction when dt changes, so a smaller dt does not replay it as a burst', () => {
+    const runner = makeRunner(3600);
+    runner.warp = 60; // dt = 1
+    runner.tick(1 / 120); // carry 0.5 s
+    runner.warp = 30; // dt = 0.5
+    runner.tick(1 / 1000); // 0.03 s: with the old 0.5 s still carried this would be one step
+    expect(runner.sim.steps).toBe(0);
   });
 
   it('stops at the wall-clock budget, reports the achieved warp and drops the backlog', () => {
     let clock = 0;
-    const runner = new SimRunner(makeSim(1), { budgetMs: 8, now: () => (clock += 1) }); // each step "costs" 1 ms
+    const runner = makeRunner(1, () => (clock += 1)); // each step "costs" 1 ms
     runner.warp = 1e6;
     const advanced = runner.tick(0.1);
     expect(runner.sim.steps).toBeLessThan(10);
     expect(advanced).toBe(runner.sim.steps);
     expect(runner.achievedWarp).toBeCloseTo(advanced / 0.1, 9);
-    runner.warp = 1;
+    runner.warp = 60; // dt stays at baseDt = 1
     const before = runner.sim.steps;
-    runner.tick(0.5); // with the backlog dropped this is half a step: no step yet
+    runner.tick(1 / 120); // with the backlog dropped this is half a step: no step yet
     expect(runner.sim.steps).toBe(before);
   });
 
   it('does nothing while paused', () => {
-    const runner = new SimRunner(makeSim(1), { budgetMs: 8, now: () => 0 });
+    const runner = makeRunner(1);
     runner.warp = 100;
     runner.paused = true;
     expect(runner.tick(1)).toBe(0);
     expect(runner.sim.steps).toBe(0);
     expect(runner.achievedWarp).toBe(0);
+  });
+
+  it('ignores a non-finite or negative warp without losing the carried fraction', () => {
+    const runner = makeRunner(3600);
+    runner.warp = 60;
+    runner.tick(1 / 120); // carry 0.5 s at dt = 1
+    for (const bad of [NaN, Infinity, -5]) {
+      runner.warp = bad;
+      expect(runner.tick(1 / 60)).toBe(0);
+      expect(runner.achievedWarp).toBe(0);
+    }
+    expect(runner.sim.dt).toBe(1);
+    expect(runner.sim.steps).toBe(0);
+    runner.warp = 60;
+    runner.tick(1 / 120); // 0.5 + 0.5: one step
+    expect(runner.sim.steps).toBe(1);
+    expect(Number.isFinite(runner.sim.time)).toBe(true);
+    expect(runner.achievedWarp).toBe(60);
+  });
+
+  it('treats a zero, negative or NaN realDt as a no-op while running', () => {
+    const runner = makeRunner(3600);
+    runner.warp = 60;
+    runner.tick(1 / 120); // carry 0.5 s
+    for (const bad of [0, -1, NaN]) {
+      expect(runner.tick(bad)).toBe(0);
+      expect(runner.achievedWarp).toBe(60);
+    }
+    runner.tick(1 / 120);
+    expect(runner.sim.steps).toBe(1);
+  });
+
+  it('rejects a baseDt or minDt that is not finite and positive', () => {
+    const sim = makeSim(1);
+    expect(() => new SimRunner(sim, { budgetMs: 8, now: () => 0, baseDt: 0 })).toThrow(RangeError);
+    expect(() => new SimRunner(sim, { budgetMs: 8, now: () => 0, baseDt: 1, minDt: NaN })).toThrow(RangeError);
+    expect(() => new SimRunner(sim, { budgetMs: 8, now: () => 0, baseDt: 1, minDt: 2 })).toThrow(RangeError);
   });
 });
 ```
@@ -693,39 +836,86 @@ describe('SimRunner', () => {
 import type { Simulation } from '../physics/simulation';
 
 export interface RunnerOptions {
-  /** Maximum wall-clock milliseconds spent stepping per tick. */
+  /**
+   * Wall-clock milliseconds per tick after which stepping stops. Soft: the clock is checked after each
+   * step, so a tick may overshoot by up to one step's cost (and always takes at least one step).
+   */
   budgetMs: number;
   /** Clock in milliseconds; performance.now in the worker, a fake in tests. */
   now: () => number;
+  /** The scenario's step (s): the largest dt the runner uses. */
+  baseDt: number;
+  /** The tick interval the runner is driven at (s); dt is sized so one tick takes one step. Default 1/60. */
+  nominalTickS?: number;
+  /** The smallest dt (s) the runner uses. Default 1e-3. */
+  minDt?: number;
 }
 
 const STEP_SLACK = 1e-9;
 
+function checkPositive(name: string, v: number): void {
+  if (!(Number.isFinite(v) && v > 0)) throw new RangeError(`${name} must be finite and > 0, got ${v}`);
+}
+
 /**
  * Drives a Simulation at `warp` simulated seconds per real second without exceeding a per-tick time budget.
+ *
+ * The step is adapted to the warp: dt = clamp(warp · nominalTickS, minDt, baseDt), so at low warp every
+ * tick still takes a step instead of one step per many ticks (judder) or per hour (frozen). dt depends on
+ * the warp only, not on the jittery real tick length, so it changes only when the warp does; Simulation
+ * keeps time continuous across dt changes.
+ *
  * When the budget runs out, the backlog is dropped rather than accumulated, so the simulation never spirals,
  * and `achievedWarp` reports the real rate.
  */
 export class SimRunner {
+  /** Simulated seconds per real second. A non-finite or negative value is treated as 0. */
   warp = 1;
   paused = false;
   achievedWarp = 0;
   private carry = 0;
+  private readonly baseDt: number;
+  private readonly nominalTickS: number;
+  private readonly minDt: number;
 
+  /** Throws RangeError unless baseDt, nominalTickS and minDt are finite and positive, with minDt ≤ baseDt. */
   constructor(
     readonly sim: Simulation,
     private readonly opts: RunnerOptions,
-  ) {}
+  ) {
+    this.baseDt = opts.baseDt;
+    this.nominalTickS = opts.nominalTickS ?? 1 / 60;
+    this.minDt = opts.minDt ?? 1e-3;
+    checkPositive('baseDt', this.baseDt);
+    checkPositive('nominalTickS', this.nominalTickS);
+    checkPositive('minDt', this.minDt);
+    if (this.minDt > this.baseDt) throw new RangeError(`minDt (${this.minDt}) must be <= baseDt (${this.baseDt})`);
+  }
 
-  /** Advances for `realDt` seconds of wall time. Returns the simulated seconds actually advanced. */
+  /**
+   * Advances for `realDt` seconds of wall time. Returns the simulated seconds actually advanced.
+   * Paused: resets the carried fraction and reports 0. A realDt that is not positive is a no-op.
+   */
   tick(realDt: number): number {
-    if (this.paused || !(realDt > 0)) {
+    if (this.paused) {
       this.carry = 0;
       this.achievedWarp = 0;
       return 0;
     }
-    const dt = this.sim.dt;
-    this.carry += this.warp * realDt;
+    if (!(realDt > 0)) return 0;
+    const warp = this.warp;
+    if (!(Number.isFinite(warp) && warp > 0)) {
+      this.achievedWarp = 0;
+      return 0;
+    }
+    const dt = Math.min(this.baseDt, Math.max(this.minDt, warp * this.nominalTickS));
+    if (dt !== this.sim.dt) {
+      // The carried fraction was measured against the old dt. Replaying it with a smaller dt would be a
+      // burst of steps; dropping it loses less than one old step of simulated time.
+      this.sim.dt = dt;
+      this.carry = 0;
+    }
+    this.carry += warp * realDt;
     const wanted = Math.floor(this.carry / dt + STEP_SLACK);
     const start = this.opts.now();
     let done = 0;
@@ -736,7 +926,7 @@ export class SimRunner {
     }
     const limited = done < wanted;
     this.carry = limited ? 0 : Math.max(0, this.carry - done * dt);
-    this.achievedWarp = limited ? (done * dt) / realDt : this.warp;
+    this.achievedWarp = limited ? (done * dt) / realDt : warp;
     return done * dt;
   }
 }
@@ -774,9 +964,13 @@ let runner: SimRunner | null = null;
 let warp = 86_400;
 let paused = false;
 let last = performance.now();
+/** Set by every message, so the next tick posts a frame even if the simulated time did not move. */
+let dirty = true;
+let lastPostedTime = NaN;
 
 scope.onmessage = (event) => {
   const msg = event.data;
+  dirty = true;
   switch (msg.type) {
     case 'load': {
       const scenario = loadScenario(msg.scenario);
@@ -788,7 +982,9 @@ scope.onmessage = (event) => {
         radius: b.radius,
         star: b.star ?? false,
       }));
-      runner = new SimRunner(sim, { budgetMs: STEP_BUDGET_MS, now: () => performance.now() });
+      runner = new SimRunner(sim, {
+        budgetMs: STEP_BUDGET_MS, now: () => performance.now(), baseDt: scenario.dt, nominalTickS: TICK_MS / 1000,
+      });
       runner.warp = warp;
       runner.paused = paused;
       const focus = bodies.find((b) => b.name === scenario.initialView.focus) ?? bodies[0];
@@ -814,12 +1010,17 @@ setInterval(() => {
   last = now;
   if (!runner) return;
   runner.tick(realDt);
+  runner.sim.drainEvents();
+  // Paused (or warp 0): nothing moved, so skip the copy and the post until the time or a setting changes.
+  if (!dirty && runner.sim.time === lastPostedTime) return;
+  dirty = false;
+  lastPostedTime = runner.sim.time;
   const frame = packFrame(runner.sim.state, runner.sim.time, runner.achievedWarp);
   scope.postMessage({ type: 'frame', frame }, frameTransferables(frame));
 }, TICK_MS);
 ```
 
-Collision events are not used until M5. `Simulation` already caps nothing, so drain them each tick to keep memory bounded: add `runner.sim.drainEvents();` after `runner.tick(realDt);`.
+Collision events are not used until M5. `Simulation` caps nothing, so the worker drains them each tick to keep memory bounded. `SimRunner` sizes `dt` from the warp, with the scenario's `dt` as the maximum (`baseDt`), so `nominalTickS` must match the tick interval. While paused, no frames are posted; the client keeps showing the latest one.
 
 **Step 2:** `src/sim/client.ts`:
 

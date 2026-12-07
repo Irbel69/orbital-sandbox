@@ -32,6 +32,13 @@ describe('solarSystemScenario', () => {
       z: (earth.mass * earth.z + moon.mass * moon.z) / M,
     };
     expect(dist(com, emb)).toBeLessThan(1); // metres
+    const comV = {
+      x: (earth.mass * earth.vx + moon.mass * moon.vx) / M,
+      y: (earth.mass * earth.vy + moon.mass * moon.vy) / M,
+      z: (earth.mass * earth.vz + moon.mass * moon.vz) / M,
+    };
+    // Measured 3.6e-12 m/s: one ulp at the EMB's ~3e4 m/s. 1e-9 leaves a margin of about 275×.
+    expect(dist(comV, { x: emb.vx, y: emb.vy, z: emb.vz })).toBeLessThan(1e-9);
     const d = dist(earth, moon);
     expect(d).toBeGreaterThan(3.56e8);
     expect(d).toBeLessThan(4.07e8);

@@ -5,6 +5,7 @@ export interface RenderFrame {
   achievedWarp: number;
   count: number;
   ids: Uint32Array;
+  kinds: Uint8Array;
   radii: Float64Array;
   positions: Float64Array;
 }
@@ -19,7 +20,11 @@ export function alphaFor(now: number, prevAt: number, currAt: number): number {
   return Math.min(1, Math.max(0, (now - currAt) / (currAt - prevAt)));
 }
 
-/** Linear blend of positions between two frames, matched by id. Returns new arrays; inputs are untouched. */
+/**
+ * Linear blend of positions between two frames, matched by id. Bodies absent from `curr` are dropped;
+ * bodies new in `curr` use their latest position. Only `positions` is a new array: `ids`, `kinds` and
+ * `radii` are the same arrays as in `curr`. The inputs are not modified.
+ */
 export function interpolateFrames(prev: FrameSnapshot | null, curr: FrameSnapshot, alpha: number): RenderFrame {
   const positions = new Float64Array(curr.positions);
   let time = curr.time;
@@ -37,5 +42,5 @@ export function interpolateFrames(prev: FrameSnapshot | null, curr: FrameSnapsho
       }
     }
   }
-  return { time, achievedWarp: curr.achievedWarp, count: curr.count, ids: curr.ids, radii: curr.radii, positions };
+  return { time, achievedWarp: curr.achievedWarp, count: curr.count, ids: curr.ids, kinds: curr.kinds, radii: curr.radii, positions };
 }
