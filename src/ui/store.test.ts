@@ -180,6 +180,25 @@ describe('sim store', () => {
     expect(s.focusId).toBe(2);
   });
 
+  it('places a body relative to the focus: start, aim, commit; a reload cancels', () => {
+    const store = loadedStore();
+    expect(store.getState().placement).toEqual({ mode: 'idle' });
+    store.getState().startPlacement('rocky-planet');
+    expect(store.getState().placement).toEqual({ mode: 'placing', template: 'rocky-planet', refId: 2, ghost: null });
+    store.getState().placementEvent({ type: 'move', point: [1, 2, 0], metresPerPx: 1 });
+    expect(store.getState().placementEvent({ type: 'circular' })).toEqual({
+      template: 'rocky-planet', refId: 2, position: [1, 2, 0], velocity: 'circular',
+    });
+    expect(store.getState().placement.mode).toBe('idle');
+
+    store.getState().startPlacement('moon');
+    store.getState().cancelPlacement();
+    expect(store.getState().placement.mode).toBe('idle');
+    store.getState().startPlacement('moon');
+    store.getState().loaded([info(1, 'Sun')], 1);
+    expect(store.getState().placement.mode).toBe('idle');
+  });
+
   it('keeps the first error', () => {
     const store = createSimStore();
     store.getState().setError('a');

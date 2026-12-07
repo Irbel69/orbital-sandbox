@@ -1,8 +1,10 @@
 /** What a keyboard shortcut does. */
-export type KeyAction = 'pause' | 'slower' | 'faster' | 'labels' | 'trails' | 'scale';
+export type KeyAction = 'pause' | 'slower' | 'faster' | 'labels' | 'trails' | 'scale' | 'circular' | 'cancel';
 
 const ACTIONS: Readonly<Record<string, KeyAction>> = {
   ' ': 'pause', ',': 'slower', '<': 'slower', '.': 'faster', '>': 'faster', l: 'labels', t: 'trails', r: 'scale',
+  // While placing a body: commit a circular orbit, or cancel.
+  c: 'circular', Escape: 'cancel',
 };
 /** Held down, these step again; the toggles would flicker. */
 const REPEATS: ReadonlySet<KeyAction> = new Set(['slower', 'faster']);

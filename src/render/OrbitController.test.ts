@@ -26,10 +26,43 @@ function setup(captureFails: (id: number) => boolean = () => false) {
   c.maxDistance = 1e6;
   const fire = (type: string, pointerId: number, x: number, y = 0) =>
     handlers.get(type)?.({ pointerId, clientX: x, clientY: y, button: 0, preventDefault: () => {} });
-  return { c, fire, onClick, onZoom };
+  const wheel = (deltaY: number) => handlers.get('wheel')?.({ deltaY, preventDefault: () => {} });
+  return { c, fire, onClick, onZoom, wheel };
 }
 
 describe('OrbitController pointers', () => {
+  it('with pointer gestures off (placing a body), neither rotates nor clicks, but the wheel still zooms', () => {
+    const { c, fire, onClick, onZoom, wheel } = setup();
+    c.pointerGestures = false;
+    const az = c.azimuth;
+    fire('pointerdown', 1, 10);
+    fire('pointermove', 1, 80);
+    fire('pointerup', 1, 80);
+    fire('pointerdown', 1, 10);
+    fire('pointerup', 1, 10);
+    expect(c.azimuth).toBe(az);
+    expect(onClick).not.toHaveBeenCalled();
+    wheel(100);
+    expect(onZoom).toHaveBeenCalledTimes(1);
+    expect(c.distance).toBeGreaterThan(1000);
+    // Back on: a tap is a click again.
+    c.pointerGestures = true;
+    fire('pointerdown', 1, 10);
+    fire('pointerup', 1, 10);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('turning pointer gestures off mid-drag ends the drag', () => {
+    const { c, fire, onClick } = setup();
+    fire('pointerdown', 1, 10);
+    c.pointerGestures = false;
+    const az = c.azimuth;
+    fire('pointermove', 1, 80);
+    fire('pointerup', 1, 80);
+    expect(c.azimuth).toBe(az);
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
   it('a tap is a click; a drag rotates and is not', () => {
     const { c, fire, onClick } = setup();
     fire('pointerdown', 1, 10);

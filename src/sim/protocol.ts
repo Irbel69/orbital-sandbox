@@ -67,13 +67,19 @@ export type ToWorker =
    * Creates a body from a template at `position` (m). 'circular' puts it on a circular orbit around the
    * dominant body there (see `dominantBodyAt`, `circularVelocity`). Answered by `bodyAdded`.
    * An unknown template or a non-finite value is an error that stops the simulation ("addBody: …").
+   * With `relativeTo`, `position` and a `velocity` vector are relative to that body's state when the command
+   * arrives (so time may run while the user aims); a `relativeTo` that no longer exists ignores the command.
    */
-  | { type: 'addBody'; template: TemplateId; position: Vec3; velocity: Vec3 | 'circular' }
+  | { type: 'addBody'; template: TemplateId; position: Vec3; velocity: Vec3 | 'circular'; relativeTo?: number }
   /**
    * Predicts the path of the body `addBody` would create, without creating it. Always answered by
-   * `prediction`; invalid input gets an empty one (not an error). Does not force a frame.
+   * `prediction`; invalid input (or a `relativeTo` that is gone) gets an empty one (not an error). Does not
+   * force a frame. `relativeTo` as for addBody; the answer is then relative to that body too.
    */
-  | { type: 'predict'; requestId: number; template: TemplateId; position: Vec3; velocity: Vec3 | 'circular' };
+  | {
+    type: 'predict'; requestId: number; template: TemplateId; position: Vec3; velocity: Vec3 | 'circular';
+    relativeTo?: number;
+  };
 
 export interface LoadedMessage {
   type: 'loaded';
@@ -98,10 +104,13 @@ export type FromWorker =
    * (x, y, z per point, m; transferred) and the id of the body it hits, or null. On an impact the last
    * point is the position at first contact. Empty points: invalid input (velocity [0, 0, 0]), no scenario,
    * or `tooExpensive` (too many massive bodies to predict within the worker's work budget).
+   * `centerVelocity` is the velocity of the dominant body at the position ([0, 0, 0] if none or invalid),
+   * so the UI can measure a drag against the circular speed there. With `relativeTo`, `velocity`,
+   * `centerVelocity` and `points` are relative to that body's state at the time of the prediction.
    */
   | {
-    type: 'prediction'; requestId: number; velocity: Vec3; points: Float64Array; impactId: number | null;
-    tooExpensive: boolean;
+    type: 'prediction'; requestId: number; velocity: Vec3; centerVelocity: Vec3; points: Float64Array;
+    impactId: number | null; tooExpensive: boolean;
   }
   /** Merges since the last tick; posted only when there are any. */
   | { type: 'collisions'; events: CollisionInfo[] }

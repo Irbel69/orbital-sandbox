@@ -20,6 +20,7 @@ export class OrbitController {
   private moved = 0;
   /** Set while two pointers are down: the spread and distance when the pinch began. */
   private pinch: { spread: number; distance: number } | null = null;
+  private gestures = true;
 
   constructor(
     private readonly el: HTMLElement,
@@ -34,6 +35,23 @@ export class OrbitController {
     el.addEventListener('lostpointercapture', this.onCancel);
     el.addEventListener('wheel', this.onWheel, { passive: false });
     el.addEventListener('contextmenu', this.onContextMenu);
+  }
+
+  /**
+   * Rotation, pinch and click (focus) by pointer; on by default. Off while the pointer places a body:
+   * turning it off forgets the pointers that are down (no rotation, no click). The wheel always zooms.
+   */
+  set pointerGestures(on: boolean) {
+    this.gestures = on;
+    if (!on) {
+      this.pointers.clear();
+      this.dragId = null;
+      this.pinch = null;
+    }
+  }
+
+  get pointerGestures(): boolean {
+    return this.gestures;
   }
 
   applyTo(camera: PerspectiveCamera): void {
@@ -54,7 +72,7 @@ export class OrbitController {
 
   private onDown = (e: PointerEvent): void => {
     // Primary button (every touch is one) and at most two pointers: one rotates, two pinch to zoom.
-    if (e.button !== 0 || this.pointers.size >= 2 || this.pointers.has(e.pointerId)) return;
+    if (!this.gestures || e.button !== 0 || this.pointers.size >= 2 || this.pointers.has(e.pointerId)) return;
     try {
       this.el.setPointerCapture(e.pointerId);
     } catch {

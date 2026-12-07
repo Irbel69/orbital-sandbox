@@ -6,6 +6,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { RenderFrame } from '../sim/interpolate';
 import type { BodyInfo, CollisionInfo } from '../sim/protocol';
+import { rayPlaneZ } from '../ui/placement';
 import { createBodyVisual, type BodyVisual } from './bodyVisual';
 import { displayRadius, logLerp, smoothstep, worldPerPixel } from './cameraMath';
 import { declutter, type LabelCandidate } from './declutter';
@@ -60,6 +61,12 @@ const PREDICTION_COLOR = 0x4fd8ff;
 const IMPACT_MARKER_COLOR = new THREE.Color(1, 0.12, 0.08);
 /** Diameter of the red impact marker at the end of a prediction that hits a body (CSS px). */
 const IMPACT_MARKER_PX = 14;
+/** Opacity of the ghost of a body being placed. */
+const GHOST_OPACITY = 0.45;
+/** The placement plane is not hit further than this many camera distances away (near its horizon). */
+const PLANE_MAX_DISTANCE = 1000;
+/** A body added but not in any frame after this long (ms) is taken as gone (merged at once). */
+const PENDING_MS = 1000;
 
 interface Label {
   object: CSS2DObject;
@@ -155,6 +162,17 @@ export class SceneView {
   private readonly predictionLine: THREE.Line<THREE.BufferGeometry, THREE.LineDashedMaterial>;
   private readonly impactMarker: THREE.Sprite;
   private prediction: Prediction | null = null;
+  /** The body being placed, drawn translucent at an offset from its reference body. */
+  private readonly ghost: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
+  private ghostSpec: { refId: number | null; offset: Vec3; radius: number } | null = null;
+  /** The frame last rendered: reference positions for the placement plane. */
+  private lastFrame: RenderFrame | null = null;
+  /**
+   * Bodies added by `addBody` that no frame has shown yet, with the wall time (ms) they were added:
+   * `bodyAdded` arrives before the first frame that contains the body, and focusing it at once must not
+   * count as "the focused body vanished" (the fallback would fly to the star).
+   */
+  private readonly pendingSince = new Map<number, number>();
   private readonly resizeObserver: ResizeObserver;
   /** Matches the current devicePixelRatio; replaced on every change (moving to another monitor, zoom). */
   private dprQuery: MediaQueryList | null = null;
@@ -194,7 +212,11 @@ export class SceneView {
     }));
     this.impactMarker.visible = false;
     this.impactMarker.renderOrder = 2;
-    this.scene.add(this.debris, this.predictionLine, this.impactMarker);
+    this.ghost = new THREE.Mesh(this.sphere, new THREE.MeshBasicMaterial({
+      transparent: true, opacity: GHOST_OPACITY, depthWrite: false,
+    }));
+    this.ghost.visible = false;
+    this.scene.add(this.debris, this.predictionLine, this.impactMarker, this.ghost);
     // Overlay above the canvas. Its root lets the pointer through (styles.css); only the labels catch it.
     this.labelRenderer.domElement.className = 'label-layer';
     canvas.after(this.labelRenderer.domElement);
@@ -219,7 +241,10 @@ export class SceneView {
     this.requestSky();
     this.clearFlashes();
     this.setPrediction(null);
+    this.setGhost(null);
+    this.lastFrame = null;
     for (const b of bodies) this.addBody(b);
+    this.pendingSince.clear(); // a scenario's bodies are in its first frame
   }
 
   /**
@@ -233,6 +258,7 @@ export class SceneView {
     this.scene.add(visual.group);
     this.visuals.set(b.id, visual);
     this.infos.set(b.id, b);
+    this.pendingSince.set(b.id, performance.now());
     this.labels.set(b.id, this.createLabel(b, visual.group));
     if (!b.star) {
       const trail = new TrailLine(b.color);
@@ -356,6 +382,52 @@ export class SceneView {
     this.onFocusChange?.(id, auto);
   }
 
+  /** Camera rotation and click-to-focus by pointer (off while placing a body; the wheel always zooms). */
+  set pointerGestures(on: boolean) {
+    this.controller.pointerGestures = on;
+  }
+
+  /**
+   * Where the pointer at (clientX, clientY) meets the placement plane: the plane through body `refId`
+   * (the world origin when null) parallel to the ecliptic. Returns the point relative to that body (m,
+   * float64) and the metres per pixel there, or null if the ray misses the plane (parallel, behind the
+   * camera, beyond PLANE_MAX_DISTANCE camera distances) or the body is not in the last frame.
+   */
+  planePoint(clientX: number, clientY: number, refId: number | null): { point: Vec3; metresPerPx: number } | null {
+    const ref = this.refPosition(refId);
+    if (!ref) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    const nx = ((clientX - rect.left) / (rect.width || 1)) * 2 - 1;
+    const ny = 1 - ((clientY - rect.top) / (rect.height || 1)) * 2;
+    // The ray direction in camera space, rotated to world: no subtraction of large numbers, so it is exact
+    // even far from the origin.
+    const tanY = Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
+    const d = new THREE.Vector3(nx * tanY * this.camera.aspect, ny * tanY, -1).applyQuaternion(this.camera.quaternion);
+    const cam = this.camera.position;
+    const o = this.origin;
+    const from: Vec3 = [cam.x + o[0] - ref[0], cam.y + o[1] - ref[1], cam.z + o[2] - ref[2]];
+    const point = rayPlaneZ(from, [d.x, d.y, d.z], 0, PLANE_MAX_DISTANCE * this.controller.distance);
+    if (!point) return null;
+    return { point, metresPerPx: this.metresPerPxAt(refId, point) ?? 1 };
+  }
+
+  /** Metres per screen pixel at `offset` from body `refId`, or null if that body is not in the last frame. */
+  metresPerPxAt(refId: number | null, offset: Vec3): number | null {
+    const ref = this.refPosition(refId);
+    if (!ref) return null;
+    const o = this.origin;
+    const cam = this.camera.position;
+    const distance = Math.hypot(ref[0] + offset[0] - o[0] - cam.x, ref[1] + offset[1] - o[1] - cam.y, ref[2] + offset[2] - o[2] - cam.z);
+    return worldPerPixel(distance, THREE.MathUtils.degToRad(this.camera.fov), this.canvas.clientHeight || 1);
+  }
+
+  /** Shows a translucent body of `radius` (m) and `color` at `offset` from body `refId`; null hides it. */
+  setGhost(g: { refId: number | null; offset: Vec3; radius: number; color: string } | null): void {
+    this.ghostSpec = g && { refId: g.refId, offset: g.offset, radius: g.radius };
+    if (g) this.ghost.material.color.set(g.color);
+    else this.ghost.visible = false;
+  }
+
   focusName(): string {
     return this.focusId === null ? '' : (this.infos.get(this.focusId)?.name ?? '');
   }
@@ -366,8 +438,12 @@ export class SceneView {
     for (let i = 0; i < frame.count; i++) index.set(frame.ids[i], i);
     const p = frame.positions;
 
-    // The focused body vanished (merged or removed): fly to the largest body left.
-    if (this.focusId !== null && !index.has(this.focusId)) {
+    for (const [id, since] of this.pendingSince) {
+      if (index.has(id) || now - since > PENDING_MS) this.pendingSince.delete(id);
+    }
+    // The focused body vanished (merged or removed): fly to the largest body left. A body just added is not
+    // in the frames yet: wait for it.
+    if (this.focusId !== null && !index.has(this.focusId) && !this.pendingSince.has(this.focusId)) {
       const next = fallbackFocus(frame, (id) => this.infos.has(id));
       if (next !== null) this.focusOn(next, true);
     }
@@ -419,6 +495,8 @@ export class SceneView {
     this.updateDebris(frame, origin);
     this.updateFlashes(origin, now, fovY, heightPx);
     this.updatePrediction(frame, origin, fovY, heightPx);
+    this.lastFrame = frame;
+    this.updateGhost(origin, fovY, heightPx);
     this.composer.render();
     this.updateLabels();
     this.labelRenderer.render(this.scene, this.camera);
@@ -450,6 +528,7 @@ export class SceneView {
     this.predictionLine.geometry.dispose();
     this.predictionLine.material.dispose();
     this.impactMarker.material.dispose();
+    this.ghost.material.dispose();
     this.glowTexture.dispose();
     this.sphere.dispose();
     this.sky.geometry.dispose();
@@ -615,6 +694,31 @@ export class SceneView {
       const size = IMPACT_MARKER_PX * worldPerPixel(marker.position.distanceTo(this.camera.position), fovY, heightPx);
       marker.scale.set(size, size, 1);
     }
+  }
+
+  /** Places the ghost at its reference body plus the offset, at the displayed radius. */
+  private updateGhost(origin: Vec3, fovY: number, heightPx: number): void {
+    const g = this.ghostSpec;
+    const ref = g ? this.refPosition(g.refId) : null;
+    if (!g || !ref) {
+      this.ghost.visible = false;
+      return;
+    }
+    this.ghost.position.set(ref[0] + g.offset[0] - origin[0], ref[1] + g.offset[1] - origin[1], ref[2] + g.offset[2] - origin[2]);
+    const distance = this.ghost.position.distanceTo(this.camera.position);
+    this.ghost.scale.setScalar(
+      this.scale === 'real' ? g.radius : displayRadius(g.radius, distance, fovY, heightPx, MIN_RADIUS_PX),
+    );
+    this.ghost.visible = true;
+  }
+
+  /** World position (m) of body `refId` in the last rendered frame; the world origin for null; null if absent. */
+  private refPosition(refId: number | null): Vec3 | null {
+    if (refId === null) return [0, 0, 0];
+    const f = this.lastFrame;
+    const i = this.index.get(refId);
+    if (!f || i === undefined) return null;
+    return [f.positions[3 * i], f.positions[3 * i + 1], f.positions[3 * i + 2]];
   }
 
   private disposeFlash(f: Flash): void {

@@ -4,7 +4,9 @@ import { DAY } from '../physics/constants';
 import type { ScaleMode, TrailFrame } from '../render/SceneView';
 import type { HierarchyEntry, InspectData } from '../sim/inspect';
 import type { BodyInfo } from '../sim/protocol';
+import type { TemplateId } from '../scenarios/templates';
 import { nextWarp } from './format';
+import { IDLE, placementStep, type Commit, type Placement, type PlacementEvent } from './placement';
 import { acceptSample, smoothAchieved, snapWarp } from './warp';
 
 export const INITIAL_WARP = DAY;
@@ -42,6 +44,8 @@ export interface SimState {
   /** Live data for the selected body, or null until it arrives. */
   inspect: InspectData | null;
   error: string | null;
+  /** Placing a new body (see placement.ts). */
+  placement: Placement;
 
   setWarp(warp: number): void;
   stepWarp(dir: 1 | -1): void;
@@ -75,6 +79,11 @@ export interface SimState {
   bodyRemoved(id: number): void;
   /** A body created in the running simulation: listed with the others (the hierarchy follows from the worker). */
   bodyAdded(info: BodyInfo): void;
+  /** Feeds the placement state machine; returns the body to create if the event commits one. */
+  placementEvent(ev: PlacementEvent): Commit | null;
+  /** Starts placing a body from `template`, relative to the focused body. */
+  startPlacement(template: TemplateId): void;
+  cancelPlacement(): void;
   /** Keeps the first error: later ones are usually consequences. */
   setError(message: string): void;
 }
@@ -101,6 +110,7 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     hierarchy: [],
     inspect: null,
     error: null,
+    placement: IDLE,
 
     setWarp: (warp) => {
       const w = snapWarp(warp);
@@ -130,6 +140,7 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
         selectedId: focusId,
         hierarchy: [],
         inspect: null,
+        placement: IDLE,
       }),
     focus: (id, auto = false) => {
       const s = get();
@@ -154,6 +165,17 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
         hierarchy: s.hierarchy.filter(([b]) => b !== id),
         ...(s.selectedId === id ? { selectedId: null, inspect: null } : {}),
       })),
+    placementEvent: (ev) => {
+      const { state, commit } = placementStep(get().placement, ev);
+      if (state !== get().placement) set({ placement: state });
+      return commit;
+    },
+    startPlacement: (template) => {
+      get().placementEvent({ type: 'start', template, refId: get().focusId });
+    },
+    cancelPlacement: () => {
+      get().placementEvent({ type: 'cancel' });
+    },
     bodyAdded: (info) => set((s) => ({ bodies: new Map(s.bodies).set(info.id, info) })),
     setError: (message) => {
       if (get().error === null) set({ error: message });

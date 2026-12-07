@@ -14,6 +14,8 @@ describe('keyAction', () => {
     for (const k of ['l', 'L']) expect(key(k)).toBe('labels');
     for (const k of ['t', 'T']) expect(key(k)).toBe('trails');
     for (const k of ['r', 'R']) expect(key(k)).toBe('scale');
+    for (const k of ['c', 'C']) expect(key(k)).toBe('circular');
+    expect(key('Escape')).toBe('cancel');
     expect(key('x')).toBeNull();
     expect(key('Enter')).toBeNull();
   });

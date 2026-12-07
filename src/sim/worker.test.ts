@@ -228,17 +228,68 @@ describe('worker commands', () => {
       ['moon', [1e12, 0, 0], [0, 0, -Infinity]],
       ['moon', [1e12, 0, 0], null],
     ];
+    send({ type: 'predict', requestId: 9, template: 'moon', position: [1e8, 0, 0], velocity: 'circular', relativeTo: NaN });
+    expect(ofType(take(), 'prediction')[0]).toMatchObject({ requestId: 9, points: new Float64Array(0) });
     bad.forEach(([template, position, velocity], k) => {
       send({ type: 'predict', requestId: 10 + k, template, position, velocity } as never);
       const msgs = take();
       expect(ofType(msgs, 'error')).toEqual([]);
       expect(ofType(msgs, 'prediction')).toEqual([
-        { type: 'prediction', requestId: 10 + k, velocity: [0, 0, 0], points: new Float64Array(0), impactId: null, tooExpensive: false },
+        {
+          type: 'prediction', requestId: 10 + k, velocity: [0, 0, 0], centerVelocity: [0, 0, 0],
+          points: new Float64Array(0), impactId: null, tooExpensive: false,
+        },
       ]);
     });
     // Still alive: a valid prediction works.
     send({ type: 'predict', requestId: 20, template: 'moon', position: [earth[0] + 1e8, earth[1], earth[2]], velocity: 'circular' });
     expect(ofType(take(), 'prediction')[0].points.length).toBeGreaterThan(0);
+  });
+
+  it('resolves positions and velocities relative to a body (relativeTo), and answers relative to it', async () => {
+    const { send, take, id, earth } = await solar();
+    const offset: [number, number, number] = [1e8, 0, 0];
+    send({ type: 'predict', requestId: 1, template: 'moon', position: [earth[0] + 1e8, earth[1], earth[2]], velocity: 'circular' });
+    const abs = ofType(take(), 'prediction')[0];
+    // Absolute: the dominant body there is Earth, so centerVelocity is Earth's (about 30 km/s).
+    expect(Math.hypot(...abs.centerVelocity)).toBeGreaterThan(2.9e4);
+    const vEarth = abs.centerVelocity;
+
+    send({ type: 'predict', requestId: 2, template: 'moon', position: offset, velocity: 'circular', relativeTo: id('Earth') });
+    const rel = ofType(take(), 'prediction')[0];
+    expect(rel.centerVelocity).toEqual([0, 0, 0]);
+    // The same orbit, seen from Earth: velocity and path shifted by Earth's state (rounding of the shift only).
+    for (let k = 0; k < 3; k++) {
+      expect(rel.velocity[k]).toBeCloseTo(abs.velocity[k] - vEarth[k], 6);
+      expect(rel.points[k]).toBeCloseTo(offset[k], 0);
+    }
+    expect(rel.points.length).toBe(abs.points.length);
+    const n = rel.points.length;
+    expect(rel.points[n - 3]).toBeCloseTo(abs.points[n - 3] - earth[0], 0);
+    // A circular orbit of radius 1e8 m around Earth: about 2 km/s relative to it.
+    expect(Math.hypot(...rel.velocity)).toBeCloseTo(Math.sqrt((3.986004418e14 + 4.9028e12) / 1e8), 0);
+
+    // addBody relative to Earth, with that relative velocity: a circular orbit around Earth at 1e8 m.
+    send({ type: 'addBody', template: 'moon', position: offset, velocity: rel.velocity, relativeTo: id('Earth') });
+    const added = ofType(take(), 'bodyAdded')[0].info.id;
+    send({ type: 'select', id: added });
+    const data = ofType(take(), 'inspect')[0].data!;
+    expect(data.parentId).toBe(id('Earth'));
+    expect(data.distanceToParent / 1e8).toBeCloseTo(1, 9);
+    expect(data.elements!.e).toBeLessThan(1e-9);
+
+    // A reference body that is gone: predict answers empty, addBody is ignored (like any stale id).
+    send({ type: 'removeBody', id: id('Mars') });
+    take();
+    send({ type: 'predict', requestId: 3, template: 'moon', position: offset, velocity: 'circular', relativeTo: id('Mars') });
+    expect(ofType(take(), 'prediction')[0]).toMatchObject({ requestId: 3, points: new Float64Array(0) });
+    send({ type: 'addBody', template: 'moon', position: offset, velocity: 'circular', relativeTo: id('Mars') });
+    const msgs = take();
+    expect(ofType(msgs, 'bodyAdded')).toEqual([]);
+    expect(ofType(msgs, 'error')).toEqual([]);
+    // An invalid one is an error for addBody.
+    send({ type: 'addBody', template: 'moon', position: offset, velocity: 'circular', relativeTo: 1.5 });
+    expect(ofType(take(), 'error')[0].message).toMatch(/^addBody: relativeTo/);
   });
 
   it('does not force a frame for a predict', async () => {

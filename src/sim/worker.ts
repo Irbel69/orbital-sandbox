@@ -45,13 +45,22 @@ interface CreateRequest {
   template: BodyTemplate;
   position: Vec3;
   velocity: Vec3 | 'circular';
+  relativeTo: number | undefined;
+}
+
+/** A reference body's state (position, velocity), or zeros for none. */
+interface RefState {
+  p: Vec3;
+  v: Vec3;
 }
 
 const isFiniteVec3 = (v: unknown): v is Vec3 =>
   Array.isArray(v) && v.length === 3 && v.every((c) => typeof c === 'number' && Number.isFinite(c));
 
 /** Checks the template id, the position and the velocity of addBody/predict; throws RangeError naming the field. */
-function checkCreate(msg: { template: unknown; position: unknown; velocity: unknown }): CreateRequest {
+function checkCreate(
+  msg: { template: unknown; position: unknown; velocity: unknown; relativeTo?: unknown },
+): CreateRequest {
   const template = templateById(String(msg.template));
   if (!template) throw new RangeError(`unknown template ${JSON.stringify(msg.template)}`);
   if (!isFiniteVec3(msg.position)) throw new RangeError(`position must be 3 finite numbers, got ${JSON.stringify(msg.position)}`);
@@ -59,8 +68,33 @@ function checkCreate(msg: { template: unknown; position: unknown; velocity: unkn
   if (velocity !== 'circular' && !isFiniteVec3(velocity)) {
     throw new RangeError(`velocity must be 'circular' or 3 finite numbers, got ${JSON.stringify(velocity)}`);
   }
-  return { template, position: msg.position, velocity };
+  const { relativeTo } = msg;
+  if (relativeTo !== undefined && !Number.isInteger(relativeTo)) {
+    throw new RangeError(`relativeTo must be a body id, got ${JSON.stringify(relativeTo)}`);
+  }
+  return { template, position: msg.position, velocity, relativeTo: relativeTo as number | undefined };
 }
+
+/** The state of `req.relativeTo` (zeros without one), or null if that body is gone. */
+function refState(s: BodyState, req: CreateRequest): RefState | null {
+  if (req.relativeTo === undefined) return { p: [0, 0, 0], v: [0, 0, 0] };
+  const r = s.indexOf(req.relativeTo);
+  if (r < 0) return null;
+  return { p: [s.x[r], s.y[r], s.z[r]], v: [s.vx[r], s.vy[r], s.vz[r]] };
+}
+
+/** The request in absolute coordinates: position and a velocity vector shifted by the reference state. */
+function toAbsolute(req: CreateRequest, ref: RefState): CreateRequest {
+  const { position: p, velocity: v } = req;
+  return {
+    ...req,
+    position: [p[0] + ref.p[0], p[1] + ref.p[1], p[2] + ref.p[2]],
+    velocity: v === 'circular' ? v : [v[0] + ref.v[0], v[1] + ref.v[1], v[2] + ref.v[2]],
+    relativeTo: undefined,
+  };
+}
+
+const minus = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 
 /**
  * The new body's velocity: as given, or circular around `center` (the dominant body at its position, from
@@ -87,8 +121,10 @@ function periodAround(s: BodyState, req: CreateRequest, v: Vec3, center: number 
 }
 
 /** An empty answer to predict: no scenario, invalid input, or too expensive. */
-function emptyPrediction(requestId: number, velocity: Vec3, tooExpensive: boolean): void {
-  scope.postMessage({ type: 'prediction', requestId, velocity, points: new Float64Array(0), impactId: null, tooExpensive });
+function emptyPrediction(requestId: number, velocity: Vec3, centerVelocity: Vec3, tooExpensive: boolean): void {
+  scope.postMessage({
+    type: 'prediction', requestId, velocity, centerVelocity, points: new Float64Array(0), impactId: null, tooExpensive,
+  });
 }
 
 /** Reports an error to the main thread and stops the simulation, so a broken state is not stepped again. */
@@ -173,6 +209,10 @@ function handle(msg: ToWorker): void {
       }
       if (!runner) break;
       const s = runner.sim.state;
+      const ref = refState(s, req);
+      // The reference body is gone (merged, deleted) since the command was sent: ignore it, like a stale id.
+      if (!ref) break;
+      req = toAbsolute(req, ref);
       const { template: t, position: p } = req;
       const center = dominantBodyAt(s, publisher.parents, p[0], p[1], p[2]);
       const v = resolveVelocity(s, req, center);
@@ -195,24 +235,28 @@ function handle(msg: ToWorker): void {
       try {
         req = checkCreate(msg);
       } catch {
-        emptyPrediction(msg.requestId, [0, 0, 0], false);
+        emptyPrediction(msg.requestId, [0, 0, 0], [0, 0, 0], false);
         break;
       }
       const given: Vec3 = req.velocity === 'circular' ? [0, 0, 0] : req.velocity;
-      if (!runner) {
-        emptyPrediction(msg.requestId, given, false);
+      const ref = runner ? refState(runner.sim.state, req) : null;
+      if (!runner || !ref) {
+        emptyPrediction(msg.requestId, given, [0, 0, 0], false);
         break;
       }
       const { sim } = runner;
       const s = sim.state;
+      req = toAbsolute(req, ref);
       const p = req.position, t = req.template;
       const center = dominantBodyAt(s, publisher.parents, p[0], p[1], p[2]);
       const v = resolveVelocity(s, req, center);
+      const c = center === null ? -1 : s.indexOf(center);
+      const centerVelocity: Vec3 = c < 0 ? [0, 0, 0] : [s.vx[c], s.vy[c], s.vz[c]];
       let massive = 0;
       for (let i = 0; i < s.count; i++) if (s.kind[i] === Kind.Massive) massive++;
       const settings = predictionSettings({ period: periodAround(s, req, v, center), baseDt, massiveCount: massive });
       if (settings.tooExpensive) {
-        emptyPrediction(msg.requestId, v, true);
+        emptyPrediction(msg.requestId, minus(v, ref.v), minus(centerVelocity, ref.v), true);
         break;
       }
       const { points, impactId } = predictTrajectory(
@@ -220,8 +264,19 @@ function handle(msg: ToWorker): void {
         { x: p[0], y: p[1], z: p[2], vx: v[0], vy: v[1], vz: v[2], mass: t.mass, radius: t.radius },
         { dt: settings.dt, steps: settings.steps, sampleEvery: settings.sampleEvery, softening: sim.softening },
       );
+      // Relative to the reference body's state now (a no-op without one).
+      if (msg.relativeTo !== undefined) {
+        for (let i = 0; i < points.length; i += 3) {
+          points[i] -= ref.p[0];
+          points[i + 1] -= ref.p[1];
+          points[i + 2] -= ref.p[2];
+        }
+      }
       scope.postMessage(
-        { type: 'prediction', requestId: msg.requestId, velocity: v, points, impactId, tooExpensive: false },
+        {
+          type: 'prediction', requestId: msg.requestId, velocity: minus(v, ref.v), centerVelocity: minus(centerVelocity, ref.v),
+          points, impactId, tooExpensive: false,
+        },
         [points.buffer],
       );
       break;

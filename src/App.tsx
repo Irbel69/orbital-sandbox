@@ -6,6 +6,7 @@ import { BodyTree } from './ui/BodyTree';
 import { Hud } from './ui/Hud';
 import { Inspector, type BodyEdit } from './ui/Inspector';
 import { keyAction, type KeyAction } from './ui/keys';
+import { attachPlacement, type PlacementInput } from './ui/placementInput';
 import { simStore, useSim, type Display, type SimState } from './ui/store';
 import { TimeBar } from './ui/TimeBar';
 
@@ -32,13 +33,14 @@ function frameHas(frame: FrameSnapshot | null, id: number): boolean {
   return frame !== null && frame.ids.includes(id);
 }
 
-const KEY_HANDLERS: Record<KeyAction, (s: SimState) => void> = {
+const KEY_HANDLERS: Record<Exclude<KeyAction, 'circular'>, (s: SimState) => void> = {
   pause: (s) => s.togglePause(),
   slower: (s) => s.stepWarp(-1),
   faster: (s) => s.stepWarp(1),
   labels: (s) => s.toggleLabels(),
   trails: (s) => s.cycleTrails(),
   scale: (s) => s.toggleScale(),
+  cancel: (s) => s.cancelPlacement(),
 };
 
 /**
@@ -49,6 +51,7 @@ const KEY_HANDLERS: Record<KeyAction, (s: SimState) => void> = {
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const clientRef = useRef<SimClient | null>(null);
+  const placementRef = useRef<PlacementInput | null>(null);
   const [webgl] = useState(hasWebGL2);
   const storeError = useSim((s) => s.error);
   const error = webgl ? storeError : NO_WEBGL;
@@ -97,10 +100,17 @@ export function App() {
     client.onBodyRemoved = (id) => {
       if (!disposed) store.getState().bodyRemoved(id);
     };
+    const placement = attachPlacement(canvas, view, client, store);
+    placementRef.current = placement;
+    client.onPrediction = (msg) => {
+      if (!disposed) placement.onPrediction(msg);
+    };
     client.onBodyAdded = (info) => {
       if (disposed) return;
       view.addBody(info);
       store.getState().bodyAdded(info);
+      // Only the placement creates bodies: select the new one and fly to it.
+      store.getState().focus(info.id);
     };
     client.onCollisions = (events) => {
       if (!disposed) view.addCollisions(events, performance.now());
@@ -151,6 +161,8 @@ export function App() {
       cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(hudTimer);
+      placement.dispose();
+      placementRef.current = null;
       client.dispose();
       view.dispose();
       clientRef.current = null;
@@ -171,7 +183,8 @@ export function App() {
         if (target?.closest('button, summary, a')) return;
         e.preventDefault();
       }
-      KEY_HANDLERS[action](simStore.getState());
+      if (action === 'circular') placementRef.current?.circular();
+      else KEY_HANDLERS[action](simStore.getState());
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
