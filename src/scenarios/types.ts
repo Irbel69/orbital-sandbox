@@ -1,0 +1,21 @@
+import type { BodyInit } from '../physics/state';
+
+export type ScenarioId = 'solar-system';
+
+export interface ScenarioBody extends BodyInit {
+  name: string;
+  /** CSS colour used until textures arrive (M3). */
+  color: string;
+  /** Emits light and is drawn unlit. */
+  star?: boolean;
+}
+
+export interface Scenario {
+  id: ScenarioId;
+  name: string;
+  /** Fixed integration step (s). */
+  dt: number;
+  softening?: number;
+  bodies: ScenarioBody[];
+  initialView: { focus: string; distance: number };
+}
