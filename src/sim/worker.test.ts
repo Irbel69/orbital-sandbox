@@ -106,4 +106,96 @@ describe('worker commands', () => {
     send({ type: 'setBody', id: loaded.bodies[0].id, mass: -1 });
     expect(ofType(take(), 'error')).toHaveLength(1);
   });
+
+  /** Loads the Solar System paused and returns helpers. */
+  async function solar() {
+    const w = await startWorker();
+    w.send({ type: 'setPaused', paused: true });
+    w.send({ type: 'load', scenario: 'solar-system' });
+    const loaded = ofType(w.take(), 'loaded')[0];
+    const id = (name: string) => loaded.bodies.find((b) => b.name === name)!.id;
+    // Earth's position, from the first frame.
+    vi.advanceTimersByTime(20);
+    const frame = ofType(w.take(), 'frame')[0].frame;
+    const k = Array.from(frame.ids).indexOf(id('Earth'));
+    const earth: [number, number, number] = [frame.positions[3 * k], frame.positions[3 * k + 1], frame.positions[3 * k + 2]];
+    return { ...w, id, earth };
+  }
+
+  it('adds bodies from templates with unique names, on a circular orbit around the dominant body', async () => {
+    const { send, take, id, earth } = await solar();
+    const position: [number, number, number] = [earth[0] + 1e8, earth[1], earth[2]];
+    send({ type: 'addBody', template: 'moon', position, velocity: 'circular' });
+    const msgs = take();
+    const [added] = ofType(msgs, 'bodyAdded');
+    expect(added.info).toMatchObject({ name: 'Moon 1', style: 'Moon', star: false, color: '#bfbfbf', radius: 1.7374e6 });
+    expect(new Map(ofType(msgs, 'hierarchy')[0].entries).get(added.info.id)).toBe(id('Earth'));
+
+    send({ type: 'select', id: added.info.id });
+    const data = ofType(take(), 'inspect')[0].data!;
+    expect(data.parentId).toBe(id('Earth'));
+    expect(data.distanceToParent / 1e8).toBeCloseTo(1, 9);
+    // Exactly circular relative to Earth at the moment it is added (rounding only).
+    expect(data.elements!.e).toBeLessThan(1e-9);
+
+    send({ type: 'addBody', template: 'moon', position: [earth[0] - 1e8, earth[1], earth[2]], velocity: [0, 0, 0] });
+    expect(ofType(take(), 'bodyAdded')[0].info.name).toBe('Moon 2');
+    send({ type: 'addBody', template: 'red-dwarf', position: [50 * 1.496e11, 0, 0], velocity: [0, 0, 0] });
+    expect(ofType(take(), 'bodyAdded')[0].info).toMatchObject({ name: 'Red dwarf 1', star: true, style: undefined });
+  });
+
+  it('predicts a trajectory, echoing the request id and the resolved velocity, and reports an impact', async () => {
+    const { send, take, id, earth } = await solar();
+    const position: [number, number, number] = [earth[0] + 1e8, earth[1], earth[2]];
+    send({ type: 'predict', requestId: 7, template: 'asteroid', position, velocity: 'circular' });
+    const [circ] = ofType(take(), 'prediction');
+    expect(circ.requestId).toBe(7);
+    expect(circ.impactId).toBeNull();
+    expect(circ.points.length % 3).toBe(0);
+    expect(Array.from(circ.points.subarray(0, 3))).toEqual(position);
+    // Earth dominates there: two periods of 3.6 d at period/200, every step sampled, plus the start.
+    // (Around the Sun it would be the work-budget cap at ~4,760 steps, sampled every 8.)
+    expect(circ.points.length / 3).toBe(401);
+
+    // The same velocity with 50 km/s added straight at Earth: it hits Earth. (The 2 km/s circular speed
+    // left over gives an impact parameter of 1e8 · 2/50 = 4,000 km, inside Earth's radius.)
+    const v = circ.velocity;
+    send({ type: 'predict', requestId: 8, template: 'asteroid', position, velocity: [v[0] - 5e4, v[1], v[2]] });
+    const [hit] = ofType(take(), 'prediction');
+    expect(hit.requestId).toBe(8);
+    expect(hit.velocity).toEqual([v[0] - 5e4, v[1], v[2]]);
+    expect(hit.impactId).toBe(id('Earth'));
+    // A prediction adds nothing.
+    send({ type: 'select', id: id('Earth') });
+    expect(ofType(take(), 'bodyAdded')).toEqual([]);
+  });
+
+  it('publishes collisions with the impact site, once the bodies meet', async () => {
+    const { send, take, id, earth } = await solar();
+    const position: [number, number, number] = [earth[0] + 1e8, earth[1], earth[2]];
+    send({ type: 'predict', requestId: 1, template: 'asteroid', position, velocity: 'circular' });
+    const v = ofType(take(), 'prediction')[0].velocity;
+    send({ type: 'addBody', template: 'asteroid', position, velocity: [v[0] - 5e4, v[1], v[2]] });
+    const rock = ofType(take(), 'bodyAdded')[0].info.id;
+    send({ type: 'setPaused', paused: false });
+    let events: Extract<FromWorker, { type: 'collisions' }>['events'] = [];
+    for (let t = 0; t < 200 && events.length === 0; t++) {
+      vi.advanceTimersByTime(20);
+      events = ofType(take(), 'collisions').flatMap((m) => m.events);
+    }
+    expect(events).toHaveLength(1);
+    const [ev] = events;
+    expect(ev.survivorId).toBe(id('Earth'));
+    expect(ev.absorbedId).toBe(rock);
+    // About asteroid mass × (50 km/s)² / 2 ≈ 1.2e30 J.
+    expect(ev.energy).toBeGreaterThan(1e29);
+    // On Earth's surface, within a step's motion of where Earth was.
+    expect(Math.hypot(ev.x - earth[0], ev.y - earth[1], ev.z - earth[2])).toBeLessThan(1e9);
+  });
+
+  it('reports an unknown template as an error', async () => {
+    const { send, take } = await solar();
+    send({ type: 'addBody', template: 'nope' as never, position: [0, 0, 0], velocity: 'circular' });
+    expect(ofType(take(), 'error')).toHaveLength(1);
+  });
 });

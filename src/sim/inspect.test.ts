@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { AU, DAY, G } from '../physics/constants';
-import { computeParents } from '../physics/hill';
+import { computeParents, hillRadius } from '../physics/hill';
 import { BodyState, Kind, type BodyInit } from '../physics/state';
 import { solarSystemScenario } from '../scenarios/solarSystem';
-import { hierarchyOf, inspectBody, sameHierarchy, velocityForSpeed } from './inspect';
+import { circularVelocity, dominantBodyAt, hierarchyOf, inspectBody, sameHierarchy, velocityForSpeed } from './inspect';
 
 const M_SUN = 1.989e30;
 const M_EARTH = 5.972e24;
@@ -247,5 +247,107 @@ describe('velocityForSpeed', () => {
       expect(() => velocityForSpeed(s, parents, ids.get('Moon')!, bad)).toThrow(RangeError);
     }
     expect(() => velocityForSpeed(s, parents, 9999, 1)).toThrow(RangeError);
+  });
+});
+
+describe('dominantBodyAt', () => {
+  const pos = (s: BodyState, id: number): [number, number, number] => {
+    const i = s.indexOf(id);
+    return [s.x[i], s.y[i], s.z[i]];
+  };
+
+  it('picks the body with the smallest Hill sphere that contains the point, else the root', () => {
+    const { s, ids, parents } = solarSystem();
+    const [ex, ey, ez] = pos(s, ids.get('Earth')!);
+    const [mx, my, mz] = pos(s, ids.get('Moon')!);
+    const [jx, jy, jz] = pos(s, ids.get('Jupiter')!);
+    // Earth's Hill sphere is ~1.5e9 m, the Moon's ~6e7 m.
+    expect(dominantBodyAt(s, parents, ex + 1e8, ey, ez)).toBe(ids.get('Earth'));
+    expect(dominantBodyAt(s, parents, mx + 1e7, my, mz)).toBe(ids.get('Moon'));
+    expect(dominantBodyAt(s, parents, jx, jy + 1e10, jz)).toBe(ids.get('Jupiter'));
+    expect(dominantBodyAt(s, parents, 40 * AU, 0, 0)).toBe(ids.get('Sun'));
+    // Just outside Earth's sphere: the Sun.
+    const ie = s.indexOf(ids.get('Earth')!), is = s.indexOf(ids.get('Sun')!);
+    const d = Math.hypot(s.x[ie] - s.x[is], s.y[ie] - s.y[is], s.z[ie] - s.z[is]);
+    const rH = hillRadius(d, s.mass[ie], s.mass[is]);
+    expect(dominantBodyAt(s, parents, ex, ey, ez + 0.99 * rH)).toBe(ids.get('Earth'));
+    expect(dominantBodyAt(s, parents, ex, ey, ez + 1.01 * rH)).toBe(ids.get('Sun'));
+  });
+
+  it('skips bodies the (stale) parents map lists but the state no longer has', () => {
+    const { s, ids, parents } = solarSystem();
+    const [mx, my, mz] = pos(s, ids.get('Moon')!);
+    s.removeById(ids.get('Moon')!);
+    expect(dominantBodyAt(s, parents, mx + 1e7, my, mz)).toBe(ids.get('Earth'));
+  });
+
+  it('falls back to the heaviest massive body when the root is gone, and null when there is none', () => {
+    const { s, ids, parents } = solarSystem();
+    s.removeById(ids.get('Sun')!);
+    expect(dominantBodyAt(s, parents, 40 * AU, 0, 0)).toBe(ids.get('Jupiter'));
+    const empty = new BodyState();
+    empty.add(body({ mass: 0, kind: Kind.Test }));
+    expect(dominantBodyAt(empty, new Map(), 0, 0, 0)).toBeNull();
+  });
+});
+
+describe('hillRadius', () => {
+  it('is the Hill radius capped at half the distance, as computeParents uses', () => {
+    expect(hillRadius(AU, M_EARTH, M_SUN) / (AU * Math.cbrt(M_EARTH / (3 * M_SUN)))).toBeCloseTo(1, 14);
+    expect(hillRadius(10, 1, 1)).toBe(5);
+  });
+});
+
+describe('circularVelocity', () => {
+  it('gives a circular orbit in the ecliptic around the root', () => {
+    const s = new BodyState();
+    const sun = s.add(body({ mass: M_SUN, vx: 7, vy: -3 }));
+    const parents = computeParents(s);
+    const v = circularVelocity(s, parents, sun, 0.6 * AU, -0.8 * AU, 0, M_EARTH);
+    const id = s.add(body({ x: 0.6 * AU, y: -0.8 * AU, ...v, mass: M_EARTH }));
+    const el = inspectBody(s, computeParents(s), id)!.elements!;
+    // μ includes the new body's mass, so even a heavy body gets a circular relative orbit.
+    expect(el.e).toBeLessThan(1e-9);
+    expect(el.i).toBeLessThan(1e-12);
+    expect(Math.abs(el.a / AU - 1)).toBeLessThan(1e-9);
+  });
+
+  it('uses μ = G(M + m), so an equal-mass companion also goes on a circular orbit', () => {
+    const s = new BodyState();
+    const a = s.add(body({ mass: M_SUN }));
+    const parents = computeParents(s);
+    const v = circularVelocity(s, parents, a, AU, 0, 0, M_SUN);
+    expect(Math.hypot(v.vx, v.vy, v.vz)).toBeCloseTo(Math.sqrt((G * 2 * M_SUN) / AU), 6);
+    const id = s.add(body({ x: AU, ...v, mass: M_SUN }));
+    expect(inspectBody(s, computeParents(s), id)!.elements!.e).toBeLessThan(1e-9);
+  });
+
+  it('orbits a moon-hosting planet in the plane of the planet’s own orbit', () => {
+    const s = new BodyState();
+    s.add(body({ mass: M_SUN }));
+    // Earth on an orbit inclined 30° about +x: its plane normal is (0, −sin30°, cos30°).
+    const v = 3e4, c = Math.cos(Math.PI / 6), n = Math.sin(Math.PI / 6);
+    const earth = s.add(body({ x: AU, vy: v * c, vz: v * n, mass: M_EARTH }));
+    const parents = computeParents(s);
+    const out = circularVelocity(s, parents, earth, AU + 1e8, 0, 0, 1e3);
+    const speed = Math.sqrt((G * (M_EARTH + 1e3)) / 1e8);
+    // ĥ × r̂ = (0, −sin30°, cos30°) × x̂ = (0, cos30°, sin30°).
+    expect(out.vx).toBeCloseTo(0, 9);
+    expect((out.vy - v * c) / (speed * c)).toBeCloseTo(1, 12);
+    expect((out.vz - v * n) / (speed * n)).toBeCloseTo(1, 12);
+  });
+
+  it('falls back to x̂ × r on the pole, to the centre’s velocity at its centre, and to rest without a centre', () => {
+    const s = new BodyState();
+    const sun = s.add(body({ mass: M_SUN, vx: 5 }));
+    const parents = computeParents(s);
+    const pole = circularVelocity(s, parents, sun, 0, 0, AU, 0);
+    const speed = Math.sqrt((G * M_SUN) / AU);
+    expect(pole.vx).toBe(5);
+    expect(pole.vy / -speed).toBeCloseTo(1, 12);
+    expect(pole.vz).toBeCloseTo(0, 12);
+    expect(circularVelocity(s, parents, sun, 0, 0, 0, 0)).toEqual({ vx: 5, vy: 0, vz: 0 });
+    expect(circularVelocity(s, parents, null, AU, 0, 0, 0)).toEqual({ vx: 0, vy: 0, vz: 0 });
+    expect(circularVelocity(s, parents, 9999, AU, 0, 0, 0)).toEqual({ vx: 0, vy: 0, vz: 0 });
   });
 });

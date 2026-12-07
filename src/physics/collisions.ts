@@ -11,6 +11,13 @@ export interface CollisionEvent {
   impactSpeed: number;
   /** Kinetic energy of the relative motion, ½·μ·v² (J). */
   impactEnergy: number;
+  /**
+   * Impact site (m): the surface point of the survivor along the impact normal, at the end of the
+   * collision pass (the start of the step), i.e. right after the merge.
+   */
+  x: number;
+  y: number;
+  z: number;
 }
 
 /** A touching pair (i < j) and the time of first contact within the step. */
@@ -100,6 +107,13 @@ function resolveContacts(s: BodyState, contacts: Contact[]): CollisionEvent[] {
   // Remove from the highest index down, so swap-removal never moves a body that is still to be removed.
   for (let i = n - 1; i >= 0; i--) if (dead[i]) s.removeAt(i);
   finalSurvivors(events);
+  for (const ev of events) {
+    const k = s.indexOf(ev.survivorId);
+    const R = s.radius[k];
+    ev.x = s.x[k] + ev.nx * R;
+    ev.y = s.y[k] + ev.ny * R;
+    ev.z = s.z[k] + ev.nz * R;
+  }
   return events;
 }
 
@@ -165,7 +179,8 @@ function merge(
   s.invalidate();
 
   return {
-    event: { survivorId: s.id[big], absorbedId: s.id[small], nx, ny, nz, impactSpeed, impactEnergy },
+    // The impact site is filled in once the pass knows the final survivor.
+    event: { survivorId: s.id[big], absorbedId: s.id[small], nx, ny, nz, impactSpeed, impactEnergy, x: 0, y: 0, z: 0 },
     absorbed: small,
   };
 }

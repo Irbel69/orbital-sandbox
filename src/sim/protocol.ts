@@ -1,4 +1,5 @@
 import type { BodyState } from '../physics/state';
+import type { TemplateId } from '../scenarios/templates';
 import type { ScenarioId } from '../scenarios/types';
 import type { HierarchyEntry, InspectData } from './inspect';
 
@@ -11,6 +12,20 @@ export interface BodyInfo {
   star: boolean;
   /** Key into BODY_STYLES (texture, pole, spin) for a body created from a template; else the name is the key. */
   style?: string;
+}
+
+export type Vec3 = [number, number, number];
+
+/** A merge, as published to the main thread. */
+export interface CollisionInfo {
+  /** Impact site (m): the survivor's surface along the impact normal, right after the merge. */
+  x: number;
+  y: number;
+  z: number;
+  /** Kinetic energy of the relative motion (J). */
+  energy: number;
+  survivorId: number;
+  absorbedId: number;
 }
 
 /** One instant of the simulation, packed into exactly-sized arrays that can be transferred. */
@@ -41,7 +56,15 @@ export type ToWorker =
    */
   | { type: 'setBody'; id: number; mass?: number; radius?: number; speed?: number }
   /** Deletes a body; an id that no longer exists is ignored. */
-  | { type: 'removeBody'; id: number };
+  | { type: 'removeBody'; id: number }
+  /**
+   * Creates a body from a template at `position` (m). 'circular' puts it on a circular orbit around the
+   * dominant body there (see `dominantBodyAt`, `circularVelocity`). Answered by `bodyAdded`.
+   * An unknown template or a non-finite value is an error.
+   */
+  | { type: 'addBody'; template: TemplateId; position: Vec3; velocity: Vec3 | 'circular' }
+  /** Predicts the path of the body `addBody` would create, without creating it. Answered by `prediction`. */
+  | { type: 'predict'; requestId: number; template: TemplateId; position: Vec3; velocity: Vec3 | 'circular' };
 
 export interface LoadedMessage {
   type: 'loaded';
@@ -59,6 +82,16 @@ export type FromWorker =
   | { type: 'inspect'; data: InspectData | null }
   /** A removeBody command deleted this body. */
   | { type: 'bodyRemoved'; id: number }
+  /** An addBody command created this body. */
+  | { type: 'bodyAdded'; info: BodyInfo }
+  /**
+   * The answer to `predict`: the resolved velocity (m/s, so the UI can commit exactly it), the path
+   * (x, y, z per point, m; transferred) and the id of the body it hits, or null. On an impact the last
+   * point is the position at first contact.
+   */
+  | { type: 'prediction'; requestId: number; velocity: Vec3; points: Float64Array; impactId: number | null }
+  /** Merges since the last tick; posted only when there are any. */
+  | { type: 'collisions'; events: CollisionInfo[] }
   /** Something in the worker threw; the simulation has stopped. */
   | { type: 'error'; message: string };
 

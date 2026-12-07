@@ -27,6 +27,29 @@ describe('resolveCollisions', () => {
     expect(ev.impactEnergy / (0.5 * reduced * 1e8)).toBeCloseTo(1, 12);
   });
 
+  it('places each event at the impact site: the final survivor’s surface along the impact normal', () => {
+    const s = new BodyState();
+    s.add(body({ mass: 6e24, radius: 6.4e6 }));
+    s.add(body({ x: 7e6, vx: -1e4, mass: 7e22, radius: 1.7e6 }));
+    const [ev] = resolveCollisions(s, 1);
+    expect([ev.x, ev.y, ev.z]).toEqual([s.x[0] + s.radius[0], s.y[0], s.z[0]]);
+
+    // In a chain, every event is on the surface of the body that survives the pass.
+    const c = new BodyState();
+    c.add(body({ x: -2e6, vx: 3e3, mass: 1e20, radius: 1.5e6 }));
+    c.add(body({ vy: -2e3, mass: 1e22, radius: 1e6 }));
+    c.add(body({ x: 3e6, vz: 1e3, mass: 1e24, radius: 2.5e6 }));
+    const events = resolveCollisions(c, 1);
+    expect(events).toHaveLength(2);
+    for (const e of events) {
+      const d = Math.hypot(e.x - c.x[0], e.y - c.y[0], e.z - c.z[0]);
+      expect(d / c.radius[0]).toBeCloseTo(1, 12);
+      expect((e.x - c.x[0]) / d).toBeCloseTo(e.nx, 12);
+      expect((e.y - c.y[0]) / d).toBeCloseTo(e.ny, 12);
+      expect((e.z - c.z[0]) / d).toBeCloseTo(e.nz, 12);
+    }
+  });
+
   it('catches a fast projectile that would tunnel through in one step', () => {
     const s = new BodyState();
     s.add(body({ mass: 6e24, radius: 6.371e6 }));

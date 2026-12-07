@@ -1,6 +1,11 @@
 import { alphaFor, interpolateFrames, type RenderFrame } from './interpolate';
 import type { HierarchyEntry, InspectData } from './inspect';
-import type { FrameSnapshot, FromWorker, LoadedMessage, ToWorker } from './protocol';
+import { PredictionThrottle } from './prediction';
+import type { TemplateId } from '../scenarios/templates';
+import type { BodyInfo, CollisionInfo, FrameSnapshot, FromWorker, LoadedMessage, ToWorker, Vec3 } from './protocol';
+
+type PredictRequest = Extract<ToWorker, { type: 'predict' }>;
+export type PredictionMessage = Extract<FromWorker, { type: 'prediction' }>;
 
 /**
  * Main-thread side of the simulation worker: sends commands, keeps the last two frames and interpolates
@@ -16,6 +21,12 @@ export class SimClient {
   onInspect: ((data: InspectData | null) => void) | null = null;
   /** A body deleted by a removeBody command. */
   onBodyRemoved: ((id: number) => void) | null = null;
+  /** A body created by an addBody command. */
+  onBodyAdded: ((info: BodyInfo) => void) | null = null;
+  /** A fresh prediction (stale ones, older than one delivered or than `cancelPrediction`, are dropped). */
+  onPrediction: ((msg: PredictionMessage) => void) | null = null;
+  /** Merges since the last worker tick. */
+  onCollisions: ((events: CollisionInfo[]) => void) | null = null;
   latest: FrameSnapshot | null = null;
   private prev: FrameSnapshot | null = null;
   /** Body id → parent id from the latest hierarchy: frames are blended relative to the parent. */
@@ -27,12 +38,15 @@ export class SimClient {
     return this.latestAt;
   }
   private readonly worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
+  /** At most one prediction in flight; the latest request waits for it. */
+  private readonly predictions = new PredictionThrottle<PredictRequest>((req) => this.send(req));
 
   constructor() {
     this.worker.onmessage = (event: MessageEvent<FromWorker>) => {
       const msg = event.data;
       switch (msg.type) {
         case 'loaded':
+          this.predictions.reset();
           this.prev = null;
           this.latest = null;
           this.parents = new Map();
@@ -54,7 +68,18 @@ export class SimClient {
         case 'bodyRemoved':
           this.onBodyRemoved?.(msg.id);
           break;
+        case 'bodyAdded':
+          this.onBodyAdded?.(msg.info);
+          break;
+        case 'prediction':
+          if (this.predictions.receive(msg.requestId)) this.onPrediction?.(msg);
+          break;
+        case 'collisions':
+          this.onCollisions?.(msg.events);
+          break;
         case 'error':
+          // The simulation stopped; a prediction in flight may never be answered.
+          this.predictions.reset();
           this.onError?.(msg.message);
           break;
       }
@@ -70,6 +95,19 @@ export class SimClient {
 
   send(msg: ToWorker): void {
     this.worker.postMessage(msg);
+  }
+
+  /**
+   * Requests a trajectory prediction for a body from `template` at `position` with `velocity`. Sent at once
+   * if none is in flight, else held (replacing any held request). Returns the request id.
+   */
+  predict(template: TemplateId, position: Vec3, velocity: Vec3 | 'circular'): number {
+    return this.predictions.request((requestId) => ({ type: 'predict', requestId, template, position, velocity }));
+  }
+
+  /** Aiming ended: drop the held request and ignore answers to the requests made so far. */
+  cancelPrediction(): void {
+    this.predictions.cancel();
   }
 
   /** Positions to draw at wall time `now` (ms), or null before the first frame. */
@@ -88,6 +126,9 @@ export class SimClient {
     this.onHierarchy = null;
     this.onInspect = null;
     this.onBodyRemoved = null;
+    this.onBodyAdded = null;
+    this.onPrediction = null;
+    this.onCollisions = null;
     this.worker.terminate();
   }
 }

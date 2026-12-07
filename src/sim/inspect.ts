@@ -1,6 +1,7 @@
 import { G } from '../physics/constants';
+import { hillRadius } from '../physics/hill';
 import { stateToElements } from '../physics/kepler';
-import type { BodyState } from '../physics/state';
+import { Kind, type BodyState } from '../physics/state';
 
 /** id → parent id (null for the root), as computed by `computeParents`. */
 export type Parents = ReadonlyMap<number, number | null>;
@@ -135,11 +136,26 @@ function orbitNormal(s: BodyState, parents: Parents, p: number): Vec | null {
 }
 
 /**
+ * A prograde direction (not normalized) for a body at offset `r` from body index `p` (or from the origin
+ * when p < 0): ĥ × r with ĥ the normal of p's own orbit around its parent (so a moon joins its planet's
+ * plane); if p has no orbit (it is the root) or ĥ ∥ r, ẑ × r (the ecliptic); if r ∥ ẑ, x̂ × r. Null if r is 0.
+ */
+function progradeDirection(s: BodyState, parents: Parents, p: number, r: Vec): Vec | null {
+  const rLen = norm(r);
+  if (!(rLen > 0)) return null;
+  const h = p < 0 ? null : orbitNormal(s, parents, p);
+  const candidates = [...(h ? [h] : []), [0, 0, 1] as Vec, [1, 0, 0] as Vec];
+  for (const axis of candidates) {
+    const c = cross(axis, r);
+    if (norm(c) > PARALLEL * rLen) return c;
+  }
+  return null;
+}
+
+/**
  * The velocity body `id` should get so that its speed relative to its parent is `speed` (m/s).
  * The relative velocity keeps its direction. If it is zero, the body is sent prograde on a circular
- * course: along ĥ × r, with ĥ the normal of the parent's own orbit (so a moon at rest joins its planet's
- * plane); if the parent has no orbit (it is the root) or ĥ ∥ r, along ẑ × r (the ecliptic); if r ∥ ẑ,
- * along x̂ × r; and if r is 0, along +x.
+ * course (see `progradeDirection`); if r is 0, along +x.
  * Without a parent the velocity in the simulation frame is rescaled.
  * Throws RangeError for an unknown id or a speed that is not finite and ≥ 0.
  */
@@ -151,26 +167,66 @@ export function velocityForSpeed(
   if (i < 0) throw new RangeError(`no body with id ${id}`);
   const p = parentIndex(s, parents, id);
   const base: Vec = p < 0 ? [0, 0, 0] : [s.vx[p], s.vy[p], s.vz[p]];
-  const v: Vec = [s.vx[i] - base[0], s.vy[i] - base[1], s.vz[i] - base[2]];
-  let dir = v;
-  let len = norm(v);
-  if (len === 0) {
+  let dir: Vec = [s.vx[i] - base[0], s.vy[i] - base[1], s.vz[i] - base[2]];
+  if (norm(dir) === 0) {
     const r: Vec = p < 0 ? [s.x[i], s.y[i], s.z[i]] : [s.x[i] - s.x[p], s.y[i] - s.y[p], s.z[i] - s.z[p]];
-    const rLen = norm(r);
-    const h = p < 0 ? null : orbitNormal(s, parents, p);
-    const candidates = [...(h ? [h] : []), [0, 0, 1] as Vec, [1, 0, 0] as Vec];
-    dir = [1, 0, 0];
-    len = 1;
-    for (const axis of candidates) {
-      const c = cross(axis, r);
-      const n = norm(c);
-      if (rLen > 0 && n > PARALLEL * rLen) {
-        dir = c;
-        len = n;
-        break;
-      }
+    dir = progradeDirection(s, parents, p, r) ?? [1, 0, 0];
+  }
+  const k = speed / norm(dir);
+  return { vx: base[0] + dir[0] * k, vy: base[1] + dir[1] * k, vz: base[2] + dir[2] * k };
+}
+
+/**
+ * The body that dominates the point (x, y, z): of the massive bodies in `parents` that still exist, the
+ * one with the smallest Hill sphere containing the point (the same rule as `computeParents`, with the
+ * Hill radii recomputed from the current positions); else the root. `parents` may be stale: bodies it lists
+ * that are gone are skipped, and if the root is gone the heaviest massive body is the fallback.
+ * Returns its id, or null if there is no massive body.
+ */
+export function dominantBodyAt(s: BodyState, parents: Parents, x: number, y: number, z: number): number | null {
+  let best: number | null = null;
+  let bestHill = Infinity;
+  let root: number | null = null;
+  for (const [id, parentId] of parents) {
+    const i = s.indexOf(id);
+    if (i < 0) continue;
+    if (parentId === null) {
+      root = id;
+      continue;
+    }
+    const p = s.indexOf(parentId);
+    if (p < 0) continue;
+    const d = Math.hypot(s.x[i] - s.x[p], s.y[i] - s.y[p], s.z[i] - s.z[p]);
+    const hill = hillRadius(d, s.mass[i], s.mass[p]);
+    if (hill < bestHill && Math.hypot(x - s.x[i], y - s.y[i], z - s.z[i]) < hill) {
+      best = id;
+      bestHill = hill;
     }
   }
-  const k = speed / len;
-  return { vx: base[0] + dir[0] * k, vy: base[1] + dir[1] * k, vz: base[2] + dir[2] * k };
+  if (best !== null) return best;
+  if (root !== null) return root;
+  let heaviest = -1;
+  for (let i = 0; i < s.count; i++) {
+    if (s.kind[i] === Kind.Massive && (heaviest < 0 || s.mass[i] > s.mass[heaviest])) heaviest = i;
+  }
+  return heaviest < 0 ? null : s.id[heaviest];
+}
+
+/**
+ * The velocity for a new body of mass `mass` at (x, y, z) to orbit body `centerId` on a circular orbit:
+ * the centre's velocity plus √(G(M + m)/r) along the prograde direction (see `progradeDirection`: the
+ * centre's own orbit plane, else the ecliptic). G(M + m), not GM, so the relative orbit is circular even
+ * for a heavy body. Without a centre (null or gone) the body is at rest; at the centre itself it moves
+ * with the centre.
+ */
+export function circularVelocity(
+  s: BodyState, parents: Parents, centerId: number | null, x: number, y: number, z: number, mass: number,
+): { vx: number; vy: number; vz: number } {
+  const c = centerId === null ? -1 : s.indexOf(centerId);
+  if (c < 0) return { vx: 0, vy: 0, vz: 0 };
+  const r: Vec = [x - s.x[c], y - s.y[c], z - s.z[c]];
+  const dir = progradeDirection(s, parents, c, r);
+  if (!dir) return { vx: s.vx[c], vy: s.vy[c], vz: s.vz[c] };
+  const k = Math.sqrt((G * (s.mass[c] + mass)) / norm(r)) / norm(dir);
+  return { vx: s.vx[c] + dir[0] * k, vy: s.vy[c] + dir[1] * k, vz: s.vz[c] + dir[2] * k };
 }

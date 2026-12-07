@@ -9,7 +9,7 @@ function setup() {
   const s = new BodyState();
   const id = s.add({ x: 0, y: 0, z: 0, vx: 1000, vy: 0, vz: 0, mass: 6e24, radius: 6.4e6 });
   const ev = (energy: number): CollisionEvent => ({
-    survivorId: id, absorbedId: 999, nx: 1, ny: 0, nz: 0, impactSpeed: 1e4, impactEnergy: energy,
+    survivorId: id, absorbedId: 999, nx: 1, ny: 0, nz: 0, impactSpeed: 1e4, impactEnergy: energy, x: 6.4e6, y: 0, z: 0,
   });
   return { s, ev };
 }
@@ -44,7 +44,7 @@ describe('debris', () => {
     const id = s.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 6e24, radius: 0 });
     const ev: CollisionEvent = {
       survivorId: id, absorbedId: 999, nx: 1, ny: 0, nz: 0, impactSpeed: 1e4,
-      impactEnergy: DEFAULT_DEBRIS.energyThreshold * 100,
+      impactEnergy: DEFAULT_DEBRIS.energyThreshold * 100, x: 0, y: 0, z: 0,
     };
     expect(spawnDebris(s, ev, 0, mulberry32(1))).toBe(0);
     expect(s.count).toBe(1);

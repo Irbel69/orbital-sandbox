@@ -29,8 +29,12 @@ export function computeParents(s: BodyState): Map<number, number | null> {
       if (dist(i, j) < hill[j] && hill[j] < hill[best]) best = j;
     }
     parents.set(s.id[i], s.id[best]);
-    const d = dist(i, best);
-    hill[i] = Math.min(d * Math.cbrt(s.mass[i] / (3 * s.mass[best])), d / 2);
+    hill[i] = hillRadius(dist(i, best), s.mass[i], s.mass[best]);
   });
   return parents;
+}
+
+/** Hill radius of a body of mass m at distance d from a parent of mass M, capped at d/2 (see computeParents). */
+export function hillRadius(d: number, m: number, M: number): number {
+  return Math.min(d * Math.cbrt(m / (3 * M)), d / 2);
 }
