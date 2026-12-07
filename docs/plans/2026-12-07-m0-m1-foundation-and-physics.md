@@ -2138,6 +2138,8 @@ import { BodyState, Kind } from './state';
 /**
  * Largest dt that resolves every massive pair's two-body period (separation taken as the semi-major axis)
  * with `stepsPerOrbit` steps. O(n²): call it occasionally, not every step.
+ * Returns Infinity with fewer than two massive bodies, and 0 for coincident massive bodies when
+ * `softening` is 0, so callers must clamp the result before using it as a step.
  */
 export function maxStableDt(s: BodyState, softening = 0, stepsPerOrbit = 200): number {
   const eps2 = softening * softening;
