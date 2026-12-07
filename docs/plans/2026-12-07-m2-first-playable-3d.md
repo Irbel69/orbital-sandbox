@@ -1362,9 +1362,10 @@ function createStarfield(count: number): THREE.Points {
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  // Opaque on purpose: three.js draws every transparent object after the opaque ones, so a transparent
+  // starfield without a depth test would be painted over the planets. 0xbfbfbf is white at 75 %.
   const material = new THREE.PointsMaterial({
-    size: 1.5, sizeAttenuation: false, color: 0xffffff, transparent: true, opacity: 0.75,
-    depthTest: false, depthWrite: false,
+    size: 1.5, sizeAttenuation: false, color: 0xbfbfbf, depthTest: false, depthWrite: false,
   });
   const points = new THREE.Points(geometry, material);
   points.renderOrder = -1;

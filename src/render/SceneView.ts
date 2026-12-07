@@ -1,0 +1,192 @@
+import * as THREE from 'three';
+import type { RenderFrame } from '../sim/interpolate';
+import type { BodyInfo } from '../sim/protocol';
+import { displayRadius, logLerp, smoothstep } from './cameraMath';
+import { OrbitController } from './OrbitController';
+
+/** Minimum on-screen radius in pixels ("visual" scale mode). */
+const MIN_RADIUS_PX = 3;
+const FLY_MS = 1500;
+/** Camera distance after flying to a body, in body radii. */
+const FOCUS_DISTANCE_RADII = 8;
+const STAR_COUNT = 4000;
+
+type Vec3 = [number, number, number];
+
+interface Flight {
+  fromOrigin: Vec3;
+  start: number;
+  d0: number;
+  d1: number;
+}
+
+/**
+ * Three.js view of the simulation. Positions arrive in float64 metres. Each frame the focus position is
+ * subtracted on the CPU (floating origin), so the GPU only ever sees small coordinates. A logarithmic depth
+ * buffer covers the range from planet surfaces to the outer Solar System.
+ */
+export class SceneView {
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene = new THREE.Scene();
+  private readonly camera = new THREE.PerspectiveCamera(50, 1, 1, 1e18);
+  private readonly controller: OrbitController;
+  private readonly sphere = new THREE.SphereGeometry(1, 64, 32);
+  private readonly light = new THREE.PointLight(0xffffff, 3, 0, 0);
+  private readonly stars = createStarfield(STAR_COUNT);
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly meshes = new Map<number, THREE.Mesh>();
+  private readonly infos = new Map<number, BodyInfo>();
+  private origin: Vec3 = [0, 0, 0];
+  private focusId: number | null = null;
+  private flight: Flight | null = null;
+
+  constructor(private readonly canvas: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.camera.up.set(0, 0, 1);
+    this.scene.add(new THREE.AmbientLight(0xffffff, 0.05), this.light, this.stars);
+    this.controller = new OrbitController(canvas, (x, y) => this.pickAndFocus(x, y));
+    this.resize();
+  }
+
+  setBodies(bodies: BodyInfo[]): void {
+    for (const mesh of this.meshes.values()) {
+      this.scene.remove(mesh);
+      (mesh.material as THREE.Material).dispose();
+    }
+    this.meshes.clear();
+    this.infos.clear();
+    this.focusId = null;
+    this.flight = null;
+    for (const b of bodies) {
+      const material = b.star
+        ? new THREE.MeshBasicMaterial({ color: b.color })
+        : new THREE.MeshStandardMaterial({ color: b.color, roughness: 0.9, metalness: 0 });
+      const mesh = new THREE.Mesh(this.sphere, material);
+      mesh.userData.id = b.id;
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.meshes.set(b.id, mesh);
+      this.infos.set(b.id, b);
+    }
+  }
+
+  /** Jump (no animation) to a focus and distance, for example after loading a scenario. */
+  setView(focusId: number, distance: number): void {
+    this.focusId = focusId;
+    this.flight = null;
+    this.controller.distance = distance;
+    this.controller.minDistance = 1.5 * (this.infos.get(focusId)?.radius ?? 1);
+  }
+
+  /** Fly to a body: the origin blends to it and the distance log-interpolates over FLY_MS. */
+  focusOn(id: number): void {
+    const info = this.infos.get(id);
+    if (!info || id === this.focusId) return;
+    this.flight = {
+      fromOrigin: [...this.origin],
+      start: performance.now(),
+      d0: this.controller.distance,
+      d1: FOCUS_DISTANCE_RADII * info.radius,
+    };
+    this.focusId = id;
+    this.controller.minDistance = 1.5 * info.radius;
+  }
+
+  focusName(): string {
+    return this.focusId === null ? '' : (this.infos.get(this.focusId)?.name ?? '');
+  }
+
+  render(frame: RenderFrame, now: number): void {
+    const index = new Map<number, number>();
+    for (let i = 0; i < frame.count; i++) index.set(frame.ids[i], i);
+    const p = frame.positions;
+
+    const fi = this.focusId === null ? undefined : index.get(this.focusId);
+    let origin: Vec3 = fi === undefined ? this.origin : [p[3 * fi], p[3 * fi + 1], p[3 * fi + 2]];
+    if (this.flight) {
+      const t = smoothstep((now - this.flight.start) / FLY_MS);
+      const from = this.flight.fromOrigin;
+      origin = [
+        from[0] + (origin[0] - from[0]) * t,
+        from[1] + (origin[1] - from[1]) * t,
+        from[2] + (origin[2] - from[2]) * t,
+      ];
+      this.controller.distance = logLerp(this.flight.d0, this.flight.d1, t);
+      if (t >= 1) this.flight = null;
+    }
+    this.origin = origin;
+    this.controller.applyTo(this.camera);
+
+    const fovY = THREE.MathUtils.degToRad(this.camera.fov);
+    const heightPx = this.canvas.clientHeight || 1;
+    for (const [id, mesh] of this.meshes) {
+      const i = index.get(id);
+      if (i === undefined) {
+        mesh.visible = false;
+        continue;
+      }
+      // float64 subtraction on the CPU: only the small relative offset reaches the GPU.
+      mesh.position.set(p[3 * i] - origin[0], p[3 * i + 1] - origin[1], p[3 * i + 2] - origin[2]);
+      const distance = mesh.position.distanceTo(this.camera.position);
+      mesh.scale.setScalar(displayRadius(frame.radii[i], distance, fovY, heightPx, MIN_RADIUS_PX));
+      mesh.visible = true;
+      if (this.infos.get(id)?.star) this.light.position.copy(mesh.position);
+    }
+    this.stars.position.copy(this.camera.position);
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  resize(): void {
+    const width = this.canvas.clientWidth || 1;
+    const height = this.canvas.clientHeight || 1;
+    this.renderer.setSize(width, height, false);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+  }
+
+  dispose(): void {
+    this.controller.dispose();
+    for (const mesh of this.meshes.values()) (mesh.material as THREE.Material).dispose();
+    this.sphere.dispose();
+    this.stars.geometry.dispose();
+    (this.stars.material as THREE.Material).dispose();
+    this.renderer.dispose();
+  }
+
+  private pickAndFocus(clientX: number, clientY: number): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const visible = [...this.meshes.values()].filter((m) => m.visible);
+    const hit = this.raycaster.intersectObjects(visible, false)[0];
+    if (hit) this.focusOn(hit.object.userData.id as number);
+  }
+}
+
+/** Background stars that move with the camera and are drawn first, behind everything. */
+function createStarfield(count: number): THREE.Points {
+  const positions = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const u = Math.random() * 2 - 1;
+    const phi = Math.random() * 2 * Math.PI;
+    const s = Math.sqrt(1 - u * u);
+    positions[3 * i] = 1000 * s * Math.cos(phi);
+    positions[3 * i + 1] = 1000 * s * Math.sin(phi);
+    positions[3 * i + 2] = 1000 * u;
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  // Opaque on purpose: three.js draws every transparent object after the opaque ones, so a transparent
+  // starfield without a depth test would be painted over the planets. 0xbfbfbf is white at 75 %.
+  const material = new THREE.PointsMaterial({
+    size: 1.5, sizeAttenuation: false, color: 0xbfbfbf, depthTest: false, depthWrite: false,
+  });
+  const points = new THREE.Points(geometry, material);
+  points.renderOrder = -1;
+  points.frustumCulled = false;
+  return points;
+}
