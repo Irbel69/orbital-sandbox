@@ -26,6 +26,18 @@ export function zoomDistance(distance: number, wheelDeltaY: number, min: number,
   return Math.min(max, Math.max(min, distance * Math.exp(wheelDeltaY * ZOOM_PER_WHEEL_UNIT)));
 }
 
+/**
+ * Camera distance during a two-finger pinch: the distance when the pinch started, divided by how much the
+ * spread between the fingers (px) grew since then, so the content under the fingers scales with them.
+ * Relative to the start of the gesture, so rounding does not drift. A zero spread keeps the start distance.
+ */
+export function pinchDistance(
+  startDistance: number, startSpreadPx: number, spreadPx: number, min: number, max: number,
+): number {
+  if (!(startSpreadPx > 0) || !(spreadPx > 0)) return startDistance;
+  return Math.min(max, Math.max(min, (startDistance * startSpreadPx) / spreadPx));
+}
+
 /** World units covered by one screen pixel at `distance` from a perspective camera. */
 export function worldPerPixel(distance: number, fovY: number, viewportHeightPx: number): number {
   return (2 * distance * Math.tan(fovY / 2)) / viewportHeightPx;

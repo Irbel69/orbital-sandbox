@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  clampElevation, displayRadius, logLerp, MAX_ELEVATION, smoothstep, sphericalToCartesian, worldPerPixel, zoomDistance,
+  clampElevation, displayRadius, logLerp, MAX_ELEVATION, pinchDistance, smoothstep, sphericalToCartesian, worldPerPixel,
+  zoomDistance,
 } from './cameraMath';
 
 describe('cameraMath', () => {
@@ -37,6 +38,19 @@ describe('cameraMath', () => {
     expect(zoomDistance(100, 1000, 1, 1e3)).toBeGreaterThan(100);
     expect(zoomDistance(100, -1e6, 1, 1e3)).toBe(1);
     expect(zoomDistance(100, 1e6, 1, 1e3)).toBe(1e3);
+  });
+
+  it('pinch: spreading the fingers to k times their start spread divides the start distance by k', () => {
+    expect(pinchDistance(100, 50, 50, 1, 1e3)).toBe(100);
+    expect(pinchDistance(100, 50, 100, 1, 1e3)).toBe(50); // fingers apart: zoom in
+    expect(pinchDistance(100, 100, 50, 1, 1e3)).toBe(200); // pinch together: zoom out
+    expect(pinchDistance(100, 10, 1e4, 1, 1e3)).toBe(1); // clamped
+    expect(pinchDistance(100, 1e4, 10, 1, 1e3)).toBe(1e3);
+  });
+
+  it('pinch: a degenerate spread (fingers on one spot) keeps the start distance', () => {
+    expect(pinchDistance(100, 0, 50, 1, 1e3)).toBe(100);
+    expect(pinchDistance(100, 50, 0, 1, 1e3)).toBe(100);
   });
 
   it('keeps bodies at least minRadiusPx on screen', () => {

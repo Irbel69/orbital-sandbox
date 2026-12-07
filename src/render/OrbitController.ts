@@ -1,5 +1,5 @@
 import type { PerspectiveCamera } from 'three';
-import { clampElevation, sphericalToCartesian, zoomDistance } from './cameraMath';
+import { clampElevation, pinchDistance, sphericalToCartesian, zoomDistance } from './cameraMath';
 
 const ROTATE_PER_PX = 0.005;
 const CLICK_SLOP_PX = 4;
@@ -11,15 +11,20 @@ export class OrbitController {
   elevation = 0.4;
   minDistance = 1;
   maxDistance = 1e15;
-  private pointerId: number | null = null;
+  /** Pointers down on the element (at most two), by id: their latest client position. */
+  private readonly pointers = new Map<number, { x: number; y: number }>();
+  /** The pointer that rotates; null while pinching or when none is down. */
+  private dragId: number | null = null;
   private lastX = 0;
   private lastY = 0;
   private moved = 0;
+  /** Set while two pointers are down: the spread and distance when the pinch began. */
+  private pinch: { spread: number; distance: number } | null = null;
 
   constructor(
     private readonly el: HTMLElement,
     private readonly onClick: (clientX: number, clientY: number) => void,
-    /** Called on every wheel zoom, so an animation that drives the distance can hand it back. */
+    /** Called on every wheel or pinch zoom, so an animation that drives the distance can hand it back. */
     private readonly onZoom: () => void = () => {},
   ) {
     el.addEventListener('pointerdown', this.onDown);
@@ -48,17 +53,31 @@ export class OrbitController {
   }
 
   private onDown = (e: PointerEvent): void => {
-    // Primary button only, and one pointer at a time: a second finger or a right/middle click is ignored.
-    if (e.button !== 0 || this.pointerId !== null) return;
-    this.pointerId = e.pointerId;
+    // Primary button (every touch is one) and at most two pointers: one rotates, two pinch to zoom.
+    if (e.button !== 0 || this.pointers.size >= 2 || this.pointers.has(e.pointerId)) return;
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     this.el.setPointerCapture(e.pointerId);
-    this.lastX = e.clientX;
-    this.lastY = e.clientY;
-    this.moved = 0;
+    if (this.pointers.size === 1) {
+      this.startDrag(e.pointerId, e.clientX, e.clientY);
+      this.moved = 0;
+    } else {
+      // A second finger: the gesture is a pinch now, and never a click.
+      this.dragId = null;
+      this.pinch = { spread: this.spread(), distance: this.distance };
+    }
   };
 
   private onMove = (e: PointerEvent): void => {
-    if (e.pointerId !== this.pointerId) return;
+    const p = this.pointers.get(e.pointerId);
+    if (!p) return;
+    p.x = e.clientX;
+    p.y = e.clientY;
+    if (this.pinch) {
+      this.distance = pinchDistance(this.pinch.distance, this.pinch.spread, this.spread(), this.minDistance, this.maxDistance);
+      this.onZoom();
+      return;
+    }
+    if (e.pointerId !== this.dragId) return;
     const dx = e.clientX - this.lastX;
     const dy = e.clientY - this.lastY;
     this.lastX = e.clientX;
@@ -69,16 +88,41 @@ export class OrbitController {
   };
 
   private onUp = (e: PointerEvent): void => {
-    if (e.pointerId !== this.pointerId) return;
-    this.pointerId = null;
-    this.el.releasePointerCapture(e.pointerId);
-    if (this.moved < CLICK_SLOP_PX) this.onClick(e.clientX, e.clientY);
+    if (!this.pointers.has(e.pointerId)) return;
+    const click = this.pointers.size === 1 && this.pinch === null && this.moved < CLICK_SLOP_PX;
+    this.release(e.pointerId);
+    if (this.el.hasPointerCapture(e.pointerId)) this.el.releasePointerCapture(e.pointerId);
+    if (click) this.onClick(e.clientX, e.clientY);
   };
 
-  /** The browser took the pointer away (touch turned into a gesture, capture lost): end the drag, no click. */
+  /** The browser took the pointer away (touch turned into a gesture, capture lost): end it, no click. */
   private onCancel = (e: PointerEvent): void => {
-    if (e.pointerId === this.pointerId) this.pointerId = null;
+    if (this.pointers.has(e.pointerId)) this.release(e.pointerId);
   };
+
+  /** Forgets a pointer. Lifting one finger of a pinch hands the rotation to the other, without a click. */
+  private release(id: number): void {
+    this.pointers.delete(id);
+    if (this.dragId === id) this.dragId = null;
+    if (this.pinch && this.pointers.size === 1) {
+      this.pinch = null;
+      const [[rest, p]] = this.pointers;
+      this.startDrag(rest, p.x, p.y);
+      this.moved = Infinity;
+    }
+  }
+
+  private startDrag(id: number, x: number, y: number): void {
+    this.dragId = id;
+    this.lastX = x;
+    this.lastY = y;
+  }
+
+  /** Distance in px between the two pointers. */
+  private spread(): number {
+    const [a, b] = [...this.pointers.values()];
+    return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+  }
 
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault();
