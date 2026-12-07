@@ -2191,6 +2191,22 @@ describe('Simulation', () => {
     expect(sim.time).toBe(30);
   });
 
+  it('rejects a step that is not positive and finite', () => {
+    for (const dt of [0, -1, NaN, Infinity]) expect(() => new Simulation({ dt })).toThrow(RangeError);
+    const sim = new Simulation({ dt: 10 });
+    sim.dt = 0;
+    expect(() => sim.advance(1)).toThrow(RangeError);
+  });
+
+  it('rejects advancing by a negative or non-finite amount, leaving the remainder intact', () => {
+    const sim = new Simulation({ dt: 10 });
+    sim.state.add({ x: 0, y: 0, z: 0, vx: 1, vy: 0, vz: 0, mass: 1, radius: 1 });
+    sim.advance(5);
+    for (const t of [-1, NaN, Infinity]) expect(() => sim.advance(t)).toThrow(RangeError);
+    expect(sim.advance(5)).toBe(1);
+    expect(sim.time).toBe(10);
+  });
+
   it('restoring a snapshot replays bit-for-bit', () => {
     const { state, period } = twoBody(M_SUN, M_EARTH, AU, 0.2);
     const sim = new Simulation({ dt: period / 200 });
@@ -2244,6 +2260,10 @@ import { yoshida4 } from './integrator';
 import { mulberry32, type Rng } from './rng';
 import { BodyState } from './state';
 
+function checkDt(dt: number): void {
+  if (!(Number.isFinite(dt) && dt > 0)) throw new RangeError(`dt must be finite and > 0, got ${dt}`);
+}
+
 export interface SimulationOptions {
   /** Fixed step (s). */
   dt: number;
@@ -2274,7 +2294,9 @@ export class Simulation {
   private pending = 0;
   private events: CollisionEvent[] = [];
 
+  /** Throws RangeError unless `opts.dt` is finite and positive. */
   constructor(opts: SimulationOptions) {
+    checkDt(opts.dt);
     this.dt = opts.dt;
     this.softening = opts.softening ?? 0;
     this.collisions = opts.collisions ?? true;
@@ -2296,8 +2318,16 @@ export class Simulation {
     this.time += this.dt;
   }
 
-  /** Advances by `seconds` in whole steps; the remainder carries over. Returns the number of steps taken. */
+  /**
+   * Advances by `seconds` in whole steps; the remainder carries over. Returns the number of steps taken.
+   * Throws RangeError (and changes nothing) if `seconds` is negative or not finite, or if `dt` is not
+   * finite and positive: either would hang the loop or poison the remainder with NaN.
+   */
   advance(seconds: number): number {
+    checkDt(this.dt);
+    if (!(Number.isFinite(seconds) && seconds >= 0)) {
+      throw new RangeError(`seconds must be finite and >= 0, got ${seconds}`);
+    }
     this.pending += seconds;
     let steps = 0;
     while (this.pending >= this.dt) {
@@ -2328,7 +2358,7 @@ export class Simulation {
 }
 ```
 
-**Step 4:** Run it. Expected: PASS (4 tests).
+**Step 4:** Run it. Expected: PASS (6 tests).
 
 **Step 5: Commit**
 
