@@ -1,6 +1,6 @@
 import type { BodyInit } from '../physics/state';
 
-export type ScenarioId = 'solar-system';
+export type ScenarioId = 'solar-system' | 'earth-moon';
 
 export interface ScenarioBody extends BodyInit {
   name: string;

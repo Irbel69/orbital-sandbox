@@ -53,6 +53,8 @@ Add each scenario as a pure builder with physics tests, and register it in `inde
 
    **Test:** the Moon stays bound for 1 year, between 3.5e8 and 4.1e8 m.
 
+   **Implemented as:** `earthMoon.ts` copies Earth and the Moon from `solarSystemScenario()` and subtracts their barycentre's position and velocity; initial view 1.2e9 m. Measured over 1 year (hourly samples): 3.633e8–4.055e8 m, the two-body Kepler range of a = 3.844e8 m, e = 0.0549. Barycentre residual 1.1e-5 m and momentum 2.3e13 kg·m/s (rounding of the heliocentric positions).
+
 2. **`binary-star`:** two 0.8 M☉ stars on a 0.2 AU circular mutual orbit. A circumbinary rocky planet at 1.2 AU, outside the stability limit of about 2.5 × the separation, on a circular orbit around the barycentre. dt 1 h. `star: true` for both stars.
 
    **Test:** after 5 years the planet stays between 1.0 and 1.4 AU from the barycentre.
