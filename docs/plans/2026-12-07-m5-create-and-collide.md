@@ -1,0 +1,167 @@
+# M5: Create, Throw and Collide — Implementation Plan
+
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task.
+
+**Goal:** The user can create bodies from templates. Placing one is two gestures: click to place, then drag to set the velocity. While dragging, a live predicted trajectory is shown. A "circular orbit" shortcut is available.
+
+Collisions become visible: merges, a brief impact flash, and debris drawn as particles. Physics stays fast enough with many debris particles.
+
+**Architecture:**
+- **Physics:**
+  - chained-merge debris is fixed;
+  - a sort-and-sweep broadphase is added for collisions;
+  - a pure `predictTrajectory` runs on a cloned state without debris.
+- **Worker:** adds the `addBody` and `predict` commands, and the `bodyAdded`, `prediction` and `collisions` messages.
+- **Render:**
+  - `SceneView.addBody(info)` adds a body incrementally;
+  - debris is drawn as one `THREE.Points`;
+  - impact flashes are additive sprites that bloom;
+  - a dashed prediction line.
+- **UI:** a template palette and a placement controller. The controller is a state machine: idle → placing → aiming → idle. Its pure logic is in `src/ui/placement.ts`.
+
+**Read first:**
+- `CLAUDE.md`
+- design §3 and §5
+- `docs/plans/review-followups.md` (M5 items)
+- `src/physics/{collisions,debris,simulation,state}.ts`
+- `src/sim/{worker,publisher,protocol,client,inspect}.ts`
+- `src/render/SceneView.ts`
+- `src/ui/{store,Inspector}.tsx`
+
+**Rules:**
+- TDD for every pure module. Never loosen a tolerance. One commit per task. Keep this plan in sync, adding "Implemented as" notes under each task's requirements.
+- **This machine is low on memory.** Run lint, then typecheck, then test, then build, one after another. Don't copy `node_modules`.
+- The controller does the browser checks after Tasks 6 and 8.
+
+---
+
+## Task 1: Chained-merge debris
+
+When a merge survivor is absorbed later in the same `resolveCollisions` pass, its event must point to the **final** survivor. Do this with an `absorbedId → survivorId` map resolved at the end of the pass. Then `spawnDebris` gets an id that still exists.
+
+**Test:** in a three-body chain (A absorbs B, then C absorbs A), both events end up with `survivorId = C`, and debris spawns for both.
+
+**Commit:** `fix(physics): chained merges report the final survivor`
+
+## Task 2: Sort-and-sweep broadphase (`src/physics/broadphase.ts`)
+
+**Requirements:**
+- For each body, build the swept AABB of the step on the x axis: [min(x, x + vx·dt) − r, max(x, x + vx·dt) + r].
+- Sort by the minimum (reusing a scratch index array), sweep, and run only the existing narrow-phase swept test on overlapping pairs.
+- Skip test–test pairs, as today.
+
+**Tests:**
+- identical events and resulting state against the current brute-force path, on 200 random scenes of mixed massive and test bodies (seeded `Mulberry32`);
+- a benchmark-style test that a step at 2000 massive + 5000 test bodies is faster than brute force. Assert only a relative speedup (at least 3×) so CI timing doesn't make it flaky. Record the absolute times in the commit message.
+
+**Commit:** `perf(physics): sort-and-sweep collision broadphase`
+
+## Task 3: Trajectory prediction (`src/physics/predict.ts`)
+
+**Signature:** `predictTrajectory(state, body: BodyInit, opts: { dt, steps, sampleEvery, softening? })` returns `{ points: Float64Array, impactId: number | null, impactIndex: number }`.
+
+**Requirements:**
+- Clone the massive bodies only (no debris) and add the body.
+- Integrate with `yoshida4`.
+- After each step, check with the swept test whether the new body hits a massive body. On a hit, stop and report the hit body's id.
+- Sample the new body's position every `sampleEvery` steps.
+- Never modify the input state.
+
+**Tests:**
+- prediction in a two-body circular setup closes the orbit, with the end within 1e-3 of a relative error of the start after one period;
+- a body aimed at Earth reports Earth's id and stops early;
+- the input state is unchanged (deep-compare the arrays).
+
+**Commit:** `feat(physics): trajectory prediction on a cloned state`
+
+## Task 4: Templates (`src/scenarios/templates.ts`)
+
+Each template has: id, name, mass, radius, colour, `star?`, and `style?` (the body style key for the texture).
+
+| Template | Mass | Radius | Style |
+|---|---|---|---|
+| asteroid (Ceres-like) | 9.4e20 kg | 4.7e5 m | none, grey |
+| moon | Moon's | Moon's | 'Moon' |
+| rocky planet | Earth's | Earth's | 'Earth'? Don't use Earth's texture, it would be confusing. Use 'Mars'-style rocky with a distinct colour, or no texture. **Decide, and note the decision here.** |
+| gas giant | Jupiter's | Jupiter's | 'Jupiter' |
+| red dwarf | 0.2 M☉ | 0.2 R☉ | star, '#ff6b4a' |
+| Sun-like star | 1 M☉ | 1 R☉ | star, 'Sun' |
+
+- New bodies get unique names: "Rocky planet 1", then "Rocky planet 2", and so on, from a pure `nextName` helper.
+- `BodyInfo` gains `style?: string`. `bodyVisual` uses `styleFor(info.style ?? info.name)`.
+
+**Tests:** template sanity checks (density in a plausible range for each kind), and `nextName`.
+
+**Commit:** `feat(scenarios): body templates and unique naming`
+
+## Task 5: Worker commands
+
+**Protocol additions:**
+- `ToWorker`:
+  - `{type:'addBody', template, position:[x,y,z], velocity:[vx,vy,vz] | 'circular'}`
+  - `{type:'predict', requestId, template, position, velocity | 'circular'}`
+- `FromWorker`:
+  - `{type:'bodyAdded', info}`
+  - `{type:'prediction', requestId, velocity:[...], points, impactId}`, with the resolved velocity included so the UI can use it
+  - `{type:'collisions', events:[{x,y,z,energy,survivorId,absorbedId}]}`
+
+**Requirements:**
+- **`'circular'`:** find the dominant body at that position. Use a pure helper in `inspect.ts`: the body whose Hill sphere contains the point, using the published parents and Hill radii, or the root. Set the velocity to that body's velocity plus √(GM/r) along ẑ × r̂, or along the parent's orbit normal × r̂ when the parent has its own orbit.
+- **Prediction settings:** dt is the scenario dt. Use about 2 parent-orbit periods with ~600 points, capped at 20,000 steps. Throttle: at most one prediction in flight. Drop stale `requestId`s on the client.
+- **Collisions:** drain the simulation's events each tick and post `collisions` when there are any. Include the position of the survivor right after the merge.
+
+**Tests:** the pure helpers (dominant body, circular velocity).
+
+**Commit:** `feat(sim): add bodies, predict trajectories, publish collisions`
+
+## Task 6: Render additions
+
+1. **`SceneView.addBody(info)`:** incremental, so no full `setBodies`. It creates the visual, the label and the trail.
+2. **Debris:** bodies with `kind === Test` in the frame are excluded from the body groups. Draw them as one `THREE.Points` with a fixed 2 px size and a warm grey colour, reusing a growable `Float32Array` with the positions made relative to the origin. They are not pickable and have no labels.
+3. **Impact flash:**
+   - On each collision, add a sprite at the impact point. Its size scales with log(energy), and it is relative to the origin each frame.
+   - The colour is above 1 so it blooms.
+   - It fades over 1.5 s of wall time, and there are at most 16 at once.
+4. **Prediction line:**
+   - A dashed line (`LineDashedMaterial`, call `computeLineDistances`), relative to the origin.
+   - The line is cyan.
+   - If the prediction hits a body, draw a red marker at the impact point.
+
+**Controller browser check:** use a temporary dev hook, `window.__orbital` in dev only, to send `addBody` aimed at Earth. The check passes when:
+- a merge happens and debris appears;
+- the flash blooms;
+- the frame rate stays smooth.
+
+**Commit:** `feat(render): incremental bodies, debris particles, impact flashes, prediction line`
+
+## Task 7: Placement controller (`src/ui/placement.ts` is pure; wiring is glue)
+
+**Pure state machine:**
+- **Start:** `idle → placing(template)` when a palette button is pressed.
+- **Placing:** pointer move computes the ghost position on the placement plane. The plane is the ecliptic-parallel plane through the focus body. Do the ray-plane intersection in float64 world coordinates, with a pure helper and tests, including ray parallel to the plane and plane behind the camera.
+- **Aiming:** pointer down fixes the position and enters `aiming`. Pointer move sets the velocity: the drag vector on the plane, multiplied by `circularSpeedAtPosition / (100 px of drag)`. That makes 100 px equal the circular speed there, so the scale works at any zoom.
+- **Release:** pointer up commits with `addBody`.
+- **Keys:** `C` commits a circular orbit immediately; `Esc` cancels at any stage.
+- **Disabled gestures:** while placing or aiming, camera orbit-drag and click-to-focus are off. Wheel zoom still works.
+
+**Wiring:**
+- In `placing`, show a ghost sphere.
+- In `aiming`, send `predict` requests, throttled to about 10 Hz.
+- On commit, select and focus the new body.
+
+**Tests:** state transitions, the ray-plane helper, and the drag → velocity scaling.
+
+**Commit:** `feat(ui): place and throw bodies with live trajectory prediction`
+
+## Task 8: Template palette and docs
+
+1. **Palette:** a compact bar with one button per template (icon dot plus name), and a hint line for the active mode ("click to place · drag to throw · C circular orbit · Esc cancel"). Use the existing panel styling and make it keyboard accessible.
+2. **Keyboard shortcut:** `N` opens the palette or cycles through the templates.
+3. **Docs:** update `CLAUDE.md` and `review-followups.md`.
+
+**Controller browser check:**
+- place a rocky planet on a circular orbit;
+- throw a Jupiter at Earth: the prediction shows the impact, and it merges with debris;
+- `Esc` cancels.
+
+**Commit:** `feat(ui): template palette; docs: M5 status`
