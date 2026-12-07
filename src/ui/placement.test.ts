@@ -22,9 +22,22 @@ const start: PlacementEvent = { type: 'start', template: 'moon', refId: 4 };
 describe('placementStep', () => {
   it('idle → placing on start; the ghost follows the pointer on the plane', () => {
     const { state } = run([start, { type: 'move', point: [5, 6, 0], metresPerPx: 1 }]);
-    expect(state).toEqual({ mode: 'placing', template: 'moon', refId: 4, ghost: [5, 6, 0] });
-    // Off the plane (null): the ghost is hidden.
-    expect(run([{ type: 'move', point: null, metresPerPx: 1 }], state).state).toMatchObject({ ghost: null });
+    expect(state).toEqual({ mode: 'placing', template: 'moon', refId: 4, ghost: [5, 6, 0], missed: false });
+    // Off the plane (null): the ghost is hidden, and the miss is recorded so the hint can say why.
+    expect(run([{ type: 'move', point: null, metresPerPx: 1 }], state).state).toMatchObject({ ghost: null, missed: true });
+  });
+
+  it('a pointer that leaves the scene hides the ghost without counting as a miss', () => {
+    const { state } = run([start, { type: 'move', point: null, metresPerPx: 1 }, { type: 'leave' }]);
+    expect(state).toMatchObject({ mode: 'placing', ghost: null, missed: false });
+    // While aiming, leaving keeps the aim (the pointer is captured; the drag ends on release).
+    const aiming = run([start, { type: 'down', point: [0, 0, 0], metresPerPx: 1 }]).state;
+    expect(run([{ type: 'leave' }], aiming).state).toBe(aiming);
+  });
+
+  it('a hit after a miss clears the miss', () => {
+    const { state } = run([start, { type: 'move', point: null, metresPerPx: 1 }, { type: 'move', point: [1, 1, 0], metresPerPx: 1 }]);
+    expect(state).toMatchObject({ ghost: [1, 1, 0], missed: false });
   });
 
   it('pointer down fixes the position and aims; moves set the drag; release commits', () => {
@@ -50,9 +63,9 @@ describe('placementStep', () => {
     expect(state).toMatchObject({ mode: 'aiming', drag: [3, 4, 0] });
   });
 
-  it('a down off the plane does not start aiming', () => {
+  it('a down off the plane does not start aiming, and is a miss', () => {
     const { state } = run([start, { type: 'down', point: null, metresPerPx: 1 }]);
-    expect(state.mode).toBe('placing');
+    expect(state).toMatchObject({ mode: 'placing', missed: true });
   });
 
   it('releasing before the circular speed is known commits a circular orbit', () => {
@@ -85,14 +98,14 @@ describe('placementStep', () => {
   it('start while placing or aiming switches the template and starts over', () => {
     const aiming = run([start, { type: 'down', point: [0, 0, 0], metresPerPx: 1 }]).state;
     expect(run([{ type: 'start', template: 'asteroid', refId: 2 }], aiming).state).toEqual({
-      mode: 'placing', template: 'asteroid', refId: 2, ghost: null,
+      mode: 'placing', template: 'asteroid', refId: 2, ghost: null, missed: false,
     });
   });
 
   it('ignores events that do not apply to the mode', () => {
     for (const ev of [
       { type: 'move', point: [1, 1, 0], metresPerPx: 1 }, { type: 'down', point: [1, 1, 0], metresPerPx: 1 },
-      { type: 'up' }, { type: 'frame', frame }, { type: 'circular' },
+      { type: 'up' }, { type: 'frame', frame }, { type: 'circular' }, { type: 'leave' },
     ] as PlacementEvent[]) {
       expect(placementStep(IDLE, ev)).toEqual({ state: IDLE, commit: null });
     }

@@ -27,7 +27,11 @@ export interface AimFrame {
 
 export type Placement =
   | { mode: 'idle' }
-  | { mode: 'placing'; template: TemplateId; refId: number | null; ghost: Vec3 | null }
+  | {
+    mode: 'placing'; template: TemplateId; refId: number | null; ghost: Vec3 | null;
+    /** The pointer is over the scene but its ray misses the placement plane: the hint says why nothing happens. */
+    missed: boolean;
+  }
   | {
     mode: 'aiming'; template: TemplateId; refId: number | null; position: Vec3;
     /** From the position to the pointer on the plane (m). */
@@ -46,6 +50,8 @@ export type PlacementEvent =
   /** The pointer moved; `point` is where it meets the placement plane (null: it does not). */
   | { type: 'move'; point: Vec3 | null; metresPerPx: number }
   | { type: 'down'; point: Vec3 | null; metresPerPx: number }
+  /** The pointer left the scene (over a panel, or out of the window): no ghost, but not a miss. */
+  | { type: 'leave' }
   | { type: 'up' }
   /** The circular-orbit answer for the aimed position arrived. */
   | { type: 'frame'; frame: AimFrame }
@@ -69,11 +75,11 @@ export function placementStep(s: Placement, ev: PlacementEvent): { state: Placem
   const same = { state: s, commit: null };
   switch (ev.type) {
     case 'start':
-      return { state: { mode: 'placing', template: ev.template, refId: ev.refId, ghost: null }, commit: null };
+      return { state: { mode: 'placing', template: ev.template, refId: ev.refId, ghost: null, missed: false }, commit: null };
     case 'cancel':
       return { state: IDLE, commit: null };
     case 'move':
-      if (s.mode === 'placing') return { state: { ...s, ghost: ev.point }, commit: null };
+      if (s.mode === 'placing') return { state: { ...s, ghost: ev.point, missed: ev.point === null }, commit: null };
       if (s.mode === 'aiming') {
         const drag: Vec3 = ev.point
           ? [ev.point[0] - s.position[0], ev.point[1] - s.position[1], ev.point[2] - s.position[2]]
@@ -81,8 +87,11 @@ export function placementStep(s: Placement, ev: PlacementEvent): { state: Placem
         return { state: { ...s, drag, metresPerPx: ev.metresPerPx }, commit: null };
       }
       return same;
+    case 'leave':
+      return s.mode === 'placing' ? { state: { ...s, ghost: null, missed: false }, commit: null } : same;
     case 'down':
-      if (s.mode !== 'placing' || !ev.point) return same;
+      if (s.mode !== 'placing') return same;
+      if (!ev.point) return { state: { ...s, ghost: null, missed: true }, commit: null };
       return {
         state: {
           mode: 'aiming', template: s.template, refId: s.refId, position: ev.point, drag: [0, 0, 0],

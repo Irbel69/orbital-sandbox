@@ -184,7 +184,7 @@ describe('sim store', () => {
     const store = loadedStore();
     expect(store.getState().placement).toEqual({ mode: 'idle' });
     store.getState().startPlacement('rocky-planet');
-    expect(store.getState().placement).toEqual({ mode: 'placing', template: 'rocky-planet', refId: 2, ghost: null });
+    expect(store.getState().placement).toEqual({ mode: 'placing', template: 'rocky-planet', refId: 2, ghost: null, missed: false });
     store.getState().placementEvent({ type: 'move', point: [1, 2, 0], metresPerPx: 1 });
     expect(store.getState().placementEvent({ type: 'circular' })).toEqual({
       template: 'rocky-planet', refId: 2, position: [1, 2, 0], velocity: 'circular',

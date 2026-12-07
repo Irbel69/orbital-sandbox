@@ -6,6 +6,8 @@ const { startPlacement, cancelPlacement } = simStore.getState();
 
 const HINTS = {
   placing: 'click to place · drag to throw · C circular orbit · Esc cancel',
+  missed:
+    "can't place here: the placement plane (through the focus, parallel to the ecliptic) is not under the pointer · point nearer the focus · Esc cancel",
   aiming: 'drag to set the speed (100 px = circular orbit) · release to throw · C circular orbit · Esc cancel',
 } as const;
 
@@ -28,7 +30,7 @@ function onBarKey(e: KeyboardEvent<HTMLDivElement>) {
  * cancels). While placing, the hint line says what the pointer and keys do.
  */
 export function Palette() {
-  const mode = useSim((s) => s.placement.mode);
+  const mode = useSim((s) => (s.placement.mode === 'placing' && s.placement.missed ? 'missed' : s.placement.mode));
   const active = useSim((s) => (s.placement.mode === 'idle' ? null : s.placement.template));
   return (
     <>
@@ -45,7 +47,7 @@ export function Palette() {
         ))}
       </div>
       {mode !== 'idle' && (
-        <div className="hud-hint placement-hint" role="status">
+        <div className={`hud-hint placement-hint${mode === 'missed' ? ' is-warning' : ''}`} role="status">
           {HINTS[mode]}
         </div>
       )}

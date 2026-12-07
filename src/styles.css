@@ -2,10 +2,17 @@ html, body, #root { margin: 0; height: 100%; background: #000; overflow: hidden;
 canvas.viewport { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: grab; }
 canvas.viewport:active { cursor: grabbing; }
 canvas.viewport:focus { outline: none; }
-canvas.viewport.is-placing, canvas.viewport.is-placing:active { cursor: crosshair; }
-.hud { position: fixed; inset: 0; pointer-events: none; color: #dfe6f3;
+.is-placing canvas.viewport, .is-placing canvas.viewport:active { cursor: crosshair; }
+/* While placing a body, the tree, the inspector and the labels let the pointer through to the scene (dimmed);
+   the palette, the toggles and the time bar stay usable. */
+.is-placing .tree, .is-placing .inspector { opacity: 0.35; }
+.is-placing .tree, .is-placing .tree *, .is-placing .inspector, .is-placing .inspector *,
+.is-placing .body-label { pointer-events: none; }
+.hud { position: fixed; inset: 0; pointer-events: none; color: #dfe6f3; user-select: none; -webkit-user-select: none;
   font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .hud a, .hud button, .hud input, .hud select, .hud summary { pointer-events: auto; }
+/* No HUD text is selected by a drag (camera or placement) that crosses it; the fields stay selectable. */
+.hud input, .hud textarea { user-select: text; -webkit-user-select: text; }
 .hud :focus-visible { outline: 2px solid #8fb3ff; outline-offset: 2px; }
 .hud button { font: inherit; color: inherit; cursor: pointer; }
 .panel { pointer-events: auto; background: rgba(12, 16, 26, 0.72); border: 1px solid rgba(255, 255, 255, 0.08);
@@ -95,12 +102,13 @@ canvas.viewport.is-placing, canvas.viewport.is-placing:active { cursor: crosshai
 .palette button:hover { background: rgba(255, 255, 255, 0.08); }
 .palette button[aria-pressed="true"] { background: rgba(143, 179, 255, 0.16); border-color: rgba(143, 179, 255, 0.55); }
 .placement-hint { opacity: 0.9; color: #8fd8ff; }
+.placement-hint.is-warning { color: #ffb86b; }
 .hud-hint { position: absolute; bottom: 104px; left: 50%; transform: translateX(-50%); opacity: 0.55; font-size: 12px;
   width: max-content; max-width: 95vw; text-align: center; }
 .error-overlay { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(480px, 90vw);
   padding: 14px 18px; color: #ffd2d2; background: rgba(40, 10, 14, 0.9); border: 1px solid rgba(255, 120, 120, 0.4);
   border-radius: 10px; font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; text-align: center; }
-.label-layer { position: fixed; inset: 0; pointer-events: none; }
+.label-layer { position: fixed; inset: 0; pointer-events: none; user-select: none; -webkit-user-select: none; }
 .body-label { pointer-events: auto; cursor: pointer; white-space: nowrap; color: #dfe6f3;
   font: 12px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.03em;
   text-shadow: 0 0 3px #000, 0 0 6px #000, 0 1px 2px #000; }

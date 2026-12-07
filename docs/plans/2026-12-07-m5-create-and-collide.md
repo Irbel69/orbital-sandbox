@@ -219,3 +219,14 @@ Each template has: id, name, mass, radius, colour, `star?`, and `style?` (the bo
 - **Browser check (dev, headless):** Earth focused through the tree; the Rocky planet button + C placed "Rocky planet 1" around Earth (focused, selected, e ≈ 0.005 after 2.5 s next to the Moon); N N → Moon; Esc → idle; keyboard: focus Asteroid, → , Enter → placing a Moon; the narrow layout wraps the palette. The throw of a gas giant at Earth (prediction with impact marker, merge, flash, debris) was checked in Task 7 with the same code path.
 
 **Commit:** `feat(ui): template palette; docs: M5 status`
+
+## Fix after the controller's browser check
+
+The check (1366 × 820: Earth focused and zoomed out, Gas giant, press at (1100, 250), drag, release) found two bugs:
+1. **The drag selected all the page's text.** The press landed on the inspector panel, not the canvas, and the drag selected the HUD text. Fixed: the HUD and the label layer are `user-select: none` (inputs and text areas stay selectable).
+2. **No body was added.** Same cause: the press went to the panel, so the placement never left `placing` (and the ghost was hidden while the pointer was over the panel). Fixed: while placing, the tree, the inspector and the labels are dimmed and let the pointer through (`html.is-placing`), so the whole scene can be placed in; the palette, toggles and time bar stay usable. When the pointer is over the scene but its ray misses the placement plane (edge-on view, beyond 1000 camera distances, or a press there), the placing state records `missed` and the hint turns orange: "can't place here: the placement plane … is not under the pointer · point nearer the focus · Esc cancel". A pointer that leaves the canvas (`leave` event) hides the ghost without counting as a miss. Pure and tested (`placement.test.ts`).
+3. **Flashes:** now depth-tested, pulled one drawn radius towards the camera from the surface point. A flash on the near side or at the limb is never covered; one on the far side sits at the centre's depth, so only its glow around the limb shows.
+
+Re-verified with the same Playwright steps on port 5181: aiming started at (1100, 250), no text selected, the body was added on release (11 bodies, focus "Gas giant 1"); a Moon thrown at Earth's limb flashed visibly.
+
+**Commit:** `fix(ui): no text selection while dragging; reliable placement`

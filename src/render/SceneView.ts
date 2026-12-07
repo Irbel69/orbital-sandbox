@@ -159,6 +159,7 @@ export class SceneView {
   /** Soft radial dot shared by the flashes and the impact marker. */
   private readonly glowTexture: THREE.Texture;
   private readonly flashes: Flash[] = [];
+  private readonly flashOffset = new THREE.Vector3();
   private readonly predictionLine: THREE.Line<THREE.BufferGeometry, THREE.LineDashedMaterial>;
   private readonly impactMarker: THREE.Sprite;
   private prediction: Prediction | null = null;
@@ -280,7 +281,7 @@ export class SceneView {
       if (ev.absorbedId === this.focusId) this.focusOn(ev.survivorId, true);
       const material = new THREE.SpriteMaterial({
         map: this.glowTexture, color: FLASH_COLOR, blending: THREE.AdditiveBlending,
-        depthTest: false, depthWrite: false, transparent: true,
+        depthWrite: false, transparent: true,
       });
       const sprite = new THREE.Sprite(material);
       sprite.renderOrder = 3;
@@ -659,6 +660,12 @@ export class SceneView {
       if (group?.visible) {
         const r = group.scale.x;
         pos.set(group.position.x + f.normal[0] * r, group.position.y + f.normal[1] * r, group.position.z + f.normal[2] * r);
+        // Depth-tested, and pulled one drawn radius towards the camera: then the body never covers a flash on
+        // its near side or at its limb, while one on the far side sits at the centre's depth and only its
+        // glow around the limb shows, as if from behind.
+        const toCamera = this.flashOffset.subVectors(this.camera.position, pos);
+        const d = toCamera.length();
+        if (d > 0) pos.addScaledVector(toCamera, Math.min(r, 0.5 * d) / d);
       } else {
         pos.set(f.site[0] - origin[0], f.site[1] - origin[1], f.site[2] - origin[2]);
       }

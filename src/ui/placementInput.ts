@@ -74,6 +74,11 @@ export function attachPlacement(
     dispatch({ type: 'up' });
   };
 
+  /** Over a panel or out of the window: no ghost there (and no "can't place here" either). */
+  const onLeave = (): void => {
+    if (store.getState().placement.mode === 'placing') dispatch({ type: 'leave' });
+  };
+
   /** The browser took the pointer (a touch became a scroll, capture lost): drop the aim, keep placing. */
   const onCancel = (): void => {
     const s = store.getState().placement;
@@ -84,13 +89,16 @@ export function attachPlacement(
   canvas.addEventListener('pointerdown', onDown);
   canvas.addEventListener('pointerup', onUp);
   canvas.addEventListener('pointercancel', onCancel);
+  canvas.addEventListener('pointerleave', onLeave);
 
   const unsubscribe = store.subscribe((state, prev) => {
     const s = state.placement;
     const p = prev.placement;
     if (s === p) return;
     view.pointerGestures = s.mode === 'idle';
-    canvas.classList.toggle('is-placing', s.mode !== 'idle');
+    // On the root: the crosshair, and the tree, inspector and labels let the pointer through (styles.css),
+    // so the whole scene can be placed in.
+    document.documentElement.classList.toggle('is-placing', s.mode !== 'idle');
     const t = s.mode === 'idle' ? undefined : templateById(s.template);
     if (s.mode === 'placing' && s.ghost && t) {
       view.setGhost({ refId: s.refId, offset: s.ghost, radius: t.radius, color: t.color });
@@ -144,6 +152,8 @@ export function attachPlacement(
       canvas.removeEventListener('pointerdown', onDown);
       canvas.removeEventListener('pointerup', onUp);
       canvas.removeEventListener('pointercancel', onCancel);
+      canvas.removeEventListener('pointerleave', onLeave);
+      document.documentElement.classList.remove('is-placing');
     },
   };
 }
