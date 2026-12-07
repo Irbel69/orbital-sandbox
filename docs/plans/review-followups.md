@@ -24,7 +24,7 @@ From the final M2 review:
 - **Per-frame allocations (render side):** partly done in M3: `SceneView.render` reuses its id → index `Map` and sun-direction vector. Still open: `interpolateFrames` allocates a new `Float64Array` every frame; `pickAndFocus` allocates its candidate list per click (fine). Reuse buffers (see also M5/M6 below).
 - **Interpolation chord at high warp:** linear blending between frames cuts the chord of the orbit; at 1 yr/s the Moon visibly wobbles around Earth. Options: interpolate relative to the parent, or Hermite with velocities in the frame.
 - **Minimum on-screen radius:** done in M3: 3 px radius (`MIN_RADIUS_PX`), a 6 px diameter; design §4 now says "diameter".
-- **Resize and DPR:** use a `ResizeObserver` on the canvas instead of `window.resize`, and react to `devicePixelRatio` changes (moving between monitors, browser zoom).
+- **Resize and DPR:** done in M4: `SceneView` observes its canvas with a `ResizeObserver` (App's `window.resize` listener is gone) and re-arms a `(resolution: Xdppx)` `matchMedia` listener on every change; `resize()` re-reads the pixel ratio (capped at 2).
 - **HUD accessibility:** partly done in M3: `title`s (with keys) on every button, `aria-pressed` on the display toggles, and a clearer hint line ("< > speed"). Done in M4: `aria-pressed` on Pause and a `:focus-visible` style. Still open: a layout for narrow screens.
 - **Touch:** pinch to zoom (two pointers); the controller currently ignores the second pointer.
 

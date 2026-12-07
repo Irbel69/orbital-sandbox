@@ -126,8 +126,6 @@ export function App() {
       if (s.selectedId !== null && !frameHas(latest, s.selectedId)) s.select(null);
     }, HUD_REFRESH_MS);
 
-    const onResize = () => view.resize();
-    window.addEventListener('resize', onResize);
     // A hidden tab stops the simulation (rAF stops too, so nothing would be drawn) without changing Pause.
     const onVisibility = () => client.send({ type: 'setHidden', hidden: document.hidden });
     document.addEventListener('visibilitychange', onVisibility);
@@ -137,7 +135,6 @@ export function App() {
       cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(hudTimer);
-      window.removeEventListener('resize', onResize);
       client.dispose();
       view.dispose();
       clientRef.current = null;

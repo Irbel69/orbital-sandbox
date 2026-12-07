@@ -117,6 +117,9 @@ export class SceneView {
   private origin: Vec3 = [0, 0, 0];
   private focusId: number | null = null;
   private flight: Flight | null = null;
+  private readonly resizeObserver: ResizeObserver;
+  /** Matches the current devicePixelRatio; replaced on every change (moving to another monitor, zoom). */
+  private dprQuery: MediaQueryList | null = null;
   /**
    * Called when the focus changes: `setView`, `focusOn` (also from a canvas click or a label) and the
    * fallback focus when the focused body vanished. Not called by `setBodies`, which only clears it.
@@ -125,7 +128,6 @@ export class SceneView {
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.textures = new TextureCache(this.renderer.capabilities.getMaxAnisotropy());
@@ -156,6 +158,10 @@ export class SceneView {
       },
     );
     this.resize();
+    // The canvas, not the window: its size can change without a window resize (layout, scrollbars).
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(canvas);
+    this.watchPixelRatio();
   }
 
   setBodies(bodies: BodyInfo[]): void {
@@ -298,9 +304,11 @@ export class SceneView {
     this.labelRenderer.render(this.scene, this.camera);
   }
 
+  /** Matches the drawing buffer to the canvas's CSS size and the current device pixel ratio (capped at 2). */
   resize(): void {
     const width = this.canvas.clientWidth || 1;
     const height = this.canvas.clientHeight || 1;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(width, height, false);
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
     this.composer.setSize(width, height);
@@ -311,6 +319,9 @@ export class SceneView {
 
   dispose(): void {
     this.onFocusChange = null;
+    this.resizeObserver.disconnect();
+    this.dprQuery?.removeEventListener('change', this.onPixelRatioChange);
+    this.dprQuery = null;
     this.controller.dispose();
     this.clearBodies();
     this.sphere.dispose();
@@ -326,6 +337,21 @@ export class SceneView {
     // new renderer gets the same WebGL context back from getContext(). A lost context would stay lost.
     this.renderer.dispose();
   }
+
+  /**
+   * A `(resolution: Xdppx)` query only reports leaving the current ratio, so it is re-armed for the new one
+   * on every change. The canvas's CSS size may stay the same (the ResizeObserver then stays quiet).
+   */
+  private watchPixelRatio(): void {
+    this.dprQuery?.removeEventListener('change', this.onPixelRatioChange);
+    this.dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    this.dprQuery.addEventListener('change', this.onPixelRatioChange);
+  }
+
+  private readonly onPixelRatioChange = (): void => {
+    this.resize();
+    this.watchPixelRatio();
+  };
 
   /**
    * Milky Way panorama on a large inverted sphere that follows the camera: drawn first (renderOrder −1)
