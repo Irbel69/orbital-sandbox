@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  commitDraft, formatDensity, formatEccentricity, formatInputKm, formatInputKms, parseRadiusKm, parseSpeedKms,
+  commitDraft, MAX_RADIUS_KM, MAX_SPEED_KMS, formatDensity, formatEccentricity, formatInputKm, formatInputKms, parseRadiusKm, parseSpeedKms,
 } from './inspectorInput';
 import { parseMass } from './units';
 
@@ -19,6 +19,16 @@ describe('inspector input', () => {
     expect(parseSpeedKms('0')).toBe(0);
     expect(parseSpeedKms('.5')).toBe(500);
     for (const bad of ['', '-0.1', 'fast', 'NaN', '1e999']) expect(parseSpeedKms(bad)).toBeNull();
+  });
+
+  it('caps the radius at 1e9 km and the speed below the speed of light', () => {
+    expect(MAX_RADIUS_KM).toBe(1e9);
+    expect(MAX_SPEED_KMS).toBe(299_792.458);
+    expect(parseRadiusKm('1e9')).toBe(1e12);
+    expect(parseRadiusKm('1.0000001e9')).toBeNull();
+    expect(parseSpeedKms('299792.457')).toBeCloseTo(299_792_457, 3);
+    expect(parseSpeedKms('299792.458')).toBeNull();
+    expect(parseSpeedKms('1e6')).toBeNull();
   });
 
   it('formats input values as plain numbers with 6 significant figures that parse back', () => {

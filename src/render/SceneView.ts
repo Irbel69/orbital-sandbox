@@ -122,9 +122,10 @@ export class SceneView {
   private dprQuery: MediaQueryList | null = null;
   /**
    * Called when the focus changes: `setView`, `focusOn` (also from a canvas click or a label) and the
-   * fallback focus when the focused body vanished. Not called by `setBodies`, which only clears it.
+   * fallback focus when the focused body vanished (`auto` true only for that one). Not called by
+   * `setBodies`, which only clears it.
    */
-  onFocusChange: ((id: number) => void) | null = null;
+  onFocusChange: ((id: number, auto: boolean) => void) | null = null;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
@@ -220,11 +221,14 @@ export class SceneView {
     this.flight = null;
     this.controller.distance = distance;
     this.controller.minDistance = 1.5 * (this.infos.get(focusId)?.radius ?? 1);
-    if (changed) this.onFocusChange?.(focusId);
+    if (changed) this.onFocusChange?.(focusId, false);
   }
 
-  /** Fly to a body: the origin blends to it and the distance log-interpolates over FLY_MS. */
-  focusOn(id: number): void {
+  /**
+   * Fly to a body: the origin blends to it and the distance log-interpolates over FLY_MS. `auto` marks a
+   * focus the view chose itself (the fallback), as reported to `onFocusChange`.
+   */
+  focusOn(id: number, auto = false): void {
     const info = this.infos.get(id);
     if (!info || id === this.focusId) return;
     this.flight = {
@@ -236,7 +240,7 @@ export class SceneView {
     };
     this.focusId = id;
     this.controller.minDistance = 1.5 * info.radius;
-    this.onFocusChange?.(id);
+    this.onFocusChange?.(id, auto);
   }
 
   focusName(): string {
@@ -252,7 +256,7 @@ export class SceneView {
     // The focused body vanished (merged or removed): fly to the largest body left.
     if (this.focusId !== null && !index.has(this.focusId)) {
       const next = fallbackFocus(frame, (id) => this.infos.has(id));
-      if (next !== null) this.focusOn(next);
+      if (next !== null) this.focusOn(next, true);
     }
 
     const fi = this.focusId === null ? undefined : index.get(this.focusId);

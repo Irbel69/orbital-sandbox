@@ -39,3 +39,17 @@ export function smoothAchieved(prev: number | null, sample: number, alpha = ACHI
 export function isLimited(warp: number, achieved: number | null, paused: boolean): boolean {
   return !paused && achieved !== null && achieved < warp * LIMITED_BELOW;
 }
+
+/**
+ * Frames received this soon (ms) after a warp or pause change may still have been produced at the old
+ * setting: the command and the frame cross in flight, and the worker applies it on its next tick (~17 ms).
+ */
+export const SAMPLE_SETTLE_MS = 100;
+
+/**
+ * Whether a frame received at `receivedAt` (ms) is an achieved-warp sample: received at least
+ * SAMPLE_SETTLE_MS after the last change (`changedAt`), and not the frame already sampled (`lastAt`).
+ */
+export function acceptSample(receivedAt: number, changedAt: number, lastAt: number | null): boolean {
+  return receivedAt !== lastAt && receivedAt - changedAt >= SAMPLE_SETTLE_MS;
+}

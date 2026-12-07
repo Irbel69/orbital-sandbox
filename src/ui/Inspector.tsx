@@ -38,17 +38,29 @@ interface FieldProps {
   title?: string;
   /** A unit, or a unit selector, after the input. */
   after?: ReactNode;
+  /**
+   * A change discards the draft and any error (the mass unit changed). Not a React key: remounting would
+   * also remount `after`, and the unit select would lose the keyboard focus.
+   */
+  resetKey?: string;
 }
 
 /**
  * A number input over a live value. Focus freezes it (live updates would move the caret), Enter or blur
  * applies it, Escape reverts it. Invalid text stays, marked, with a message, and nothing is sent.
  */
-function NumberField({ label, value, parse, onCommit, invalidText, disabled, title, after }: FieldProps) {
+function NumberField({ label, value, parse, onCommit, invalidText, disabled, title, after, resetKey }: FieldProps) {
   const id = useId();
   const [draft, setDraft] = useState<string | null>(null);
   const [initial, setInitial] = useState('');
   const [invalid, setInvalid] = useState(false);
+  const [seenResetKey, setSeenResetKey] = useState(resetKey);
+  if (resetKey !== seenResetKey) {
+    // Adjusting state while rendering (React's documented pattern for resetting on a prop change).
+    setSeenResetKey(resetKey);
+    setDraft(null);
+    setInvalid(false);
+  }
   /** Escape blurs without applying. */
   const skipCommit = useRef(false);
 
@@ -189,7 +201,7 @@ function BodyPanel({ id, data, onEdit, onDelete, collapsed, onToggle }: BodyPane
         <div id={detailsId}>
           <section aria-label="Body">
             <NumberField
-              key={unit} label="Mass" value={formatMass(data.mass, unit)} parse={(t) => parseMass(t, unit)}
+              resetKey={unit} label="Mass" value={formatMass(data.mass, unit)} parse={(t) => parseMass(t, unit)}
               onCommit={(mass) => onEdit(id, { mass })} invalidText="Enter a number greater than 0."
               disabled={massless} title={massless ? 'Test particles are massless' : undefined}
               after={
@@ -204,7 +216,7 @@ function BodyPanel({ id, data, onEdit, onDelete, collapsed, onToggle }: BodyPane
             />
             <NumberField
               label="Radius" value={formatInputKm(data.radius)} parse={parseRadiusKm}
-              onCommit={(radius) => onEdit(id, { radius })} invalidText="Enter a number of km, 0 or more."
+              onCommit={(radius) => onEdit(id, { radius })} invalidText="Enter a number of km from 0 to 1e9."
               after={<span className="field-unit">km</span>}
             />
             <dl className="readouts">
@@ -215,7 +227,7 @@ function BodyPanel({ id, data, onEdit, onDelete, collapsed, onToggle }: BodyPane
             <h3>Orbit{parent ? ` around ${parent.name}` : ''}</h3>
             <NumberField
               label="Speed" value={formatInputKms(data.speedRelParent)} parse={parseSpeedKms}
-              onCommit={(speed) => onEdit(id, { speed })} invalidText="Enter a number of km/s, 0 or more."
+              onCommit={(speed) => onEdit(id, { speed })} invalidText="Enter a number of km/s from 0 to below the speed of light."
               disabled={noParent}
               title={noParent ? 'Speed is relative to the parent; this body has none' : 'Relative to the parent; keeps the direction'}
               after={<span className="field-unit">km/s</span>}
@@ -248,15 +260,47 @@ function BodyPanel({ id, data, onEdit, onDelete, collapsed, onToggle }: BodyPane
   );
 }
 
+/**
+ * When the panel closes or switches body while it held the keyboard focus (Close, or Delete), the focused
+ * element is gone and the focus would fall to <body>. Move it to the body's tree row if it is visible,
+ * else to the canvas.
+ */
+function useFocusRestore(selectedId: number | null) {
+  const asideRef = useRef<HTMLElement>(null);
+  const focusInside = useRef(false);
+  const prevSelected = useRef(selectedId);
+  useEffect(() => {
+    const onFocusIn = (e: FocusEvent) => {
+      const aside = asideRef.current;
+      focusInside.current = aside !== null && e.target instanceof Node && aside.contains(e.target);
+    };
+    document.addEventListener('focusin', onFocusIn);
+    return () => document.removeEventListener('focusin', onFocusIn);
+  }, []);
+  useEffect(() => {
+    const prev = prevSelected.current;
+    prevSelected.current = selectedId;
+    if (prev === null || prev === selectedId || !focusInside.current) return;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    focusInside.current = false;
+    const row = document.querySelector<HTMLElement>(`.tree-row[data-id="${prev}"]`);
+    if (row && row.offsetParent !== null) row.focus();
+    else document.querySelector<HTMLElement>('canvas.viewport')?.focus();
+  }, [selectedId]);
+  return asideRef;
+}
+
 /** Right panel: live data and edits for the selected body. Hidden when nothing is selected. */
 export function Inspector(props: InspectorProps) {
   const selectedId = useSim((s) => s.selectedId);
   const data = useSim((s) => s.inspect);
   // Kept across selections; collapsed from the start on a narrow screen.
   const [collapsed, setCollapsed] = useState(isNarrowScreen);
+  const asideRef = useFocusRestore(selectedId);
   if (selectedId === null) return null;
   return (
-    <aside className="panel inspector" aria-label="Inspector">
+    <aside ref={asideRef} className="panel inspector" aria-label="Inspector">
       <BodyPanel
         key={selectedId} id={selectedId} data={data} {...props}
         collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)}

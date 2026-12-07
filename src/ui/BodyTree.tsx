@@ -30,7 +30,7 @@ function TreeItem({ node, selectedId, focusId }: ItemProps) {
   return (
     <li>
       <button
-        type="button" className="tree-row" onClick={() => focus(node.id)}
+        type="button" className="tree-row" data-id={node.id} onClick={() => focus(node.id)}
         aria-current={node.id === selectedId ? 'true' : undefined} title={`Fly to ${node.name}`}
       >
         <span className={`dot${node.star ? ' is-star' : ''}`} style={{ background: node.color }} aria-hidden="true" />

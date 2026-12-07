@@ -22,6 +22,10 @@ export class SimClient {
   private parents = new Map<number, number | null>();
   private prevAt = 0;
   private latestAt = 0;
+  /** performance.now() when `latest` arrived (0 before the first frame). */
+  get latestReceivedAt(): number {
+    return this.latestAt;
+  }
   private readonly worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
 
   constructor() {

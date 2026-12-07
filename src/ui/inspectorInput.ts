@@ -1,15 +1,22 @@
 import { formatSig, parseDecimal } from './units';
 
-/** Radius in m from text in km: finite and ≥ 0, or null. */
+/**
+ * Sanity caps on edits. A radius up to 1e9 km (about 6.7 AU, past the largest known stars) and a speed
+ * below the speed of light: the simulation is Newtonian, and larger values are typos, not experiments.
+ */
+export const MAX_RADIUS_KM = 1e9;
+export const MAX_SPEED_KMS = 299_792.458;
+
+/** Radius in m from text in km: in [0, MAX_RADIUS_KM], else null. */
 export function parseRadiusKm(text: string): number | null {
   const v = parseDecimal(text);
-  const m = v === null ? NaN : v * 1000;
-  return Number.isFinite(m) ? m : null;
+  return v !== null && v <= MAX_RADIUS_KM ? v * 1000 : null;
 }
 
-/** Speed in m/s from text in km/s: finite and ≥ 0, or null. */
+/** Speed in m/s from text in km/s: in [0, MAX_SPEED_KMS), else null. */
 export function parseSpeedKms(text: string): number | null {
-  return parseRadiusKm(text);
+  const v = parseDecimal(text);
+  return v !== null && v < MAX_SPEED_KMS ? v * 1000 : null;
 }
 
 /** A plain number with 6 significant figures for an input field ("1737.4", "1.23457e-7"); "" if not finite. */

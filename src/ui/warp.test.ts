@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DAY, YEAR } from '../physics/constants';
 import { WARP_STEPS } from './format';
 import {
-  isLimited, SLIDER_MAX, SLIDER_MIN, sliderToWarp, smoothAchieved, snapWarp, WARP_MAX, WARP_MIN, warpToSlider,
+  acceptSample, isLimited, SAMPLE_SETTLE_MS, SLIDER_MAX, SLIDER_MIN, sliderToWarp, smoothAchieved, snapWarp, WARP_MAX, WARP_MIN, warpToSlider,
 } from './warp';
 
 describe('warp slider', () => {
@@ -56,5 +56,20 @@ describe('achieved warp', () => {
     expect(isLimited(DAY, 0.96 * DAY, false)).toBe(false);
     expect(isLimited(DAY, 0.5 * DAY, true)).toBe(false);
     expect(isLimited(DAY, null, false)).toBe(false);
+  });
+});
+
+describe('acceptSample', () => {
+  it('takes only frames received a settle time after the last warp or pause change', () => {
+    expect(SAMPLE_SETTLE_MS).toBe(100);
+    expect(acceptSample(1000, 1000, null)).toBe(false); // in flight when the change was sent
+    expect(acceptSample(1099, 1000, null)).toBe(false);
+    expect(acceptSample(1100, 1000, null)).toBe(true);
+    expect(acceptSample(5000, -Infinity, null)).toBe(true);
+  });
+
+  it('does not count the same frame twice', () => {
+    expect(acceptSample(2000, 1000, 2000)).toBe(false);
+    expect(acceptSample(2016, 1000, 2000)).toBe(true);
   });
 });

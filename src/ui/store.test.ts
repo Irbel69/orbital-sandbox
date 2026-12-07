@@ -38,23 +38,42 @@ describe('sim store', () => {
   });
 
   it('smooths the achieved warp and restarts it on warp, pause and idle samples', () => {
-    const store = createSimStore();
+    let now = 0;
+    const store = createSimStore({ now: () => now });
     const st = () => store.getState();
-    st().setStats(10, 100);
+    st().setStats(10, 100, 1000);
     expect(st().time).toBe(10);
     expect(st().achievedWarp).toBe(100);
-    st().setStats(20, 200);
+    st().setStats(20, 200, 1250);
     expect(st().achievedWarp).toBeCloseTo(130, 12);
-    st().setStats(30, 0); // a frame from before the warp took effect, or paused: no sample
+    st().setStats(30, 0, 1500); // a paused or idle frame: no sample
     expect(st().achievedWarp).toBeCloseTo(130, 12);
+    now = 2000;
     st().setWarp(YEAR);
     expect(st().achievedWarp).toBeNull();
-    st().setStats(40, 500);
+    now = 2300;
     st().togglePause();
     expect(st().paused).toBe(true);
     expect(st().achievedWarp).toBeNull();
-    st().setStats(50, 500);
+    st().setStats(50, 500, 2500);
     expect(st().achievedWarp).toBeNull();
+  });
+
+  it('ignores achieved samples from frames received before or just after a warp change, and repeated frames', () => {
+    let now = 0;
+    const store = createSimStore({ now: () => now });
+    const st = () => store.getState();
+    st().setStats(1, DAY, 500);
+    now = 1000;
+    st().setWarp(YEAR); // the worker still sends frames at 1 d/s for a moment
+    st().setStats(2, DAY, 900); // received before the change
+    st().setStats(3, DAY, 1050); // produced before the worker applied it
+    expect(st().achievedWarp).toBeNull();
+    expect(st().time).toBe(3);
+    st().setStats(4, YEAR, 1200);
+    expect(st().achievedWarp).toBe(YEAR);
+    st().setStats(4, 0.5 * YEAR, 1200); // the same frame again (no new frame in 250 ms)
+    expect(st().achievedWarp).toBe(YEAR);
   });
 
   it('toggles and cycles the display', () => {
@@ -87,6 +106,21 @@ describe('sim store', () => {
     store.getState().focus(3);
     expect(store.getState().focusId).toBe(3);
     expect(store.getState().selectedId).toBe(3);
+  });
+
+  it('a fallback focus re-selects only if something was selected', () => {
+    const store = loadedStore();
+    store.getState().select(null); // the inspector was closed
+    store.getState().focus(3, true);
+    expect(store.getState().focusId).toBe(3);
+    expect(store.getState().selectedId).toBeNull();
+    store.getState().select(2);
+    store.getState().focus(1, true);
+    expect(store.getState().focusId).toBe(1);
+    expect(store.getState().selectedId).toBe(1);
+    store.getState().select(null);
+    store.getState().focus(2); // a user focus (click) opens it again
+    expect(store.getState().selectedId).toBe(2);
   });
 
   it('select changes only the selection and drops the old inspection', () => {

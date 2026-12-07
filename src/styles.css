@@ -1,6 +1,7 @@
 html, body, #root { margin: 0; height: 100%; background: #000; overflow: hidden; }
 canvas.viewport { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: grab; }
 canvas.viewport:active { cursor: grabbing; }
+canvas.viewport:focus { outline: none; }
 .hud { position: fixed; inset: 0; pointer-events: none; color: #dfe6f3;
   font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .hud a, .hud button, .hud input, .hud select, .hud summary { pointer-events: auto; }

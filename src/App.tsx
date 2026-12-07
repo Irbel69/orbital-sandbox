@@ -72,8 +72,8 @@ export function App() {
     let disposed = false;
     const client = new SimClient();
     clientRef.current = client;
-    view.onFocusChange = (id) => {
-      if (!disposed) store.getState().focus(id);
+    view.onFocusChange = (id, auto) => {
+      if (!disposed) store.getState().focus(id, auto);
     };
     client.onLoaded = (msg) => {
       if (disposed) return;
@@ -88,9 +88,15 @@ export function App() {
     client.onError = (message) => {
       if (!disposed) store.getState().setError(`Simulation error: ${message}`);
     };
-    client.onHierarchy = (entries) => store.getState().receiveHierarchy(entries);
-    client.onInspect = (data) => store.getState().receiveInspect(data, (id) => frameHas(client.latest, id));
-    client.onBodyRemoved = (id) => store.getState().bodyRemoved(id);
+    client.onHierarchy = (entries) => {
+      if (!disposed) store.getState().receiveHierarchy(entries);
+    };
+    client.onInspect = (data) => {
+      if (!disposed) store.getState().receiveInspect(data, (id) => frameHas(client.latest, id));
+    };
+    client.onBodyRemoved = (id) => {
+      if (!disposed) store.getState().bodyRemoved(id);
+    };
 
     const unsubscribe = store.subscribe((s, prev) => {
       if (disposed) return;
@@ -121,7 +127,7 @@ export function App() {
       const latest = client.latest;
       if (!latest) return;
       const s = store.getState();
-      s.setStats(latest.time, latest.achievedWarp);
+      s.setStats(latest.time, latest.achievedWarp, client.latestReceivedAt);
       // A safety net: a selected body missing from the frames is gone (merged or deleted).
       if (s.selectedId !== null && !frameHas(latest, s.selectedId)) s.select(null);
     }, HUD_REFRESH_MS);
@@ -166,7 +172,8 @@ export function App() {
 
   return (
     <>
-      <canvas ref={canvasRef} className="viewport" />
+      {/* tabIndex -1: focus can be moved here (inspector closed, body deleted) without a Tab stop. */}
+      <canvas ref={canvasRef} className="viewport" tabIndex={-1} />
       <div className="hud">
         <Hud />
         <BodyTree />

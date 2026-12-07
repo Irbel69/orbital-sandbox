@@ -35,7 +35,13 @@ From the final M2 review:
 - **Display rules:** done in M4 (`src/sim/inspect.ts`): hyperbolic true anomaly in (−π, π]; ω is NaN ("—") when e < 1e-6, and the anomaly is then the argument of latitude.
 - **Hill radius:** done in M4: capped at d/2 (`computeParents`). The Eggleton Roche lobe would be more accurate for very unequal close binaries if it ever matters.
 - **Test particles:** they have no Hill parent. Add a `parentOf` that classifies any body against the computed Hill radii, and return the hill array so the UI can draw the spheres.
-- **Achieved-warp readout:** done in M4: an EMA (α = 0.3) in the store, restarted on warp and pause changes. `nextWarp` moves an off-ladder warp to the nearest rung in the direction.
+- **Achieved-warp readout:** done in M4: an EMA (α = 0.3) in the store, restarted on warp and pause changes, sampling only new frames received ≥ 100 ms after a change (`acceptSample`). `nextWarp` moves an off-ladder warp to the nearest rung in the direction.
+
+## From the M4 UI review (open)
+
+- **Component tests:** the React components (`TimeBar`, `BodyTree`, `Inspector`) are verified by lint, typecheck, build and browser checks only. They read the singleton `simStore`; to test them, let them take a store from context (`createSimStore()` per test) and add a DOM test environment.
+- **Disabled-input tooltips:** the explanation on a disabled field (mass of a test particle, speed without a parent) is a `title` on the disabled `<input>`, which many browsers do not show and screen readers may skip. Show it as visible helper text, or on a wrapper.
+- **Time bar width:** with "achieved X" and a long focus name the bar grows and shifts the centred slider; give the readouts fixed widths or truncate the focus name.
 
 ## M5 and M6 (collisions, scenarios)
 

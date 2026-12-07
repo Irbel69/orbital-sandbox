@@ -5,7 +5,7 @@ import type { ScaleMode, TrailFrame } from '../render/SceneView';
 import type { HierarchyEntry, InspectData } from '../sim/inspect';
 import type { BodyInfo } from '../sim/protocol';
 import { nextWarp } from './format';
-import { smoothAchieved, snapWarp } from './warp';
+import { acceptSample, smoothAchieved, snapWarp } from './warp';
 
 export const INITIAL_WARP = DAY;
 
@@ -46,16 +46,24 @@ export interface SimState {
   setWarp(warp: number): void;
   stepWarp(dir: 1 | -1): void;
   togglePause(): void;
-  /** A 4 Hz sample of the latest frame. An achieved warp ≤ 0 (paused or idle frame) is not a sample. */
-  setStats(time: number, achievedWarp: number): void;
+  /**
+   * A 4 Hz sample of the latest frame, received at `receivedAt` (ms, the store's clock). The time is always
+   * taken. The achieved warp counts only from a new frame received SAMPLE_SETTLE_MS after the last warp or
+   * pause change (`acceptSample`), and only if > 0 (a paused or idle frame is not a sample).
+   */
+  setStats(time: number, achievedWarp: number, receivedAt: number): void;
   setDisplay(change: Partial<Display>): void;
   toggleLabels(): void;
   cycleTrails(): void;
   toggleScale(): void;
   /** A scenario loaded: new bodies, focus and selection on the initial body, no hierarchy or inspection yet. */
   loaded(bodies: readonly BodyInfo[], focusId: number): void;
-  /** Focus (and select) a body: from the UI, or reported by `SceneView` (click, label, fallback focus). */
-  focus(id: number): void;
+  /**
+   * Focus a body, from the UI or reported by `SceneView`. A user focus (click, label, tree) also selects it.
+   * An automatic one (`auto`: the fallback after the focused body vanished) selects it only if something
+   * is selected, so it does not reopen an inspector the user closed.
+   */
+  focus(id: number, auto?: boolean): void;
   select(id: number | null): void;
   receiveHierarchy(entries: readonly HierarchyEntry[]): void;
   /**
@@ -69,7 +77,16 @@ export interface SimState {
   setError(message: string): void;
 }
 
-export function createSimStore(): StoreApi<SimState> {
+interface StoreOptions {
+  /** Clock for warp and pause changes, in the same ms as `setStats`'s receivedAt. */
+  now?: () => number;
+}
+
+export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
+  const now = opts.now ?? (() => performance.now());
+  /** When the warp or pause last changed, and the receive time of the last frame sampled. */
+  let changedAt = -Infinity;
+  let sampledAt: number | null = null;
   return createStore<SimState>()((set, get) => ({
     warp: INITIAL_WARP,
     paused: false,
@@ -85,15 +102,21 @@ export function createSimStore(): StoreApi<SimState> {
 
     setWarp: (warp) => {
       const w = snapWarp(warp);
-      if (w !== get().warp) set({ warp: w, achievedWarp: null });
+      if (w === get().warp) return;
+      changedAt = now();
+      set({ warp: w, achievedWarp: null });
     },
     stepWarp: (dir) => get().setWarp(nextWarp(get().warp, dir)),
-    togglePause: () => set((s) => ({ paused: !s.paused, achievedWarp: null })),
-    setStats: (time, achieved) =>
-      set((s) => ({
-        time,
-        achievedWarp: s.paused || !(achieved > 0) ? s.achievedWarp : smoothAchieved(s.achievedWarp, achieved),
-      })),
+    togglePause: () => {
+      changedAt = now();
+      set((s) => ({ paused: !s.paused, achievedWarp: null }));
+    },
+    setStats: (time, achieved, receivedAt) => {
+      const s = get();
+      const sample = !s.paused && achieved > 0 && acceptSample(receivedAt, changedAt, sampledAt);
+      if (sample) sampledAt = receivedAt;
+      set({ time, achievedWarp: sample ? smoothAchieved(s.achievedWarp, achieved) : s.achievedWarp });
+    },
     setDisplay: (change) => set((s) => ({ display: { ...s.display, ...change } })),
     toggleLabels: () => get().setDisplay({ labels: !get().display.labels }),
     cycleTrails: () => get().setDisplay({ trails: NEXT_TRAILS[get().display.trails] }),
@@ -106,10 +129,11 @@ export function createSimStore(): StoreApi<SimState> {
         hierarchy: [],
         inspect: null,
       }),
-    focus: (id) => {
+    focus: (id, auto = false) => {
       const s = get();
-      if (id === s.focusId && id === s.selectedId) return;
-      set({ focusId: id, selectedId: id, inspect: id === s.selectedId ? s.inspect : null });
+      const selectedId = auto && s.selectedId === null ? null : id;
+      if (id === s.focusId && selectedId === s.selectedId) return;
+      set({ focusId: id, selectedId, inspect: selectedId === s.selectedId ? s.inspect : null });
     },
     select: (id) => {
       if (id !== get().selectedId) set({ selectedId: id, inspect: null });
