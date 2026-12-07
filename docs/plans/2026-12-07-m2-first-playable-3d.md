@@ -757,13 +757,34 @@ describe('SimRunner', () => {
     expect(runner.sim.dt).toBe(1e-3);
   });
 
-  it('drops the leftover fraction when dt changes, so a smaller dt does not replay it as a burst', () => {
+  it('caps the leftover fraction at one new step when dt changes, so a smaller dt does not replay it as a burst', () => {
     const runner = makeRunner(3600);
     runner.warp = 60; // dt = 1
-    runner.tick(1 / 120); // carry 0.5 s
-    runner.warp = 30; // dt = 0.5
-    runner.tick(1 / 1000); // 0.03 s: with the old 0.5 s still carried this would be one step
+    runner.tick(0.9 / 60); // carry 0.9 s, no step yet
     expect(runner.sim.steps).toBe(0);
+    runner.warp = 6; // dt = 0.1: the 0.9 s carried would be a burst of 9 steps
+    runner.tick(1e-4); // 0.0006 s on top of a carry capped just below 0.1 s: one step
+    expect(runner.sim.dt).toBeCloseTo(0.1, 12);
+    expect(runner.sim.steps).toBe(1);
+    expect(runner.achievedWarp).toBe(6);
+  });
+
+  it('keeps time moving when the warp changes every tick', () => {
+    const runner = makeRunner(3600);
+    // A slider sending a new warp every tick: dt alternates between 1 and 1.1 s and each half-length tick
+    // carries half a step. Dropping the carry on every dt change would never take a step.
+    let expected = 0;
+    for (let k = 0; k < 120; k++) {
+      runner.warp = k % 2 === 0 ? 60 : 66;
+      runner.tick(1 / 120);
+      expected += runner.warp / 120;
+    }
+    expect(expected).toBeCloseTo(63, 9);
+    // Each 1.1 s -> 1 s change caps a 1.05 s carry to 1 s, losing 0.05 s per two ticks (3 s in all), and the
+    // final carry is under one step: 59 s of 63 s. Dropping the carry instead would give 0.
+    expect(runner.sim.time).toBeGreaterThan(0.9 * expected);
+    expect(runner.sim.time).toBeLessThanOrEqual(expected + 1e-6);
+    expect(runner.achievedWarp).toBe(66);
   });
 
   it('stops at the wall-clock budget, reports the achieved warp and drops the backlog', () => {
@@ -852,6 +873,7 @@ export interface RunnerOptions {
 }
 
 const STEP_SLACK = 1e-9;
+const CARRY_CAP_SLACK = 1e-9;
 
 function checkPositive(name: string, v: number): void {
   if (!(Number.isFinite(v) && v > 0)) throw new RangeError(`${name} must be finite and > 0, got ${v}`);
@@ -910,10 +932,11 @@ export class SimRunner {
     }
     const dt = Math.min(this.baseDt, Math.max(this.minDt, warp * this.nominalTickS));
     if (dt !== this.sim.dt) {
-      // The carried fraction was measured against the old dt. Replaying it with a smaller dt would be a
-      // burst of steps; dropping it loses less than one old step of simulated time.
+      // The carried fraction was measured against the old dt. Replaying all of it with a smaller dt would be
+      // a burst of steps, and dropping it would stall a warp that changes every tick (a dragged slider), so
+      // keep at most just under one new step.
       this.sim.dt = dt;
-      this.carry = 0;
+      this.carry = Math.min(this.carry, dt * (1 - CARRY_CAP_SLACK));
     }
     this.carry += warp * realDt;
     const wanted = Math.floor(this.carry / dt + STEP_SLACK);

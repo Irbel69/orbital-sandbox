@@ -17,6 +17,7 @@ export interface RunnerOptions {
 }
 
 const STEP_SLACK = 1e-9;
+const CARRY_CAP_SLACK = 1e-9;
 
 function checkPositive(name: string, v: number): void {
   if (!(Number.isFinite(v) && v > 0)) throw new RangeError(`${name} must be finite and > 0, got ${v}`);
@@ -75,10 +76,11 @@ export class SimRunner {
     }
     const dt = Math.min(this.baseDt, Math.max(this.minDt, warp * this.nominalTickS));
     if (dt !== this.sim.dt) {
-      // The carried fraction was measured against the old dt. Replaying it with a smaller dt would be a
-      // burst of steps; dropping it loses less than one old step of simulated time.
+      // The carried fraction was measured against the old dt. Replaying all of it with a smaller dt would be
+      // a burst of steps, and dropping it would stall a warp that changes every tick (a dragged slider), so
+      // keep at most just under one new step.
       this.sim.dt = dt;
-      this.carry = 0;
+      this.carry = Math.min(this.carry, dt * (1 - CARRY_CAP_SLACK));
     }
     this.carry += warp * realDt;
     const wanted = Math.floor(this.carry / dt + STEP_SLACK);
