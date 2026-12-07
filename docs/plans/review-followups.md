@@ -20,7 +20,7 @@ These items came up in code reviews and were deferred on purpose. Fold each one 
 
 From the final M2 review:
 
-- **Picking inside a disc:** when the click falls inside a body's real (not minimum-size) disc, prefer the body nearest the camera by depth over the nearest centre in pixels, so a large planet in front wins over a moon behind it.
+- **Picking inside a disc:** done in M4 (`pickBody`): when the click falls on drawn discs, the front-most of them hides every body behind it; it and the bodies in front of it (within the pick radius) then compete by nearest centre. A large planet in front wins over a moon behind it, and a small moon in front of the planet stays pickable.
 - **Per-frame allocations (render side):** partly done in M3: `SceneView.render` reuses its id → index `Map` and sun-direction vector. Still open: `interpolateFrames` allocates a new `Float64Array` every frame; `pickAndFocus` allocates its candidate list per click (fine). Reuse buffers (see also M5/M6 below).
 - **Interpolation chord at high warp:** linear blending between frames cuts the chord of the orbit; at 1 yr/s the Moon visibly wobbles around Earth. Options: interpolate relative to the parent, or Hermite with velocities in the frame.
 - **Minimum on-screen radius:** done in M3: 3 px radius (`MIN_RADIUS_PX`), a 6 px diameter; design §4 now says "diameter".

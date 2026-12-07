@@ -32,4 +32,30 @@ describe('pickBody', () => {
   it('accepts a custom minimum radius', () => {
     expect(pickBody([c(1, 100, 100, 3)], 105, 100, 4)).toBeNull();
   });
+
+  describe('inside a drawn disc', () => {
+    const planet = c(1, 100, 100, 100, 0.5);
+
+    it('prefers the disc in front over a nearer centre behind it', () => {
+      const moonBehind = c(2, 150, 100, 3, 0.7);
+      expect(pickBody([planet, moonBehind], 148, 100)).toBe(1);
+      expect(pickBody([moonBehind, planet], 148, 100)).toBe(1);
+    });
+
+    it('still takes a small body drawn in front of the disc, within the pick radius', () => {
+      const moonFront = c(2, 150, 100, 3, 0.3);
+      expect(pickBody([planet, moonFront], 148, 100)).toBe(2);
+      expect(pickBody([planet, moonFront], 140, 100)).toBe(2); // 10 px from the moon, 40 px from the planet
+    });
+
+    it('takes the front disc when two discs overlap, even if the click is nearer the centre behind', () => {
+      const bigMoonFront = c(2, 160, 100, 40, 0.3);
+      expect(pickBody([planet, bigMoonFront], 128, 100)).toBe(2); // 28 px from the planet, 32 from the moon
+    });
+
+    it('lets the disc win over a small body in front whose centre is further away', () => {
+      const moonFront = c(2, 110, 100, 3, 0.3);
+      expect(pickBody([planet, moonFront], 101, 100)).toBe(1);
+    });
+  });
 });
