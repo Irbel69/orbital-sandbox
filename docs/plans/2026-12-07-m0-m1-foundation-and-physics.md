@@ -1277,6 +1277,16 @@ describe('kepler', () => {
     for (const v of Object.values(el)) expect(Number.isNaN(v)).toBe(false);
     expect(el.i).toBeCloseTo(0, 12);
   });
+
+  it('handles radial (zero angular momentum) states without NaN in the geometry', () => {
+    // A body released at rest falls straight in: h = 0, e = 1, the plane is undefined.
+    const el = stateToElements(1e11, 2e10, 3e10, 0, 0, 0, MU);
+    for (const k of ['a', 'e', 'i', 'node', 'argPeri', 'trueAnomaly', 'period'] as const) {
+      expect(Number.isNaN(el[k])).toBe(false);
+    }
+    expect(el.e).toBeCloseTo(1, 12);
+    expect(el.a).toBeCloseTo(Math.hypot(1e11, 2e10, 3e10) / 2, 0);
+  });
 });
 ```
 
@@ -1310,16 +1320,21 @@ export interface StateVector {
   vz: number;
 }
 
-/** Eccentric anomaly E for mean anomaly M (elliptic, e < 1), by Newton's method. */
+/**
+ * Eccentric anomaly E in (-π, π] for mean anomaly M (elliptic, e < 1), by Newton's method.
+ * Solves for |M| in [0, π] and restores the sign: there f(E) = E - e·sinE - |M| is increasing and
+ * convex, so Newton started from π converges monotonically even for e close to 1.
+ */
 export function solveKepler(M: number, e: number): number {
   const m = Math.atan2(Math.sin(M), Math.cos(M));
-  let E = e < 0.8 ? m : Math.PI;
+  const am = Math.abs(m);
+  let E = e < 0.8 ? am : Math.PI;
   for (let k = 0; k < 50; k++) {
-    const d = (E - e * Math.sin(E) - m) / (1 - e * Math.cos(E));
+    const d = (E - e * Math.sin(E) - am) / (1 - e * Math.cos(E));
     E -= d;
     if (Math.abs(d) < 1e-15) break;
   }
-  return E;
+  return m < 0 ? -E : E;
 }
 
 /** Elliptic elements → state relative to the central body. `mu` = G(M + m). */
@@ -1353,6 +1368,8 @@ export function elementsToState(el: OrbitalElements, mu: number): StateVector {
  * State relative to the central body → elements.
  * Equatorial orbits get node = 0 and angles measured from +x; circular orbits get argPeri = 0.
  * Hyperbolic orbits return a < 0, meanAnomaly = NaN and period = Infinity.
+ * Radial states (zero angular momentum, e.g. a body released at rest) have no orbital plane: they
+ * are treated as equatorial (i = 0, ĥ = +z), and with e = 1 their meanAnomaly is NaN.
  */
 export function stateToElements(
   rx: number, ry: number, rz: number,
@@ -1370,15 +1387,16 @@ export function stateToElements(
   const ez = ((v2 - mu / r) * rz - rv * vz) / mu;
   const e = Math.hypot(ex, ey, ez);
   const a = -mu / (2 * (v2 / 2 - mu / r));
-  const i = Math.acos(clamp(hz / h, -1, 1));
+  const radial = h === 0;
+  const i = radial ? 0 : Math.acos(clamp(hz / h, -1, 1));
 
   // In-plane reference direction p: the node line, or +x for an equatorial orbit.
   // q = ĥ × p is 90° ahead of p in the direction of motion.
   const nx = -hy, ny = hx, nLen = Math.hypot(nx, ny);
-  const inclined = nLen > EPS * h;
+  const inclined = !radial && nLen > EPS * h;
   const node = inclined ? wrap(Math.atan2(ny, nx)) : 0;
   const px = inclined ? nx / nLen : 1, py = inclined ? ny / nLen : 0;
-  const hxu = hx / h, hyu = hy / h, hzu = hz / h;
+  const hxu = radial ? 0 : hx / h, hyu = radial ? 0 : hy / h, hzu = radial ? 1 : hz / h;
   const qx = -hzu * py, qy = hzu * px, qz = hxu * py - hyu * px;
   const inPlaneAngle = (ux: number, uy: number, uz: number) =>
     wrap(Math.atan2(ux * qx + uy * qy + uz * qz, ux * px + uy * py));
@@ -1395,7 +1413,7 @@ export function stateToElements(
 }
 ```
 
-**Step 4:** Run it. Expected: PASS (5 tests). The equatorial test checks `Object.values` for NaN; `period` is finite and `meanAnomaly` is defined because e < 1.
+**Step 4:** Run it. Expected: PASS (6 tests). The equatorial test checks `Object.values` for NaN; `period` is finite and `meanAnomaly` is defined because e < 1. Two traps the tests guard: Newton started at E = +π for a negative M with e near 1 (e = 0.99, M = -3) steps to E ≈ 0.06, where f' ≈ 0.01, and diverges, so `solveKepler` solves for |M| and restores the sign; and a radial state (h = 0) would give i = acos(0/0) = NaN, so it is treated as equatorial.
 
 **Step 5: Commit**
 
