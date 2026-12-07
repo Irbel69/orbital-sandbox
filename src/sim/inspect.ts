@@ -88,9 +88,25 @@ export function inspectBody(s: BodyState, parents: Parents, id: number): Inspect
   };
 }
 
-/** The parents map as a list of [id, parentId] for posting, in the map's order. */
-export function hierarchyOf(parents: Parents): HierarchyEntry[] {
-  return Array.from(parents, ([id, parentId]) => [id, parentId]);
+/**
+ * The parents map as a list of [id, parentId] for posting, ordered by distance to the parent (the root
+ * first), so the children of every body come nearest first. Entries whose body or parent is missing from
+ * `s` (the map may be stale) come last, in the map's order (the sort is stable).
+ */
+export function hierarchyOf(s: BodyState, parents: Parents): HierarchyEntry[] {
+  const keyed = Array.from(parents, ([id, parentId]) => {
+    const i = s.indexOf(id);
+    let key = Infinity;
+    if (i >= 0 && parentId === null) key = -Infinity;
+    else if (i >= 0 && parentId !== null) {
+      const p = s.indexOf(parentId);
+      if (p >= 0) key = Math.hypot(s.x[i] - s.x[p], s.y[i] - s.y[p], s.z[i] - s.z[p]);
+    }
+    return { entry: [id, parentId] as HierarchyEntry, key };
+  });
+  // Infinity - Infinity is NaN: compare instead of subtracting.
+  keyed.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return keyed.map((k) => k.entry);
 }
 
 /** True if both hierarchies list the same [id, parentId] pairs in the same order. */

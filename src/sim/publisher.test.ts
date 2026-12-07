@@ -42,7 +42,7 @@ describe('LivePublisher', () => {
   it('posts the hierarchy at once, then at most every 500 ms and only when it changed', () => {
     const { s, sun, earth, moon, pub } = setup();
     const first = pub.publish(s, 0, 1000);
-    expect(first).toEqual([{ type: 'hierarchy', entries: [[sun, null], [earth, sun], [moon, earth]] }]);
+    expect(first).toEqual([{ type: 'hierarchy', entries: [[sun, null], [moon, earth], [earth, sun]] }]);
     expect(pub.publish(s, 1, 1499)).toEqual([]);
     // Due, but unchanged.
     expect(pub.publish(s, 2, 1500)).toEqual([]);
@@ -80,7 +80,7 @@ describe('LivePublisher', () => {
     // Same simulated time (paused) and not due: still posted at once, from the refreshed parents.
     const msgs = pub.publish(s, 0, 1001);
     expect(calls.parents).toBe(2);
-    expect(msgs.find((m) => m.type === 'hierarchy')).toEqual({ type: 'hierarchy', entries: [[sun, null], [moon, sun], [earth, moon]] });
+    expect(msgs.find((m) => m.type === 'hierarchy')).toEqual({ type: 'hierarchy', entries: [[sun, null], [earth, moon], [moon, sun]] });
     expect(inspectOf(msgs)?.data?.parentId).toBe(sun);
     expect(pub.parents).toBe(parents);
   });

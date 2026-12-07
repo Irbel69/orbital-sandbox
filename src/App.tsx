@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { SceneView } from './render/SceneView';
 import { SimClient } from './sim/client';
 import type { FrameSnapshot } from './sim/protocol';
+import { BodyTree } from './ui/BodyTree';
 import { Hud } from './ui/Hud';
 import { keyAction, type KeyAction } from './ui/keys';
 import { simStore, useSim, type Display, type SimState } from './ui/store';
@@ -163,6 +164,7 @@ export function App() {
       <canvas ref={canvasRef} className="viewport" />
       <div className="hud">
         <Hud />
+        <BodyTree />
         <TimeBar />
       </div>
       {error && (

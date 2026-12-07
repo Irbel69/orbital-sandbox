@@ -95,7 +95,7 @@ export class LivePublisher {
       this.hierarchyAt = now;
       this.hierarchySimTime = simTime;
       this.parentsUnposted = false;
-      const entries = hierarchyOf(this.latestParents);
+      const entries = hierarchyOf(s, this.latestParents);
       if (!this.lastEntries || !sameHierarchy(entries, this.lastEntries)) {
         out.push({ type: 'hierarchy', entries });
         this.lastEntries = entries;

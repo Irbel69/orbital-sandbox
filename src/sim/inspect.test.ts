@@ -137,12 +137,36 @@ describe('inspectBody', () => {
 
 describe('hierarchyOf', () => {
   it('lists every [id, parentId] pair', () => {
-    const { ids, parents } = solarSystem();
-    const entries = hierarchyOf(parents);
+    const { s, ids, parents } = solarSystem();
+    const entries = hierarchyOf(s, parents);
     expect(entries).toHaveLength(10);
     expect(entries).toContainEqual([ids.get('Sun'), null]);
     expect(entries).toContainEqual([ids.get('Moon'), ids.get('Earth')]);
     expect(new Map(entries)).toEqual(parents);
+  });
+
+  it('orders the entries by distance to the parent, so siblings come nearest first', () => {
+    const s = new BodyState();
+    const star = s.add(body({ mass: 2e30 }));
+    // Added out of order: far planet, near planet, the far planet's moon, middle planet.
+    const far = s.add(body({ x: 5e11, mass: 1e27 }));
+    const near = s.add(body({ x: -6e10, mass: 3e23 }));
+    const moon = s.add(body({ x: 5e11 + 4e8, mass: 1e22 }));
+    const mid = s.add(body({ y: 1.5e11, mass: 6e24 }));
+    const parents = computeParents(s);
+    expect(parents.get(moon)).toBe(far);
+    const entries = hierarchyOf(s, parents);
+    expect(entries[0]).toEqual([star, null]);
+    expect(entries.filter(([, p]) => p === star).map(([id]) => id)).toEqual([near, mid, far]);
+    expect(new Map(entries)).toEqual(parents);
+  });
+
+  it('puts entries whose body or parent is missing from the state last, in map order', () => {
+    const s = new BodyState();
+    const a = s.add(body({ mass: 10 }));
+    const b = s.add(body({ x: 2, mass: 1 }));
+    const parents = new Map<number, number | null>([[99, a], [a, null], [b, a], [98, 97]]);
+    expect(hierarchyOf(s, parents)).toEqual([[a, null], [b, a], [99, a], [98, 97]]);
   });
 
   it('sameHierarchy compares entries in order', () => {
