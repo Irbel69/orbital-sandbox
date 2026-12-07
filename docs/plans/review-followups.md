@@ -47,3 +47,13 @@ From the final M2 review:
 ## Design deviations
 
 - **Runner over budget:** `SimRunner` drops the backlog when a tick runs out of budget, instead of growing `dt` up to the stability cap (period/200). Revisit with a `maxStableDt` in M4/M5.
+
+## From the final M3 review
+
+These go to M4 (performance and polish):
+
+- **Trail uploads:** use `addUpdateRange` for the live vertex only. Skip the upload when nothing changed (including while paused). Stop rewriting colours once the buffer is full. Add a `lastInto(out)` method to avoid the per-frame tuple.
+- **Sky texture retry:** the sky is requested only once, in the constructor. Request it again in `setBodies` if it failed.
+- **Keys:** apply the modifier check to Space as well, so Ctrl+Space doesn't pause. Consider matching `e.key` for L/T/R so layouts like Dvorak follow the printed letter.
+- **Label declutter:** it compares anchor points, not text boxes, so the Earth and Moon labels can touch. Use label box extents.
+- **Trail mode label:** the "Sun" name for the star trail frame should become "Star" once multi-star scenarios exist.
