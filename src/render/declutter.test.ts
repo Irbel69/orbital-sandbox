@@ -24,4 +24,10 @@ describe('declutter', () => {
     expect([...declutter([a, b], 16)]).toEqual([2]);
     expect([...declutter([b, a], 16)]).toEqual([2]);
   });
+
+  it('always keeps a label with priority Infinity (the focused body)', () => {
+    const focused = { id: 7, x: 0, y: 0, priority: Infinity };
+    const big = { id: 1, x: 3, y: 0, priority: 1e9 };
+    expect([...declutter([big, focused], 16)]).toEqual([7]);
+  });
 });
