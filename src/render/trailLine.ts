@@ -26,6 +26,14 @@ export class TrailLine {
   private readonly colors = new Float32Array((TRAIL_CAPACITY + 1) * 4);
   private readonly color: THREE.Color;
   private readonly rel: [number, number, number] = [0, 0, 0];
+  private readonly lastSample: [number, number, number] = [0, 0, 0];
+  /** The buffer length the colours were last written for: a full buffer keeps the same colours. */
+  private colorsFor = -1;
+  /**
+   * A whole-buffer upload is flagged but not done yet (the line has not been drawn since, e.g. it was
+   * hidden): a live-vertex range added now would shrink that upload to the range.
+   */
+  private fullPending = false;
 
   constructor(color: string) {
     this.color = new THREE.Color(color).multiplyScalar(TRAIL_COLOR_GAIN);
@@ -39,6 +47,10 @@ export class TrailLine {
     this.line = new THREE.Line(geometry, material);
     this.line.frustumCulled = false; // the bounding sphere is never recomputed
     this.line.visible = false;
+    // Three uploads dirty attributes while it builds the render list, before any object is drawn.
+    this.line.onAfterRender = () => {
+      this.fullPending = false;
+    };
   }
 
   /**
@@ -52,16 +64,22 @@ export class TrailLine {
     rel[2] = body[3 * bi + 2] - ref[3 * ri + 2];
     const geometry = this.line.geometry;
     const pos = geometry.getAttribute('position') as THREE.BufferAttribute;
-    if (shouldSample(this.buffer.last(), rel, TRAIL_MIN_ANGLE)) {
+    const hasLast = this.buffer.lastInto(this.lastSample);
+    if (shouldSample(hasLast ? this.lastSample : null, rel, TRAIL_MIN_ANGLE)) {
+      // A new sample shifts every point once the ring is full: upload the whole buffer.
       this.buffer.push(rel[0], rel[1], rel[2]);
       this.buffer.toArray(this.positions);
-      this.writeColors();
+      this.writeLive(this.buffer.length);
+      pos.clearUpdateRanges();
+      pos.needsUpdate = true;
+      this.fullPending = true;
+      if (this.buffer.length !== this.colorsFor) this.writeColors();
+    } else if (this.writeLive(this.buffer.length)) {
+      // Only the live vertex moved; nothing at all while paused.
+      if (!this.fullPending) pos.addUpdateRange(3 * this.buffer.length, 3);
+      pos.needsUpdate = true;
     }
     const n = this.buffer.length;
-    this.positions[3 * n] = rel[0];
-    this.positions[3 * n + 1] = rel[1];
-    this.positions[3 * n + 2] = rel[2];
-    pos.needsUpdate = true;
     geometry.setDrawRange(0, n + 1);
     this.line.position.set(ref[3 * ri] - origin[0], ref[3 * ri + 1] - origin[1], ref[3 * ri + 2] - origin[2]);
     this.line.visible = n > 0;
@@ -69,6 +87,7 @@ export class TrailLine {
 
   clear(): void {
     this.buffer.clear();
+    this.colorsFor = -1;
     this.line.geometry.setDrawRange(0, 0);
     this.line.visible = false;
   }
@@ -76,6 +95,19 @@ export class TrailLine {
   dispose(): void {
     this.line.geometry.dispose();
     this.line.material.dispose();
+  }
+
+  /** Writes the live point (vertex n) as float32; false when it is unchanged. */
+  private writeLive(n: number): boolean {
+    const p = this.positions;
+    const x = Math.fround(this.rel[0]);
+    const y = Math.fround(this.rel[1]);
+    const z = Math.fround(this.rel[2]);
+    if (p[3 * n] === x && p[3 * n + 1] === y && p[3 * n + 2] === z) return false;
+    p[3 * n] = x;
+    p[3 * n + 1] = y;
+    p[3 * n + 2] = z;
+    return true;
   }
 
   /** Vertex k of n + 1 (the n samples, then the live point): the colour, alpha 0 → TRAIL_MAX_ALPHA. */
@@ -87,6 +119,7 @@ export class TrailLine {
       this.colors[4 * k + 2] = this.color.b;
       this.colors[4 * k + 3] = (TRAIL_MAX_ALPHA * k) / n;
     }
+    this.colorsFor = n;
     (this.line.geometry.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
   }
 }

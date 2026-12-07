@@ -23,6 +23,16 @@ export class TrailBuffer {
     return [this.data[3 * i], this.data[3 * i + 1], this.data[3 * i + 2]];
   }
 
+  /** Writes the newest point into `out` (no allocation); false, leaving `out` alone, when empty. */
+  lastInto(out: [number, number, number]): boolean {
+    if (this.length === 0) return false;
+    const i = (this.start + this.length - 1) % this.capacity;
+    out[0] = this.data[3 * i];
+    out[1] = this.data[3 * i + 1];
+    out[2] = this.data[3 * i + 2];
+    return true;
+  }
+
   clear(): void {
     this.start = 0;
     this.length = 0;

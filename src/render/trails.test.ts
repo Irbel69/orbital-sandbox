@@ -16,6 +16,16 @@ describe('TrailBuffer', () => {
     expect(t.length).toBe(0);
     expect(t.last()).toBeNull();
   });
+
+  it('lastInto() writes the newest point into `out` without allocating, false when empty', () => {
+    const t = new TrailBuffer(2);
+    const out: [number, number, number] = [9, 9, 9];
+    expect(t.lastInto(out)).toBe(false);
+    expect(out).toEqual([9, 9, 9]);
+    for (let i = 1; i <= 3; i++) t.push(i, 10 * i, 100 * i);
+    expect(t.lastInto(out)).toBe(true);
+    expect(out).toEqual([3, 30, 300]);
+  });
 });
 
 describe('shouldSample', () => {
