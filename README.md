@@ -14,3 +14,7 @@ npm run dev     # http://localhost:5173
 npm test
 npm run build
 ```
+
+## Credits
+
+Textures: [Solar System Scope](https://www.solarsystemscope.com/textures/), CC BY 4.0. Ephemeris check data: NASA/JPL Horizons.
