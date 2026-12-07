@@ -274,20 +274,49 @@ git commit -m "chore: scaffold Vite + React + TypeScript app"
 
 ```js
 import js from '@eslint/js';
+import { defineConfig } from 'eslint/config';
 import globals from 'globals';
 import reactHooks from 'eslint-plugin-react-hooks';
 import tseslint from 'typescript-eslint';
 
-export default tseslint.config(
+const physicsPurity = 'src/physics must stay pure (see CLAUDE.md)';
+
+export default defineConfig(
   { ignores: ['dist', 'legacy', 'node_modules'] },
   {
     files: ['**/*.{ts,tsx}'],
-    extends: [js.configs.recommended, ...tseslint.configs.recommended],
+    extends: [
+      js.configs.recommended,
+      ...tseslint.configs.recommended,
+      reactHooks.configs.flat['recommended-latest'],
+    ],
     languageOptions: { ecmaVersion: 2022, globals: globals.browser },
-    plugins: { 'react-hooks': reactHooks },
+  },
+  {
+    files: ['*.config.{ts,js}'],
+    languageOptions: { globals: globals.node },
+  },
+  {
+    files: ['src/physics/**/*.ts'],
     rules: {
-      'react-hooks/rules-of-hooks': 'error',
-      'react-hooks/exhaustive-deps': 'warn',
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            { name: 'react', message: physicsPurity },
+            { name: 'react-dom', message: physicsPurity },
+            { name: 'three', message: physicsPurity },
+          ],
+          patterns: [
+            { group: ['../sim/*', '../render/*', '../ui/*'], message: physicsPurity },
+          ],
+        },
+      ],
+      'no-restricted-globals': [
+        'error',
+        { name: 'window', message: physicsPurity },
+        { name: 'document', message: physicsPurity },
+      ],
     },
   },
 );
@@ -318,12 +347,10 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
@@ -348,6 +375,9 @@ jobs:
     needs: check
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -2146,7 +2176,7 @@ npm run lint && npm run typecheck && npm test && npm run build
 
 Expected: everything passes. There are about 45 tests in 11 files, plus `dist/` and `dist/legacy/`.
 
-**Step 2:** Make sure `src/physics/` does not import anything outside itself:
+**Step 2:** Make sure `src/physics/` does not import anything outside itself. ESLint already enforces this (`no-restricted-imports` and `no-restricted-globals` on `src/physics/**`, so `npm run lint` fails on a violation); the grep is a second check:
 
 ```bash
 grep -rnE "from ['\"](\.\./|three|react)" src/physics || echo "physics is pure"
