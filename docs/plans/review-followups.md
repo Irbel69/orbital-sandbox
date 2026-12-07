@@ -1,0 +1,24 @@
+# Review follow-ups
+
+These items came up in code reviews and were deferred on purpose. Fold each one into the plan of the milestone it names.
+
+## M2 (worker and render)
+
+- **Worker transfer:** `BodyState` arrays are over-allocated (capacity ≥ count). Snapshots need packed per-field copies of length `count`. Use explicit `toTransfer()`/`fromTransfer()`, because `postMessage` drops prototypes and private fields.
+- **Worker typing:** `/// <reference lib="webworker" />` (or a separate tsconfig) for `src/sim/`, and `worker: { format: 'es' }` in `vite.config.ts`.
+- **Invalidation:** every external write to positions, masses or kinds (for example `setBodyProps`) must call `state.invalidate()`. Consider setters on `BodyState`.
+- **Lookups:** `indexOf` is O(n). Add an id → index map if UI commands by id become frequent.
+- **`computeParents`:** O(n²) `Math.hypot`. Run it a few times per second, not every frame. Possible optimization: compare squared distances against cached hill².
+- **Profiling:** cache `G * mass[j]` in gravity only if profiling shows it matters.
+
+## M4 (inspector)
+
+- **Display rules:** for hyperbolic orbits show the true anomaly in (−π, π]. Show ω as "—" when e < 1e-6.
+- **Hill radius:** ∛(m/3M) is poor for comparable masses (binary stars). Cap it, for example at d/2 or the Eggleton Roche lobe.
+- **Test particles:** they have no Hill parent. Add a `parentOf` that classifies any body against the computed Hill radii, and return the hill array so the UI can draw the spheres.
+
+## M5 and M6 (collisions, scenarios)
+
+- **Chained merges:** in a chain within one step, an earlier event's survivor may already be absorbed, and its debris is skipped. Fix: follow an `absorbedId → survivorId` map to the final survivor.
+- **Galaxy scenario:** run it with `collisions: false`, because softened stars should not merge.
+- **Rewind:** `Simulation.restore` does not rewind the RNG, so debris after a rewind can differ.
