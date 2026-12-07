@@ -27,8 +27,15 @@ npm run build       # tsc + vite build; copies legacy/ to dist/legacy/
   - Debris is massless `Kind.Test` particles.
 - `src/scenarios/`: initial conditions. `ScenarioBody` = `BodyInit` + name, colour and the star flag.
 - `src/sim/` (implemented in M2): Web Worker (`worker.ts`) that owns a `Simulation`, drives it with `SimRunner` (adaptive dt, per-tick budget) and streams packed, transferable frames (`protocol.ts`). `SimClient` on the main thread interpolates between the last two frames.
-- `src/render/` (implemented in M2): Three.js with a floating origin and a log depth buffer (`SceneView`), plus a custom `OrbitController` with fly-to.
-- `src/ui/` (M4+): React; never touches the scene per frame.
+- `src/render/` (M2, M3): Three.js with a floating origin and a log depth buffer (`SceneView`), plus a custom `OrbitController` with fly-to.
+  - Each body is a `THREE.Group` (`bodyVisual.ts`) scaled to its displayed radius: the textured sphere oriented by IAU pole and spin, Earth's clouds and night lights, an atmosphere shell, Saturn's rings, and a `CSS2DObject` label. `scaleMode` 'visual' keeps a 3 px minimum radius; 'real' draws true radii.
+  - **Every custom `ShaderMaterial` must include the log-depth chunks** (`common`, `logdepthbuf_pars_vertex`, `logdepthbuf_vertex`, `logdepthbuf_pars_fragment`, `logdepthbuf_fragment`), or it writes linear depth and is hidden or shows through. Built-in materials have them.
+  - The Milky Way is a camera-centred inverted sphere drawn first without depth (`sky.ts` has its galactic orientation), not `scene.background`, which would cost a large cube render target.
+  - Trails (`trails.ts`, `trailLine.ts`) are stored in float64 relative to the reference body and drawn at `ref − origin`.
+  - Bloom: `EffectComposer` → `UnrealBloomPass` (threshold 1, so only the Sun) → `OutputPass` (ACES, sRGB).
+  - Pure render math (`orientation`, `sky`, `declutter`, `labels`, `picking`, `rings`, `trails`, `cameraMath`) is unit-tested.
+- `public/textures/`: Solar System Scope textures, CC BY 4.0. Keep `ATTRIBUTION.md` in sync, including any change made to a file (the 4k sky is resized).
+- `src/ui/`: React HUD (the inspector comes in M4); never touches the scene per frame, only calls `SceneView` setters. `App` keeps controls in refs plus state.
 
 ## Conventions
 

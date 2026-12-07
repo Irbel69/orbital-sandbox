@@ -21,11 +21,11 @@ These items came up in code reviews and were deferred on purpose. Fold each one 
 From the final M2 review:
 
 - **Picking inside a disc:** when the click falls inside a body's real (not minimum-size) disc, prefer the body nearest the camera by depth over the nearest centre in pixels, so a large planet in front wins over a moon behind it.
-- **Per-frame allocations (render side):** `SceneView.render` builds an id → index `Map` and `interpolateFrames` a new `Float64Array` every frame; `pickAndFocus` allocates its candidate list per click (fine). Reuse buffers (see also M5/M6 below).
+- **Per-frame allocations (render side):** partly done in M3: `SceneView.render` reuses its id → index `Map` and sun-direction vector. Still open: `interpolateFrames` allocates a new `Float64Array` every frame; `pickAndFocus` allocates its candidate list per click (fine). Reuse buffers (see also M5/M6 below).
 - **Interpolation chord at high warp:** linear blending between frames cuts the chord of the orbit; at 1 yr/s the Moon visibly wobbles around Earth. Options: interpolate relative to the parent, or Hermite with velocities in the frame.
-- **Minimum on-screen radius:** the code uses 3 px (`MIN_RADIUS_PX`), the design says 6 px. Decide in M3.
+- **Minimum on-screen radius:** done in M3: 3 px radius (`MIN_RADIUS_PX`), a 6 px diameter; design §4 now says "diameter".
 - **Resize and DPR:** use a `ResizeObserver` on the canvas instead of `window.resize`, and react to `devicePixelRatio` changes (moving between monitors, browser zoom).
-- **HUD accessibility:** `aria-pressed` on Pause, `title`s on the buttons, a `:focus-visible` style, a layout for narrow screens, and a clearer hint line.
+- **HUD accessibility:** partly done in M3: `title`s (with keys) on every button, `aria-pressed` on the display toggles, and a clearer hint line ("< > speed"). Still open: `aria-pressed` on Pause, a `:focus-visible` style, a layout for narrow screens.
 - **Touch:** pinch to zoom (two pointers); the controller currently ignores the second pointer.
 
 ## M4 (inspector)
