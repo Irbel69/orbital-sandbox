@@ -24,7 +24,7 @@ export interface StateVector {
 }
 
 /**
- * Eccentric anomaly E in (-π, π] for mean anomaly M (elliptic, e < 1), by Newton's method.
+ * Eccentric anomaly E in [-π, π] for mean anomaly M (elliptic, e < 1), by Newton's method.
  * Solves for |M| in [0, π] and restores the sign: there f(E) = E - e·sinE - |M| is increasing and
  * convex, so Newton started from π converges monotonically even for e close to 1.
  */

@@ -14,6 +14,12 @@ describe('kepler', () => {
     }
   });
 
+  it('solveKepler converges for e just below 1 and a tiny mean anomaly', () => {
+    const e = 1 - 1e-9, M = 1e-9;
+    const E = solveKepler(M, e);
+    expect(Math.abs(E - e * Math.sin(E) - M)).toBeLessThan(1e-12);
+  });
+
   it('circular orbit has |r| = a and |v| = sqrt(mu/a)', () => {
     const a = 1e11;
     const s = elementsToState({ a, e: 0, i: 0.2, node: 1, argPeri: 0, meanAnomaly: 0.7 }, MU);
@@ -32,6 +38,18 @@ describe('kepler', () => {
     expect(angleDiff(back.argPeri, el.argPeri)).toBeLessThan(1e-9);
     expect(angleDiff(back.meanAnomaly, el.meanAnomaly)).toBeLessThan(1e-9);
     expect(back.period).toBeCloseTo(2 * Math.PI * Math.sqrt(el.a ** 3 / MU), 0);
+  });
+
+  it('round-trips a retrograde inclined orbit', () => {
+    const el = { a: 2e11, e: 0.2, i: 2.5, node: 4.0, argPeri: 5.5, meanAnomaly: 3.0 };
+    const s = elementsToState(el, MU);
+    const back = stateToElements(s.x, s.y, s.z, s.vx, s.vy, s.vz, MU);
+    expect(back.a / el.a).toBeCloseTo(1, 10);
+    expect(back.e).toBeCloseTo(el.e, 10);
+    expect(back.i).toBeCloseTo(el.i, 10);
+    expect(angleDiff(back.node, el.node)).toBeLessThan(1e-9);
+    expect(angleDiff(back.argPeri, el.argPeri)).toBeLessThan(1e-9);
+    expect(angleDiff(back.meanAnomaly, el.meanAnomaly)).toBeLessThan(1e-9);
   });
 
   it('reports hyperbolic orbits with a < 0, e > 1 and infinite period', () => {

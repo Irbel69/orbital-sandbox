@@ -92,6 +92,58 @@ describe('resolveCollisions', () => {
     expect((s.mass[0] * s.vz[0]) / (1e24 * 1e3)).toBeCloseTo(1, 12);
   });
 
+  it('reports the impact normal at first contact, not at detection', () => {
+    // Projectile offset in y by 0.8·(R1 + R2) moving along +x: it grazes the planet where the
+    // centre-to-centre direction is (-0.6, 0.8, 0). At detection it is 3e7 m away, nearly along -x.
+    const R = 6.371e6 + 1;
+    for (const planetFirst of [true, false]) {
+      const s = new BodyState();
+      const planet = body({ mass: 6e24, radius: 6.371e6 });
+      const rock = body({ x: -3e7, y: 0.8 * R, vx: 1e5, mass: 1e3, radius: 1 });
+      if (planetFirst) {
+        s.add(planet);
+        s.add(rock);
+      } else {
+        s.add(rock);
+        s.add(planet);
+      }
+      const events = resolveCollisions(s, 600);
+      expect(events).toHaveLength(1);
+      const { nx, ny, nz } = events[0];
+      expect(nx).toBeCloseTo(-0.6, 12);
+      expect(ny).toBeCloseTo(0.8, 12);
+      expect(Math.abs(nz)).toBe(0);
+      expect(Math.abs(nx + 1)).toBeGreaterThan(0.3);
+    }
+  });
+
+  it('processes the earliest contact first', () => {
+    // B (index 1) reaches C (index 2) at t ≈ 89 s and A (index 0) at t = 890 s. In index order A would
+    // swallow B first and C would survive the step; in contact order B absorbs C, then A absorbs B.
+    const s = new BodyState();
+    const a = s.add(body({ mass: 1e24, radius: 1e6 }));
+    const b = s.add(body({ x: -1e7, vx: 1e4, mass: 1e22, radius: 1e5 }));
+    const c = s.add(body({ x: -9e6, mass: 1e20, radius: 1e4 }));
+    const events = resolveCollisions(s, 1000);
+    expect(events.map((e) => [e.survivorId, e.absorbedId])).toEqual([
+      [b, c],
+      [a, b],
+    ]);
+    expect(s.count).toBe(1);
+    expect(s.mass[0]).toBe(1e24 + (1e22 + 1e20)); // C joins B first, then B joins A
+  });
+
+  it('merging two massive bodies whose masses were zeroed keeps one, with no event and no NaN', () => {
+    const s = new BodyState();
+    s.add(body({ mass: 1, radius: 10 }));
+    s.add(body({ x: 1, mass: 1, radius: 10 }));
+    s.mass[0] = 0;
+    s.mass[1] = 0;
+    expect(resolveCollisions(s, 1)).toHaveLength(0);
+    expect(s.count).toBe(1);
+    for (const f of [s.x, s.y, s.z, s.vx, s.vy, s.vz, s.radius]) expect(Number.isNaN(f[0])).toBe(false);
+  });
+
   it('ignores overlapping test particles', () => {
     const s = new BodyState();
     s.add(body({ mass: 0, radius: 10, kind: Kind.Test }));

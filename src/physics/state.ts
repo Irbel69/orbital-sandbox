@@ -53,8 +53,21 @@ export class BodyState {
     this.grow(Math.max(1, initialCapacity));
   }
 
-  /** Appends a body and returns its id. */
+  /**
+   * Appends a body and returns its id.
+   * Throws RangeError for non-finite position or velocity, a negative or non-finite radius or mass,
+   * or a massive body whose mass is not positive (it would make merges and Hill radii divide by zero).
+   */
   add(b: BodyInit): number {
+    for (const f of ['x', 'y', 'z', 'vx', 'vy', 'vz'] as const) {
+      if (!Number.isFinite(b[f])) throw new RangeError(`${f} must be finite, got ${b[f]}`);
+    }
+    if (!(Number.isFinite(b.radius) && b.radius >= 0)) {
+      throw new RangeError(`radius must be finite and >= 0, got ${b.radius}`);
+    }
+    const kind = b.kind ?? Kind.Massive;
+    if (!(Number.isFinite(b.mass) && b.mass >= 0)) throw new RangeError(`mass must be finite and >= 0, got ${b.mass}`);
+    if (kind === Kind.Massive && b.mass === 0) throw new RangeError('a massive body needs mass > 0');
     if (this.count === this.capacity) this.grow(this.capacity * 2);
     const i = this.count++;
     this.x[i] = b.x;
@@ -69,7 +82,7 @@ export class BodyState {
     this.mass[i] = b.mass;
     this.radius[i] = b.radius;
     this.born[i] = b.born ?? 0;
-    this.kind[i] = b.kind ?? Kind.Massive;
+    this.kind[i] = kind;
     const id = this.nextId++;
     this.id[i] = id;
     this.accValid = false;

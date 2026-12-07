@@ -577,6 +577,33 @@ describe('BodyState', () => {
     s.accSoftening = 7;
     expect(s.clone().accSoftening).toBe(7);
   });
+
+  it('add rejects a massive body without positive finite mass', () => {
+    const s = new BodyState();
+    for (const mass of [0, -1, NaN, Infinity]) expect(() => s.add(body(0, mass))).toThrow(RangeError);
+    expect(s.count).toBe(0);
+  });
+
+  it('add accepts a massless test particle but rejects negative or non-finite test mass', () => {
+    const s = new BodyState();
+    s.add({ ...body(0, 0), kind: Kind.Test });
+    expect(s.count).toBe(1);
+    for (const mass of [-1, NaN]) expect(() => s.add({ ...body(0, mass), kind: Kind.Test })).toThrow(RangeError);
+    expect(s.count).toBe(1);
+  });
+
+  it('add rejects negative or non-finite radius and non-finite position or velocity', () => {
+    const s = new BodyState();
+    expect(() => s.add({ ...body(0), radius: -1 })).toThrow(RangeError);
+    expect(() => s.add({ ...body(0), radius: NaN })).toThrow(RangeError);
+    for (const f of ['x', 'y', 'z', 'vx', 'vy', 'vz'] as const) {
+      expect(() => s.add({ ...body(0), [f]: NaN })).toThrow(RangeError);
+      expect(() => s.add({ ...body(0), [f]: Infinity })).toThrow(RangeError);
+    }
+    expect(s.count).toBe(0);
+    s.add({ ...body(0), radius: 0 });
+    expect(s.count).toBe(1);
+  });
 });
 ```
 
@@ -640,8 +667,21 @@ export class BodyState {
     this.grow(Math.max(1, initialCapacity));
   }
 
-  /** Appends a body and returns its id. */
+  /**
+   * Appends a body and returns its id.
+   * Throws RangeError for non-finite position or velocity, a negative or non-finite radius or mass,
+   * or a massive body whose mass is not positive (it would make merges and Hill radii divide by zero).
+   */
   add(b: BodyInit): number {
+    for (const f of ['x', 'y', 'z', 'vx', 'vy', 'vz'] as const) {
+      if (!Number.isFinite(b[f])) throw new RangeError(`${f} must be finite, got ${b[f]}`);
+    }
+    if (!(Number.isFinite(b.radius) && b.radius >= 0)) {
+      throw new RangeError(`radius must be finite and >= 0, got ${b.radius}`);
+    }
+    const kind = b.kind ?? Kind.Massive;
+    if (!(Number.isFinite(b.mass) && b.mass >= 0)) throw new RangeError(`mass must be finite and >= 0, got ${b.mass}`);
+    if (kind === Kind.Massive && b.mass === 0) throw new RangeError('a massive body needs mass > 0');
     if (this.count === this.capacity) this.grow(this.capacity * 2);
     const i = this.count++;
     this.x[i] = b.x;
@@ -656,7 +696,7 @@ export class BodyState {
     this.mass[i] = b.mass;
     this.radius[i] = b.radius;
     this.born[i] = b.born ?? 0;
-    this.kind[i] = b.kind ?? Kind.Massive;
+    this.kind[i] = kind;
     const id = this.nextId++;
     this.id[i] = id;
     this.accValid = false;
@@ -725,7 +765,7 @@ export class BodyState {
 }
 ```
 
-**Step 5:** Run the test again. Expected: PASS (9 tests).
+**Step 5:** Run the test again. Expected: PASS (12 tests).
 
 **Step 6: Commit**
 
@@ -1243,6 +1283,12 @@ describe('kepler', () => {
     }
   });
 
+  it('solveKepler converges for e just below 1 and a tiny mean anomaly', () => {
+    const e = 1 - 1e-9, M = 1e-9;
+    const E = solveKepler(M, e);
+    expect(Math.abs(E - e * Math.sin(E) - M)).toBeLessThan(1e-12);
+  });
+
   it('circular orbit has |r| = a and |v| = sqrt(mu/a)', () => {
     const a = 1e11;
     const s = elementsToState({ a, e: 0, i: 0.2, node: 1, argPeri: 0, meanAnomaly: 0.7 }, MU);
@@ -1261,6 +1307,18 @@ describe('kepler', () => {
     expect(angleDiff(back.argPeri, el.argPeri)).toBeLessThan(1e-9);
     expect(angleDiff(back.meanAnomaly, el.meanAnomaly)).toBeLessThan(1e-9);
     expect(back.period).toBeCloseTo(2 * Math.PI * Math.sqrt(el.a ** 3 / MU), 0);
+  });
+
+  it('round-trips a retrograde inclined orbit', () => {
+    const el = { a: 2e11, e: 0.2, i: 2.5, node: 4.0, argPeri: 5.5, meanAnomaly: 3.0 };
+    const s = elementsToState(el, MU);
+    const back = stateToElements(s.x, s.y, s.z, s.vx, s.vy, s.vz, MU);
+    expect(back.a / el.a).toBeCloseTo(1, 10);
+    expect(back.e).toBeCloseTo(el.e, 10);
+    expect(back.i).toBeCloseTo(el.i, 10);
+    expect(angleDiff(back.node, el.node)).toBeLessThan(1e-9);
+    expect(angleDiff(back.argPeri, el.argPeri)).toBeLessThan(1e-9);
+    expect(angleDiff(back.meanAnomaly, el.meanAnomaly)).toBeLessThan(1e-9);
   });
 
   it('reports hyperbolic orbits with a < 0, e > 1 and infinite period', () => {
@@ -1321,7 +1379,7 @@ export interface StateVector {
 }
 
 /**
- * Eccentric anomaly E in (-π, π] for mean anomaly M (elliptic, e < 1), by Newton's method.
+ * Eccentric anomaly E in [-π, π] for mean anomaly M (elliptic, e < 1), by Newton's method.
  * Solves for |M| in [0, π] and restores the sign: there f(E) = E - e·sinE - |M| is increasing and
  * convex, so Newton started from π converges monotonically even for e close to 1.
  */
@@ -1413,7 +1471,7 @@ export function stateToElements(
 }
 ```
 
-**Step 4:** Run it. Expected: PASS (6 tests). The equatorial test checks `Object.values` for NaN; `period` is finite and `meanAnomaly` is defined because e < 1. Two traps the tests guard: Newton started at E = +π for a negative M with e near 1 (e = 0.99, M = -3) steps to E ≈ 0.06, where f' ≈ 0.01, and diverges, so `solveKepler` solves for |M| and restores the sign; and a radial state (h = 0) would give i = acos(0/0) = NaN, so it is treated as equatorial.
+**Step 4:** Run it. Expected: PASS (8 tests). The equatorial test checks `Object.values` for NaN; `period` is finite and `meanAnomaly` is defined because e < 1. Two traps the tests guard: Newton started at E = +π for a negative M with e near 1 (e = 0.99, M = -3) steps to E ≈ 0.06, where f' ≈ 0.01, and diverges, so `solveKepler` solves for |M| and restores the sign; and a radial state (h = 0) would give i = acos(0/0) = NaN, so it is treated as equatorial.
 
 **Step 5: Commit**
 
@@ -1622,6 +1680,58 @@ describe('resolveCollisions', () => {
     expect((s.mass[0] * s.vz[0]) / (1e24 * 1e3)).toBeCloseTo(1, 12);
   });
 
+  it('reports the impact normal at first contact, not at detection', () => {
+    // Projectile offset in y by 0.8·(R1 + R2) moving along +x: it grazes the planet where the
+    // centre-to-centre direction is (-0.6, 0.8, 0). At detection it is 3e7 m away, nearly along -x.
+    const R = 6.371e6 + 1;
+    for (const planetFirst of [true, false]) {
+      const s = new BodyState();
+      const planet = body({ mass: 6e24, radius: 6.371e6 });
+      const rock = body({ x: -3e7, y: 0.8 * R, vx: 1e5, mass: 1e3, radius: 1 });
+      if (planetFirst) {
+        s.add(planet);
+        s.add(rock);
+      } else {
+        s.add(rock);
+        s.add(planet);
+      }
+      const events = resolveCollisions(s, 600);
+      expect(events).toHaveLength(1);
+      const { nx, ny, nz } = events[0];
+      expect(nx).toBeCloseTo(-0.6, 12);
+      expect(ny).toBeCloseTo(0.8, 12);
+      expect(Math.abs(nz)).toBe(0);
+      expect(Math.abs(nx + 1)).toBeGreaterThan(0.3);
+    }
+  });
+
+  it('processes the earliest contact first', () => {
+    // B (index 1) reaches C (index 2) at t ≈ 89 s and A (index 0) at t = 890 s. In index order A would
+    // swallow B first and C would survive the step; in contact order B absorbs C, then A absorbs B.
+    const s = new BodyState();
+    const a = s.add(body({ mass: 1e24, radius: 1e6 }));
+    const b = s.add(body({ x: -1e7, vx: 1e4, mass: 1e22, radius: 1e5 }));
+    const c = s.add(body({ x: -9e6, mass: 1e20, radius: 1e4 }));
+    const events = resolveCollisions(s, 1000);
+    expect(events.map((e) => [e.survivorId, e.absorbedId])).toEqual([
+      [b, c],
+      [a, b],
+    ]);
+    expect(s.count).toBe(1);
+    expect(s.mass[0]).toBe(1e24 + (1e22 + 1e20)); // C joins B first, then B joins A
+  });
+
+  it('merging two massive bodies whose masses were zeroed keeps one, with no event and no NaN', () => {
+    const s = new BodyState();
+    s.add(body({ mass: 1, radius: 10 }));
+    s.add(body({ x: 1, mass: 1, radius: 10 }));
+    s.mass[0] = 0;
+    s.mass[1] = 0;
+    expect(resolveCollisions(s, 1)).toHaveLength(0);
+    expect(s.count).toBe(1);
+    for (const f of [s.x, s.y, s.z, s.vx, s.vy, s.vz, s.radius]) expect(Number.isNaN(f[0])).toBe(false);
+  });
+
   it('ignores overlapping test particles', () => {
     const s = new BodyState();
     s.add(body({ mass: 0, radius: 10, kind: Kind.Test }));
@@ -1642,7 +1752,7 @@ import { BodyState, Kind } from './state';
 export interface CollisionEvent {
   survivorId: number;
   absorbedId: number;
-  /** Unit vector from the survivor's centre towards the absorbed body, at detection time. */
+  /** Unit vector from the survivor's centre towards the absorbed body, at the moment of first contact. */
   nx: number;
   ny: number;
   nz: number;
@@ -1651,41 +1761,65 @@ export interface CollisionEvent {
   impactEnergy: number;
 }
 
+/** A touching pair (i < j) and the time of first contact within the step. */
+interface Contact {
+  i: number;
+  j: number;
+  tc: number;
+}
+
 /**
  * Finds every pair that touches during the coming step of length `dt`, assuming straight-line
  * relative motion (a swept test, so fast bodies cannot tunnel through each other).
  * Massive + massive pairs merge; a test particle that touches a massive body is removed.
+ * Pairs are processed in order of first contact, so the earliest contacts merge first.
  * Returns one event per merge.
+ *
+ * The merged body is placed at the pair's centre of mass at the start of the step, which can be up
+ * to `dt` before the bodies visibly touch. This is intentional: it conserves the centre of mass and
+ * the momentum exactly.
  */
 export function resolveCollisions(s: BodyState, dt: number): CollisionEvent[] {
   const n = s.count;
   const { x, y, z, vx, vy, vz, radius, kind } = s;
-  const pairs: number[] = [];
-  for (let i = 0; i < n; i++) {
-    for (let j = i + 1; j < n; j++) {
-      if (kind[i] === Kind.Test && kind[j] === Kind.Test) continue;
-      const rx = x[j] - x[i], ry = y[j] - y[i], rz = z[j] - z[i];
-      const ux = vx[j] - vx[i], uy = vy[j] - vy[i], uz = vz[j] - vz[i];
-      const uu = ux * ux + uy * uy + uz * uz;
-      const t = uu > 0 ? Math.min(dt, Math.max(0, -(rx * ux + ry * uy + rz * uz) / uu)) : 0;
-      const dx = rx + ux * t, dy = ry + uy * t, dz = rz + uz * t;
-      const R = radius[i] + radius[j];
-      if (dx * dx + dy * dy + dz * dz < R * R) pairs.push(i, j);
-    }
+  const contacts: Contact[] = [];
+
+  const check = (i: number, j: number) => {
+    const rx = x[j] - x[i], ry = y[j] - y[i], rz = z[j] - z[i];
+    const ux = vx[j] - vx[i], uy = vy[j] - vy[i], uz = vz[j] - vz[i];
+    const uu = ux * ux + uy * uy + uz * uz;
+    const b = rx * ux + ry * uy + rz * uz;
+    const t = uu > 0 ? Math.min(dt, Math.max(0, -b / uu)) : 0;
+    const dx = rx + ux * t, dy = ry + uy * t, dz = rz + uz * t;
+    const R = radius[i] + radius[j];
+    if (dx * dx + dy * dy + dz * dz >= R * R) return;
+    // First root of |r + u·t| = R; it lies in [0, t] because the pair touches by time t.
+    const c = rx * rx + ry * ry + rz * rz - R * R;
+    const tc = c <= 0 || uu === 0 ? 0 : Math.max(0, (-b - Math.sqrt(Math.max(0, b * b - uu * c))) / uu);
+    contacts.push({ i, j, tc });
+  };
+
+  // Test–test pairs never interact, so only massive × massive and test × massive pairs are visited.
+  const massive: number[] = [];
+  const other: number[] = [];
+  for (let i = 0; i < n; i++) (kind[i] === Kind.Massive ? massive : other).push(i);
+  for (let a = 0; a < massive.length; a++) {
+    for (let b = a + 1; b < massive.length; b++) check(massive[a], massive[b]);
   }
-  if (pairs.length === 0) return [];
+  for (const t of other) for (const m of massive) check(Math.min(t, m), Math.max(t, m));
+  if (contacts.length === 0) return [];
+  contacts.sort((p, q) => p.tc - q.tc || p.i - q.i || p.j - q.j);
 
   const dead = new Uint8Array(n);
   const events: CollisionEvent[] = [];
-  for (let p = 0; p < pairs.length; p += 2) {
-    const i = pairs[p], j = pairs[p + 1];
+  for (const { i, j, tc } of contacts) {
     if (dead[i] || dead[j]) continue;
     if (kind[i] === Kind.Test) dead[i] = 1;
     else if (kind[j] === Kind.Test) dead[j] = 1;
     else {
-      const { event, absorbed } = merge(s, i, j);
+      const { event, absorbed } = merge(s, i, j, tc);
       dead[absorbed] = 1;
-      events.push(event);
+      if (event) events.push(event);
     }
   }
   // Remove from the highest index down, so swap-removal never moves a body that is still to be removed.
@@ -1693,12 +1827,28 @@ export function resolveCollisions(s: BodyState, dt: number): CollisionEvent[] {
   return events;
 }
 
-function merge(s: BodyState, i: number, j: number): { event: CollisionEvent; absorbed: number } {
+/**
+ * Merges massive bodies i and j into the heavier one and returns the index to remove.
+ * `tc` is the time of first contact, used for the impact normal. Two bodies of zero total mass
+ * (only possible if masses were zeroed after `add`) cannot be merged meaningfully: the lighter is
+ * dropped with no event.
+ */
+function merge(
+  s: BodyState,
+  i: number,
+  j: number,
+  tc: number,
+): { event: CollisionEvent | null; absorbed: number } {
   const big = s.mass[i] >= s.mass[j] ? i : j;
   const small = big === i ? j : i;
   const m1 = s.mass[big], m2 = s.mass[small], M = m1 + m2;
+  if (M === 0) return { event: null, absorbed: small };
 
-  let nx = s.x[small] - s.x[big], ny = s.y[small] - s.y[big], nz = s.z[small] - s.z[big];
+  // Separation at first contact, oriented from big to small.
+  const sign = big === i ? 1 : -1;
+  let nx = sign * (s.x[j] - s.x[i] + (s.vx[j] - s.vx[i]) * tc);
+  let ny = sign * (s.y[j] - s.y[i] + (s.vy[j] - s.vy[i]) * tc);
+  let nz = sign * (s.z[j] - s.z[i] + (s.vz[j] - s.vz[i]) * tc);
   const len = Math.hypot(nx, ny, nz);
   if (len > 0) {
     nx /= len;
@@ -1729,7 +1879,7 @@ function merge(s: BodyState, i: number, j: number): { event: CollisionEvent; abs
 }
 ```
 
-**Step 4:** Run it. Expected: PASS (8 tests).
+**Step 4:** Run it. Expected: PASS (11 tests).
 
 **Step 5: Commit**
 

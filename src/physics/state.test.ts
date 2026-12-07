@@ -83,4 +83,31 @@ describe('BodyState', () => {
     s.accSoftening = 7;
     expect(s.clone().accSoftening).toBe(7);
   });
+
+  it('add rejects a massive body without positive finite mass', () => {
+    const s = new BodyState();
+    for (const mass of [0, -1, NaN, Infinity]) expect(() => s.add(body(0, mass))).toThrow(RangeError);
+    expect(s.count).toBe(0);
+  });
+
+  it('add accepts a massless test particle but rejects negative or non-finite test mass', () => {
+    const s = new BodyState();
+    s.add({ ...body(0, 0), kind: Kind.Test });
+    expect(s.count).toBe(1);
+    for (const mass of [-1, NaN]) expect(() => s.add({ ...body(0, mass), kind: Kind.Test })).toThrow(RangeError);
+    expect(s.count).toBe(1);
+  });
+
+  it('add rejects negative or non-finite radius and non-finite position or velocity', () => {
+    const s = new BodyState();
+    expect(() => s.add({ ...body(0), radius: -1 })).toThrow(RangeError);
+    expect(() => s.add({ ...body(0), radius: NaN })).toThrow(RangeError);
+    for (const f of ['x', 'y', 'z', 'vx', 'vy', 'vz'] as const) {
+      expect(() => s.add({ ...body(0), [f]: NaN })).toThrow(RangeError);
+      expect(() => s.add({ ...body(0), [f]: Infinity })).toThrow(RangeError);
+    }
+    expect(s.count).toBe(0);
+    s.add({ ...body(0), radius: 0 });
+    expect(s.count).toBe(1);
+  });
 });
