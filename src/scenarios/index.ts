@@ -1,3 +1,4 @@
+import { binaryStarScenario } from './binaryStar';
 import { earthMoonScenario } from './earthMoon';
 import { solarSystemScenario } from './solarSystem';
 import type { Scenario, ScenarioId } from './types';
@@ -5,6 +6,7 @@ import type { Scenario, ScenarioId } from './types';
 const SCENARIOS: Record<ScenarioId, () => Scenario> = {
   'solar-system': solarSystemScenario,
   'earth-moon': earthMoonScenario,
+  'binary-star': binaryStarScenario,
 };
 
 export function loadScenario(id: ScenarioId): Scenario {

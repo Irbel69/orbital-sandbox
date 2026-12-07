@@ -59,6 +59,8 @@ Add each scenario as a pure builder with physics tests, and register it in `inde
 
    **Test:** after 5 years the planet stays between 1.0 and 1.4 AU from the barycentre.
 
+   **Implemented as:** `binaryStar.ts`: "Star A"/"Star B" (0.8 M☉, radius 0.8^0.8 R☉ ≈ 0.84 R☉) and an Earth-mass "Planet", all counter-clockwise in the ecliptic. The planet and the binary's barycentre are set up as a circular two-body orbit (binary as a point mass), so the planet is exactly 1.2 AU from the total barycentre and the total momentum is zero by construction (measured exactly 0). Focus Star A at 4 AU. Measured over 5 years (daily samples): planet 1.1856–1.2001 AU (the binary's quadrupole makes it slightly eccentric); separation within −4.4e-9…+9.7e-9 AU of 0.2 AU (tested to ±1e-7 AU).
+
 3. **`rogue-planet`:** the Solar System at J2000, plus a 5 M♃ body coming in at 15 km/s from 40 AU. It is aimed to pass about 2 AU from Jupiter's position at its encounter time, or simply through the inner system at an inclination of about 30°. The exact geometry is the implementer's choice; document it.
 
    **Test:** it is unbound at the start (positive energy relative to the Sun).
