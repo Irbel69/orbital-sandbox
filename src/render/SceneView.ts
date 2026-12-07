@@ -36,8 +36,16 @@ const SKY_INTENSITY = 0.35;
  * works, since it is drawn first and without depth; well below far keeps it clear of float32 clipping.
  */
 const SKY_RADIUS = 1e6;
-/** Labels closer than this on screen are decluttered: the larger body keeps its label. */
+/**
+ * Labels are decluttered by their text boxes, which must stay this far apart (the larger body keeps its
+ * label); a label not measured yet uses an estimate of its box.
+ */
+const LABEL_BOX_GAP_PX = 2;
+/** Anchor distance for labels without a box; every label has one (measured or estimated), so it is a fallback. */
 const LABEL_MIN_DIST_PX = 18;
+/** Box estimate for a label not drawn yet, from the 12 px monospace font in styles.css (`.body-label`). */
+const LABEL_CHAR_PX = 7.6;
+const LABEL_HEIGHT_PX = 15;
 /** A label never sits further than this fraction of the smaller viewport side from its body's centre. */
 const LABEL_MAX_OFFSET = 0.3;
 
@@ -47,6 +55,10 @@ interface Label {
   text: HTMLDivElement;
   /** The last `transform` written to `text`, so an unchanged offset costs no style write. */
   transform: string;
+  /** Text box size (px): estimated from the name, then measured once (`offsetWidth`) after it is shown. */
+  width: number;
+  height: number;
+  measured: boolean;
 }
 
 /** A body's centre projected to CSS pixels relative to the canvas, and its drawn radius there. */
@@ -404,7 +416,10 @@ export class SceneView {
     object.center.set(0, 1); // the anchor (the body's centre) is the wrapper's bottom-left corner
     object.visible = false;
     group.add(object);
-    return { object, text, transform: '' };
+    return {
+      object, text, transform: '',
+      width: LABEL_CHAR_PX * info.name.length, height: LABEL_HEIGHT_PX, measured: false,
+    };
   }
 
   /**
@@ -416,14 +431,28 @@ export class SceneView {
     const width = this.canvas.clientWidth || 1;
     const height = this.canvas.clientHeight || 1;
     const projected = this.projectBodies(width, height);
-    const candidates: LabelCandidate[] = projected.map((p) => ({
-      id: p.id,
-      x: p.sx,
-      y: p.sy,
-      priority: p.id === this.focusId ? Infinity : (this.infos.get(p.id)?.radius ?? 0),
-    }));
-    const kept = declutter(candidates, LABEL_MIN_DIST_PX);
     const maxOffset = LABEL_MAX_OFFSET * Math.min(width, height);
+    const candidates: LabelCandidate[] = [];
+    for (const p of projected) {
+      const label = this.labels.get(p.id);
+      if (!label) continue;
+      // Shown last frame, so laid out: one layout read per label, ever.
+      if (!label.measured && label.object.visible && label.text.offsetWidth > 0) {
+        label.width = label.text.offsetWidth;
+        label.height = label.text.offsetHeight;
+        label.measured = true;
+      }
+      const d = labelOffsetPx(p.radiusPx, maxOffset);
+      candidates.push({
+        id: p.id,
+        x: p.sx + d,
+        y: p.sy - d,
+        width: label.width,
+        height: label.height,
+        priority: p.id === this.focusId ? Infinity : (this.infos.get(p.id)?.radius ?? 0),
+      });
+    }
+    const kept = declutter(candidates, LABEL_MIN_DIST_PX, LABEL_BOX_GAP_PX);
     for (const l of this.labels.values()) l.object.visible = false;
     for (const p of projected) {
       const label = this.labels.get(p.id);
