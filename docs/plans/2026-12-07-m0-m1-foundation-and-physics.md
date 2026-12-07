@@ -1,0 +1,2159 @@
+# M0 + M1: Foundation and Physics Engine — Implementation Plan
+
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
+
+**Goal:** Preserve the 2022 simulator in `legacy/`, scaffold the Orbital Sandbox app (Vite + TS + React, CI, Pages), and build the fully tested N-body physics engine in `src/physics/`.
+
+**Architecture:** `src/physics/` is a pure TypeScript library: no DOM, no Three.js, SI units. The state is a structure of arrays (`BodyState`), the integrator is Yoshida-4 composed of leapfrog KDK, collisions use a swept test and merge, and debris is massless test particles. A `Simulation` class wraps it all with fixed-step advancing and snapshots. Later milestones (worker, render, UI) consume this API. See `docs/plans/2026-12-07-orbital-sandbox-design.md`.
+
+**Tech Stack:** Node 22, Vite, TypeScript (strict), React 19, Vitest, ESLint (flat config, typescript-eslint), GitHub Actions + Pages.
+
+**Scope:** M0 and M1 only. M2–M7 get their own plans once this API exists.
+
+**Verified up front:** the J2000 ephemeris conversion was checked against JPL Horizons. The error is 1.3e-5 AU at the epoch and 4.6e-5 AU after one year with Yoshida-4 at dt = 6 h. Yoshida-4 at dt = T/200 drifts in energy by 4e-11 over 1,000 orbits at e = 0.3, and its phase error is 5.7e-4 rad after 100 circular orbits. The test tolerances below are based on these numbers. **Never loosen a tolerance to make a test pass: investigate instead.**
+
+---
+
+## Task 0: Feature branch
+
+**Step 1:** Create the branch.
+
+```bash
+cd C:/Coding/basic-planetary-simulator
+git checkout -b feat/orbital-sandbox
+```
+
+---
+
+# M0 — Foundation
+
+## Task 1: Tag the original
+
+**Step 1:** Tag the last original commit, not the docs commit.
+
+```bash
+git tag -a v1-legacy bb52187 -m "Original 2D simulator (high school, 2022-2023)"
+git show v1-legacy --stat | head -5
+```
+
+Expected: the tag points to `bb52187 Timestep shown in seconds per day`.
+
+## Task 2: Move the original into `legacy/`
+
+**Files:**
+- Move: `app.js frameCounter.js generalFunction.js index.html menu.js panelStyles.css styles.css` → `legacy/`
+- Create: `legacy/README.md`
+
+**Step 1:** Move the files with history.
+
+```bash
+mkdir legacy
+git mv app.js frameCounter.js generalFunction.js index.html menu.js panelStyles.css styles.css legacy/
+```
+
+**Step 2:** Create `legacy/README.md`:
+
+```markdown
+# Legacy: the original 2D simulator (2022–2023)
+
+This folder holds the planetary simulator I wrote in high school, before AI coding tools existed. It is kept exactly as it was: same code, same quirks. The tag `v1-legacy` marks the last original commit, and `git log --follow legacy/app.js` shows its full history.
+
+**Play it:** open `index.html` in a browser, or visit `/legacy/` on the live site.
+
+**What it does:** 2D Newtonian gravity for the Sun and the eight planets. You can edit each planet's mass (in kg or in other planets' masses) and speed, change the time speed, pan and zoom, and turn on collisions and real-size radii.
+
+Its successor, **Orbital Sandbox**, lives at the root of this repo.
+```
+
+**Step 3:** Verify that nothing inside the files changed. Only the paths moved.
+
+```bash
+git diff --cached -M --stat
+```
+
+Expected: 7 renames at 100% similarity, plus 1 new file.
+
+**Step 4:** Open `legacy/index.html` in a browser. The planets orbit as before; it uses only relative paths.
+
+**Step 5: Commit**
+
+```bash
+git add legacy/README.md
+git commit -m "chore: move original 2D simulator into legacy/"
+```
+
+## Task 3: Scaffold Vite + TypeScript + React
+
+**Files:**
+- Create: `package.json`, `tsconfig.json`, `vite.config.ts`, `index.html`, `src/main.tsx`, `src/App.tsx`, `.gitignore`
+
+**Step 1:** Create `package.json`:
+
+```json
+{
+  "name": "orbital-sandbox",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit"
+  }
+}
+```
+
+**Step 2:** Install the dependencies. Let npm resolve the current versions.
+
+```bash
+npm install react react-dom
+npm install -D vite @vitejs/plugin-react typescript vitest @types/react @types/react-dom eslint @eslint/js typescript-eslint globals eslint-plugin-react-hooks
+```
+
+**Step 3:** Create `.gitignore`:
+
+```
+node_modules/
+dist/
+coverage/
+test-results/
+playwright-report/
+*.log
+.DS_Store
+```
+
+**Step 4:** Create `tsconfig.json`:
+
+```json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["vite/client"]
+  },
+  "include": ["src"]
+}
+```
+
+**Step 5:** Create `vite.config.ts`. The `copyLegacy` plugin ships `legacy/` untouched into `dist/legacy/`. `base: './'` makes the build work under the GitHub Pages subpath.
+
+```ts
+import { cpSync } from 'node:fs';
+import { resolve } from 'node:path';
+import react from '@vitejs/plugin-react';
+import type { Plugin } from 'vite';
+import { defineConfig } from 'vitest/config';
+
+function copyLegacy(): Plugin {
+  let root = process.cwd();
+  let outDir = 'dist';
+  return {
+    name: 'copy-legacy',
+    apply: 'build',
+    configResolved(config) {
+      root = config.root;
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    closeBundle() {
+      cpSync(resolve(root, 'legacy'), resolve(outDir, 'legacy'), { recursive: true });
+    },
+  };
+}
+
+export default defineConfig({
+  base: './',
+  plugins: [react(), copyLegacy()],
+  test: {
+    include: ['src/**/*.test.ts'],
+    environment: 'node',
+    passWithNoTests: true,
+  },
+});
+```
+
+**Step 6:** Create `index.html`:
+
+```html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Orbital Sandbox</title>
+    <style>html, body { margin: 0; background: #05060a; }</style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+```
+
+**Step 7:** Create `src/main.tsx`:
+
+```tsx
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { App } from './App';
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);
+```
+
+**Step 8:** Create `src/App.tsx`. This is a placeholder until M2.
+
+```tsx
+export function App() {
+  return (
+    <main
+      style={{
+        fontFamily: 'system-ui, sans-serif',
+        color: '#e6e8ef',
+        minHeight: '100vh',
+        display: 'grid',
+        placeItems: 'center',
+      }}
+    >
+      <div style={{ textAlign: 'center' }}>
+        <h1>Orbital Sandbox</h1>
+        <p>A 3D Newtonian gravity sandbox, under construction.</p>
+        <p>
+          <a href="./legacy/" style={{ color: '#7aa2ff' }}>
+            Play the original 2D simulator (2022)
+          </a>
+        </p>
+      </div>
+    </main>
+  );
+}
+```
+
+**Step 9:** Verify.
+
+```bash
+npm run typecheck
+npm test
+npm run build
+ls dist dist/legacy
+```
+
+Expected: typecheck passes; vitest reports "No test files found" and exits 0; the build succeeds; `dist/legacy/` contains the 7 original files and `README.md`.
+
+**Step 10:** Run `npm run dev`. `http://localhost:5173/` shows the placeholder page, and `http://localhost:5173/legacy/index.html` shows the original simulator working.
+
+**Step 11: Commit**
+
+```bash
+git add package.json package-lock.json tsconfig.json vite.config.ts index.html src .gitignore
+git commit -m "chore: scaffold Vite + React + TypeScript app"
+```
+
+## Task 4: ESLint
+
+**Files:** Create `eslint.config.js`
+
+**Step 1:**
+
+```js
+import js from '@eslint/js';
+import globals from 'globals';
+import reactHooks from 'eslint-plugin-react-hooks';
+import tseslint from 'typescript-eslint';
+
+export default tseslint.config(
+  { ignores: ['dist', 'legacy', 'node_modules'] },
+  {
+    files: ['**/*.{ts,tsx}'],
+    extends: [js.configs.recommended, ...tseslint.configs.recommended],
+    languageOptions: { ecmaVersion: 2022, globals: globals.browser },
+    plugins: { 'react-hooks': reactHooks },
+    rules: {
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'warn',
+    },
+  },
+);
+```
+
+**Step 2:** Run `npm run lint`. Expected: no errors. `legacy/` is ignored on purpose.
+
+**Step 3: Commit**
+
+```bash
+git add eslint.config.js
+git commit -m "chore: add ESLint flat config"
+```
+
+## Task 5: CI and GitHub Pages workflow
+
+**Files:** Create `.github/workflows/ci.yml`
+
+**Step 1:**
+
+```yaml
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        with:
+          path: dist
+
+  deploy:
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+```
+
+**Step 2: Commit**
+
+```bash
+git add .github/workflows/ci.yml
+git commit -m "ci: lint, typecheck, test, build and deploy to GitHub Pages"
+```
+
+**Manual step for the owner, done after the first push and not by Claude:** go to GitHub → Settings → Pages → Source: **GitHub Actions**. Rename the repo to `orbital-sandbox` there as well.
+
+## Task 6: Root README and CLAUDE.md
+
+**Files:** Create `README.md`. Rewrite `CLAUDE.md`.
+
+**Step 1:** Create `README.md`. It is a placeholder; M7 writes the full version.
+
+````markdown
+# Orbital Sandbox
+
+A 3D Newtonian gravity sandbox for the browser, in the spirit of Universe Sandbox. **Work in progress.**
+
+## Origin
+
+This project started in 2022 as a 2D Solar System simulator I wrote in high school, before AI coding tools existed. That original is kept, untouched, in [`legacy/`](legacy/) and is playable at `/legacy/` on the live site. The design for the 3D rewrite is in [`docs/plans/`](docs/plans/).
+
+## Development
+
+```bash
+npm install
+npm run dev     # http://localhost:5173
+npm test
+npm run build
+```
+````
+
+**Step 2:** Replace `CLAUDE.md` with:
+
+````markdown
+# CLAUDE.md
+
+## What this is
+
+**Orbital Sandbox** is a 3D Newtonian gravity sandbox for the browser, in the spirit of Universe Sandbox. It is being rebuilt from a 2D simulator that the owner wrote in high school (2022–2023, before AI tools).
+
+- `legacy/` holds the original 2D simulator. **Never modify anything in it.** It is a historical artifact (tag `v1-legacy`), deployed as is at `/legacy/`.
+- Everything else is the new app. The design is in `docs/plans/2026-12-07-orbital-sandbox-design.md`, with one plan per milestone in `docs/plans/`.
+
+## Commands
+
+```bash
+npm run dev         # Vite dev server; /legacy/index.html also works
+npm test            # Vitest, run once
+npm run test:watch
+npm run lint
+npm run typecheck
+npm run build       # tsc + vite build; copies legacy/ to dist/legacy/
+```
+
+## Architecture
+
+- `src/physics/`: pure TypeScript N-body engine. It **must not import** DOM, Three.js, React, or anything from `sim/`, `render/` or `ui/`.
+  - SI units (m, kg, s); the frame is ecliptic J2000 with z up.
+  - `BodyState`: a float64 structure of arrays. Indices change on removal; ids are stable.
+  - `Simulation`: fixed `dt`; each step resolves collisions, then spawns or expires debris, then runs one Yoshida-4 step.
+  - Debris is massless `Kind.Test` particles.
+- `src/sim/` (M2): Web Worker that owns a `Simulation` and streams snapshots.
+- `src/render/` (M2+): Three.js with a floating origin and a log depth buffer.
+- `src/ui/` (M4+): React; never touches the scene per frame.
+
+## Conventions
+
+- Physics is built with TDD, and the tests assert physical invariants: energy, momentum, Kepler, and JPL Horizons fixtures. Every tolerance is justified by a measurement. Never loosen one to make a test pass.
+- Commit or push only when asked. Work on feature branches; `master` is the default branch.
+- The UI and the docs for users are in English.
+````
+
+**Step 3: Commit**
+
+```bash
+git add README.md CLAUDE.md
+git commit -m "docs: root README and CLAUDE.md for Orbital Sandbox"
+```
+
+---
+
+# M1 — Physics engine (`src/physics/`)
+
+Every task follows the same loop: write the test, watch it fail, implement, watch it pass, commit. Run a single file with `npx vitest run src/physics/<file>.test.ts`.
+
+## Task 7: Constants and BodyState
+
+**Files:**
+- Create: `src/physics/constants.ts`, `src/physics/state.ts`
+- Test: `src/physics/state.test.ts`
+
+**Step 1:** Create `src/physics/constants.ts`. It has no test, because it contains only data.
+
+```ts
+/** Newtonian constant of gravitation, CODATA 2018 (m³ kg⁻¹ s⁻²). */
+export const G = 6.6743e-11;
+/** Astronomical unit (m), IAU 2012. */
+export const AU = 1.495978707e11;
+export const DAY = 86_400;
+/** Julian year (s). */
+export const YEAR = 365.25 * DAY;
+export const DEG = Math.PI / 180;
+```
+
+**Step 2: Write the failing test** `src/physics/state.test.ts`:
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { BodyState, Kind } from './state';
+
+const body = (x: number, mass = 1) => ({ x, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass, radius: 1 });
+
+describe('BodyState', () => {
+  it('assigns unique ids and stores fields', () => {
+    const s = new BodyState(2);
+    const a = s.add(body(1));
+    const b = s.add(body(2, 5));
+    expect(a).not.toBe(b);
+    expect(s.count).toBe(2);
+    expect(s.x[s.indexOf(b)]).toBe(2);
+    expect(s.mass[s.indexOf(b)]).toBe(5);
+    expect(s.kind[s.indexOf(a)]).toBe(Kind.Massive);
+  });
+
+  it('grows past its initial capacity without losing data', () => {
+    const s = new BodyState(1);
+    for (let i = 0; i < 100; i++) s.add(body(i));
+    expect(s.count).toBe(100);
+    for (let i = 0; i < 100; i++) expect(s.x[i]).toBe(i);
+  });
+
+  it('removeAt moves the last body into the freed slot', () => {
+    const s = new BodyState();
+    const a = s.add(body(1));
+    s.add(body(2));
+    const c = s.add(body(3));
+    s.removeAt(s.indexOf(a));
+    expect(s.count).toBe(2);
+    expect(s.indexOf(a)).toBe(-1);
+    expect(s.indexOf(c)).toBe(0);
+    expect(s.x[0]).toBe(3);
+  });
+
+  it('never reuses ids', () => {
+    const s = new BodyState();
+    const a = s.add(body(1));
+    s.removeById(a);
+    expect(s.add(body(2))).toBeGreaterThan(a);
+  });
+
+  it('marks accelerations stale when membership changes', () => {
+    const s = new BodyState();
+    s.add(body(1));
+    s.accValid = true;
+    s.add(body(2));
+    expect(s.accValid).toBe(false);
+  });
+
+  it('clone is a deep, independent copy that keeps the id counter', () => {
+    const s = new BodyState();
+    const a = s.add(body(1));
+    const c = s.clone();
+    c.x[0] = 99;
+    const b = c.add(body(2));
+    expect(s.x[0]).toBe(1);
+    expect(s.count).toBe(1);
+    expect(c.count).toBe(2);
+    expect(b).toBeGreaterThan(a);
+  });
+});
+```
+
+**Step 3:** Run `npx vitest run src/physics/state.test.ts`. Expected: FAIL, cannot resolve `./state`.
+
+**Step 4: Implement** `src/physics/state.ts`:
+
+```ts
+export const Kind = {
+  /** Attracts and is attracted. */
+  Massive: 0,
+  /** Feels gravity from massive bodies but exerts none (debris, tracers). */
+  Test: 1,
+} as const;
+export type Kind = (typeof Kind)[keyof typeof Kind];
+
+export interface BodyInit {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  mass: number;
+  radius: number;
+  kind?: Kind;
+  /** Simulation time (s) when the body was created; used to expire debris. */
+  born?: number;
+}
+
+const F64_FIELDS = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'ax', 'ay', 'az', 'mass', 'radius', 'born'] as const;
+
+/**
+ * Structure-of-arrays storage for all bodies, in SI units.
+ * Indices are dense (0..count-1) and change when bodies are removed; ids are stable and never reused.
+ */
+export class BodyState {
+  count = 0;
+  /** False whenever ax/ay/az no longer match the positions and masses. */
+  accValid = false;
+  x!: Float64Array;
+  y!: Float64Array;
+  z!: Float64Array;
+  vx!: Float64Array;
+  vy!: Float64Array;
+  vz!: Float64Array;
+  ax!: Float64Array;
+  ay!: Float64Array;
+  az!: Float64Array;
+  mass!: Float64Array;
+  radius!: Float64Array;
+  born!: Float64Array;
+  kind!: Uint8Array;
+  id!: Uint32Array;
+  private capacity = 0;
+  private nextId = 1;
+
+  constructor(initialCapacity = 16) {
+    this.grow(Math.max(1, initialCapacity));
+  }
+
+  /** Appends a body and returns its id. */
+  add(b: BodyInit): number {
+    if (this.count === this.capacity) this.grow(this.capacity * 2);
+    const i = this.count++;
+    this.x[i] = b.x;
+    this.y[i] = b.y;
+    this.z[i] = b.z;
+    this.vx[i] = b.vx;
+    this.vy[i] = b.vy;
+    this.vz[i] = b.vz;
+    this.ax[i] = 0;
+    this.ay[i] = 0;
+    this.az[i] = 0;
+    this.mass[i] = b.mass;
+    this.radius[i] = b.radius;
+    this.born[i] = b.born ?? 0;
+    this.kind[i] = b.kind ?? Kind.Massive;
+    const id = this.nextId++;
+    this.id[i] = id;
+    this.accValid = false;
+    return id;
+  }
+
+  indexOf(id: number): number {
+    for (let i = 0; i < this.count; i++) if (this.id[i] === id) return i;
+    return -1;
+  }
+
+  /** Removes body `i` by moving the last body into its slot. */
+  removeAt(i: number): void {
+    const last = --this.count;
+    if (i !== last) {
+      for (const f of F64_FIELDS) this[f][i] = this[f][last];
+      this.kind[i] = this.kind[last];
+      this.id[i] = this.id[last];
+    }
+    this.accValid = false;
+  }
+
+  removeById(id: number): boolean {
+    const i = this.indexOf(id);
+    if (i < 0) return false;
+    this.removeAt(i);
+    return true;
+  }
+
+  clone(): BodyState {
+    const c = new BodyState(this.count);
+    for (const f of F64_FIELDS) c[f].set(this[f].subarray(0, this.count));
+    c.kind.set(this.kind.subarray(0, this.count));
+    c.id.set(this.id.subarray(0, this.count));
+    c.count = this.count;
+    c.nextId = this.nextId;
+    c.accValid = this.accValid;
+    return c;
+  }
+
+  private grow(capacity: number): void {
+    for (const f of F64_FIELDS) {
+      const next = new Float64Array(capacity);
+      const prev = this[f] as Float64Array | undefined;
+      if (prev) next.set(prev.subarray(0, this.count));
+      this[f] = next;
+    }
+    const kind = new Uint8Array(capacity);
+    const id = new Uint32Array(capacity);
+    if (this.kind) kind.set(this.kind.subarray(0, this.count));
+    if (this.id) id.set(this.id.subarray(0, this.count));
+    this.kind = kind;
+    this.id = id;
+    this.capacity = capacity;
+  }
+}
+```
+
+**Step 5:** Run the test again. Expected: PASS (6 tests).
+
+**Step 6: Commit**
+
+```bash
+git add src/physics/constants.ts src/physics/state.ts src/physics/state.test.ts
+git commit -m "feat(physics): constants and structure-of-arrays BodyState"
+```
+
+## Task 8: Gravity
+
+**Files:**
+- Create: `src/physics/gravity.ts`
+- Test: `src/physics/gravity.test.ts`
+
+**Step 1: Write the failing test**
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { G } from './constants';
+import { computeAccelerations } from './gravity';
+import { BodyState, Kind, type BodyInit } from './state';
+
+const at = (x: number, mass: number, kind: BodyInit['kind'] = Kind.Massive): BodyInit => ({
+  x, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass, radius: 1, kind,
+});
+
+describe('computeAccelerations', () => {
+  it("matches Newton's law and the third law for two bodies", () => {
+    const s = new BodyState();
+    s.add(at(0, 1e24));
+    s.add(at(1e7, 2e22));
+    computeAccelerations(s);
+    expect(s.ax[0] / ((G * 2e22) / 1e14)).toBeCloseTo(1, 12);
+    expect(s.ax[1] / ((-G * 1e24) / 1e14)).toBeCloseTo(1, 12);
+    expect(s.ay[0]).toBe(0);
+    expect(s.az[1]).toBe(0);
+    expect(Math.abs(1e24 * s.ax[0] + 2e22 * s.ax[1]) / (1e24 * s.ax[0])).toBeLessThan(1e-14);
+    expect(s.accValid).toBe(true);
+  });
+
+  it('test particles feel gravity but exert none, and ignore each other', () => {
+    const s = new BodyState();
+    s.add(at(0, 1e24));
+    s.add(at(1e7, 0, Kind.Test));
+    s.add(at(2e7, 0, Kind.Test));
+    computeAccelerations(s);
+    expect(s.ax[0]).toBe(0);
+    expect(s.ax[1] / ((-G * 1e24) / 1e14)).toBeCloseTo(1, 12);
+    expect(s.ax[2] / ((-G * 1e24) / 4e14)).toBeCloseTo(1, 12);
+  });
+
+  it('softening caps the force at short range', () => {
+    const s = new BodyState();
+    s.add(at(0, 1e24));
+    s.add(at(1e7, 1));
+    const eps = 1e7;
+    computeAccelerations(s, eps);
+    const expected = (G * 1e24 * 1e7) / (1e14 + eps * eps) ** 1.5;
+    expect(s.ax[1] / -expected).toBeCloseTo(1, 12);
+  });
+});
+```
+
+**Step 2:** Run it. Expected: FAIL, the module is missing.
+
+**Step 3: Implement** `src/physics/gravity.ts`:
+
+```ts
+import { G } from './constants';
+import { BodyState, Kind } from './state';
+
+/**
+ * Fills ax/ay/az with the gravitational acceleration on every body.
+ * Each pair is visited once and contributes ±F, which keeps momentum conservation exact.
+ * Pairs of two test particles are skipped.
+ * `softening` (m) replaces r² with r² + ε² for collisionless systems such as galaxies.
+ */
+export function computeAccelerations(s: BodyState, softening = 0): void {
+  const n = s.count;
+  const { x, y, z, ax, ay, az, mass, kind } = s;
+  const eps2 = softening * softening;
+  ax.fill(0, 0, n);
+  ay.fill(0, 0, n);
+  az.fill(0, 0, n);
+  for (let i = 0; i < n; i++) {
+    if (kind[i] !== Kind.Massive) continue;
+    const xi = x[i], yi = y[i], zi = z[i];
+    const gmi = G * mass[i];
+    for (let j = i + 1; j < n; j++) {
+      const dx = x[j] - xi, dy = y[j] - yi, dz = z[j] - zi;
+      const r2 = dx * dx + dy * dy + dz * dz + eps2;
+      const inv = 1 / (r2 * Math.sqrt(r2));
+      ax[j] -= gmi * dx * inv;
+      ay[j] -= gmi * dy * inv;
+      az[j] -= gmi * dz * inv;
+      if (kind[j] === Kind.Massive) {
+        const gmj = G * mass[j];
+        ax[i] += gmj * dx * inv;
+        ay[i] += gmj * dy * inv;
+        az[i] += gmj * dz * inv;
+      }
+    }
+  }
+  s.accValid = true;
+}
+```
+
+Note: a test particle at index `i` paired with a massive body at index `j < i` is handled when the outer loop is at `j`.
+
+**Step 4:** Run it. Expected: PASS (3 tests).
+
+**Step 5: Commit**
+
+```bash
+git add src/physics/gravity.ts src/physics/gravity.test.ts
+git commit -m "feat(physics): pairwise gravity with test particles and softening"
+```
+
+## Task 9: Test helper and integrators (KDK + Yoshida-4)
+
+**Files:**
+- Create: `src/physics/testUtils.ts`, `src/physics/integrator.ts`
+- Test: `src/physics/integrator.test.ts`
+
+**Step 1:** Create `src/physics/testUtils.ts`:
+
+```ts
+import { G } from './constants';
+import { BodyState } from './state';
+
+export const M_SUN = 1.989e30;
+export const M_EARTH = 5.972e24;
+export const M_MOON = 7.342e22;
+
+/** Two bodies in their centre-of-mass frame, starting at periapsis along +x and moving in +y. */
+export function twoBody(M: number, m: number, a: number, e: number) {
+  const mu = G * (M + m);
+  const rp = a * (1 - e);
+  const vp = Math.sqrt((mu * (1 + e)) / rp);
+  const state = new BodyState();
+  const f = m / (M + m), F = M / (M + m);
+  state.add({ x: -rp * f, y: 0, z: 0, vx: 0, vy: -vp * f, vz: 0, mass: M, radius: 1 });
+  state.add({ x: rp * F, y: 0, z: 0, vx: 0, vy: vp * F, vz: 0, mass: m, radius: 1 });
+  return { state, period: 2 * Math.PI * Math.sqrt(a ** 3 / mu), rp, mu };
+}
+
+/** Angle of body 1 around body 0 in the xy-plane, in (-π, π]. */
+export function relativeAngle(s: BodyState): number {
+  return Math.atan2(s.y[1] - s.y[0], s.x[1] - s.x[0]);
+}
+```
+
+**Step 2: Write the failing test** `src/physics/integrator.test.ts`:
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { AU } from './constants';
+import { totalEnergy } from './diagnostics';
+import { kdk, yoshida4 } from './integrator';
+import { BodyState } from './state';
+import { M_EARTH, M_SUN, relativeAngle, twoBody } from './testUtils';
+
+describe('integrators', () => {
+  it('move a free body in a straight line', () => {
+    for (const step of [kdk, yoshida4]) {
+      const s = new BodyState();
+      s.add({ x: 0, y: 0, z: 0, vx: 10, vy: -2, vz: 1, mass: 1, radius: 1 });
+      step(s, 5);
+      expect(s.x[0]).toBeCloseTo(50, 9);
+      expect(s.y[0]).toBeCloseTo(-10, 9);
+      expect(s.z[0]).toBeCloseTo(5, 9);
+    }
+  });
+
+  it('yoshida4 keeps a circular orbit in phase for 100 orbits at dt = T/200', () => {
+    const { state, period } = twoBody(M_SUN, M_EARTH, AU, 0);
+    const dt = period / 200;
+    for (let k = 0; k < 100 * 200; k++) yoshida4(state, dt);
+    // Measured at 5.7e-4 rad, which is a relative period error of about 9e-7.
+    expect(Math.abs(relativeAngle(state))).toBeLessThan(1e-3);
+    const r = Math.hypot(state.x[1] - state.x[0], state.y[1] - state.y[0]);
+    expect(Math.abs(r / AU - 1)).toBeLessThan(1e-6);
+  });
+
+  it('yoshida4 bounds energy drift below 1e-8 over 1000 eccentric orbits', () => {
+    const { state, period } = twoBody(M_SUN, M_EARTH, AU, 0.3);
+    const dt = period / 200;
+    const e0 = totalEnergy(state);
+    let maxDrift = 0;
+    for (let orbit = 0; orbit < 1000; orbit++) {
+      for (let k = 0; k < 200; k++) yoshida4(state, dt);
+      maxDrift = Math.max(maxDrift, Math.abs((totalEnergy(state) - e0) / e0));
+    }
+    // Measured at 4e-11.
+    expect(maxDrift).toBeLessThan(1e-8);
+  });
+
+  it('yoshida4 is far more accurate than kdk at the same dt', () => {
+    const phaseError = (step: typeof kdk) => {
+      const { state, period } = twoBody(M_SUN, M_EARTH, AU, 0.3);
+      const dt = period / 100;
+      for (let k = 0; k < 10 * 100; k++) step(state, dt);
+      return Math.abs(relativeAngle(state));
+    };
+    expect(phaseError(yoshida4)).toBeLessThan(phaseError(kdk) / 10);
+  });
+});
+```
+
+This test imports `totalEnergy` from `./diagnostics`. Create that module first (Task 10, Steps 1 to 4), then come back to this step. Alternatively, do Task 10 before Task 9; either order is fine.
+
+**Step 3:** Run it. Expected: FAIL, `./integrator` is missing.
+
+**Step 4: Implement** `src/physics/integrator.ts`:
+
+```ts
+import { computeAccelerations } from './gravity';
+import { BodyState } from './state';
+
+/**
+ * Leapfrog kick-drift-kick: 2nd order, symplectic, time-reversible.
+ * Reuses the accelerations left by the previous step when they are still valid.
+ */
+export function kdk(s: BodyState, dt: number, softening = 0): void {
+  if (!s.accValid) computeAccelerations(s, softening);
+  const n = s.count;
+  const h = dt / 2;
+  const { x, y, z, vx, vy, vz, ax, ay, az } = s;
+  for (let i = 0; i < n; i++) {
+    vx[i] += ax[i] * h;
+    vy[i] += ay[i] * h;
+    vz[i] += az[i] * h;
+    x[i] += vx[i] * dt;
+    y[i] += vy[i] * dt;
+    z[i] += vz[i] * dt;
+  }
+  computeAccelerations(s, softening);
+  for (let i = 0; i < n; i++) {
+    vx[i] += ax[i] * h;
+    vy[i] += ay[i] * h;
+    vz[i] += az[i] * h;
+  }
+}
+
+const CBRT2 = Math.cbrt(2);
+const W1 = 1 / (2 - CBRT2);
+const W0 = -CBRT2 / (2 - CBRT2);
+
+/** Yoshida 4th-order composition of three KDK steps (3 force evaluations per step). */
+export function yoshida4(s: BodyState, dt: number, softening = 0): void {
+  kdk(s, W1 * dt, softening);
+  kdk(s, W0 * dt, softening);
+  kdk(s, W1 * dt, softening);
+}
+```
+
+**Step 5:** Run it. Expected: PASS (4 tests, a few seconds at most).
+
+**Step 6: Commit**
+
+```bash
+git add src/physics/testUtils.ts src/physics/integrator.ts src/physics/integrator.test.ts
+git commit -m "feat(physics): leapfrog KDK and Yoshida-4 integrators"
+```
+
+## Task 10: Diagnostics
+
+**Files:**
+- Create: `src/physics/diagnostics.ts`
+- Test: `src/physics/diagnostics.test.ts`
+
+**Step 1: Write the failing test**
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { AU, G } from './constants';
+import { angularMomentum, centerOfMass, linearMomentum, totalEnergy } from './diagnostics';
+import { Kind } from './state';
+import { M_EARTH, M_SUN, twoBody } from './testUtils';
+
+describe('diagnostics', () => {
+  it('two-body energy is -GMm/2a', () => {
+    const { state } = twoBody(M_SUN, M_EARTH, AU, 0.3);
+    const expected = (-G * M_SUN * M_EARTH) / (2 * AU);
+    expect(totalEnergy(state) / expected).toBeCloseTo(1, 10);
+  });
+
+  it('centre-of-mass frame has zero momentum and COM at the origin', () => {
+    const { state } = twoBody(M_SUN, M_EARTH, AU, 0.3);
+    const p = linearMomentum(state);
+    const pScale = M_EARTH * 3e4;
+    expect(Math.hypot(...p) / pScale).toBeLessThan(1e-12);
+    const com = centerOfMass(state);
+    expect(Math.hypot(com.x, com.y, com.z) / AU).toBeLessThan(1e-12);
+    expect(com.mass).toBe(M_SUN + M_EARTH);
+  });
+
+  it('angular momentum is μ·sqrt(GM a (1-e²)) along +z', () => {
+    const e = 0.3;
+    const { state, mu } = twoBody(M_SUN, M_EARTH, AU, e);
+    const reduced = (M_SUN * M_EARTH) / (M_SUN + M_EARTH);
+    const [lx, ly, lz] = angularMomentum(state);
+    expect(lz / (reduced * Math.sqrt(mu * AU * (1 - e * e)))).toBeCloseTo(1, 10);
+    expect(Math.abs(lx) + Math.abs(ly)).toBe(0);
+  });
+
+  it('ignores test particles', () => {
+    const { state } = twoBody(M_SUN, M_EARTH, AU, 0);
+    const e0 = totalEnergy(state);
+    state.add({ x: 2 * AU, y: 0, z: 0, vx: 0, vy: 1e4, vz: 0, mass: 0, radius: 1, kind: Kind.Test });
+    expect(totalEnergy(state)).toBe(e0);
+  });
+});
+```
+
+**Step 2:** Run it. Expected: FAIL.
+
+**Step 3: Implement** `src/physics/diagnostics.ts`:
+
+```ts
+import { G } from './constants';
+import { BodyState, Kind } from './state';
+
+type Vec3 = [number, number, number];
+
+/** Kinetic + (softened) potential energy of massive bodies (J). */
+export function totalEnergy(s: BodyState, softening = 0): number {
+  const { x, y, z, vx, vy, vz, mass, kind, count: n } = s;
+  const eps2 = softening * softening;
+  let kinetic = 0;
+  let potential = 0;
+  for (let i = 0; i < n; i++) {
+    if (kind[i] !== Kind.Massive) continue;
+    kinetic += 0.5 * mass[i] * (vx[i] ** 2 + vy[i] ** 2 + vz[i] ** 2);
+    for (let j = i + 1; j < n; j++) {
+      if (kind[j] !== Kind.Massive) continue;
+      const r = Math.sqrt((x[j] - x[i]) ** 2 + (y[j] - y[i]) ** 2 + (z[j] - z[i]) ** 2 + eps2);
+      potential -= (G * mass[i] * mass[j]) / r;
+    }
+  }
+  return kinetic + potential;
+}
+
+export function linearMomentum(s: BodyState): Vec3 {
+  const p: Vec3 = [0, 0, 0];
+  for (let i = 0; i < s.count; i++) {
+    if (s.kind[i] !== Kind.Massive) continue;
+    p[0] += s.mass[i] * s.vx[i];
+    p[1] += s.mass[i] * s.vy[i];
+    p[2] += s.mass[i] * s.vz[i];
+  }
+  return p;
+}
+
+/** Total angular momentum about the origin. */
+export function angularMomentum(s: BodyState): Vec3 {
+  const l: Vec3 = [0, 0, 0];
+  for (let i = 0; i < s.count; i++) {
+    if (s.kind[i] !== Kind.Massive) continue;
+    const m = s.mass[i];
+    l[0] += m * (s.y[i] * s.vz[i] - s.z[i] * s.vy[i]);
+    l[1] += m * (s.z[i] * s.vx[i] - s.x[i] * s.vz[i]);
+    l[2] += m * (s.x[i] * s.vy[i] - s.y[i] * s.vx[i]);
+  }
+  return l;
+}
+
+export function centerOfMass(s: BodyState) {
+  let mass = 0, x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0;
+  for (let i = 0; i < s.count; i++) {
+    if (s.kind[i] !== Kind.Massive) continue;
+    const m = s.mass[i];
+    mass += m;
+    x += m * s.x[i];
+    y += m * s.y[i];
+    z += m * s.z[i];
+    vx += m * s.vx[i];
+    vy += m * s.vy[i];
+    vz += m * s.vz[i];
+  }
+  return { mass, x: x / mass, y: y / mass, z: z / mass, vx: vx / mass, vy: vy / mass, vz: vz / mass };
+}
+```
+
+**Step 4:** Run it. Expected: PASS (4 tests). Then run Task 9's test if it is still pending.
+
+**Step 5: Commit**
+
+```bash
+git add src/physics/diagnostics.ts src/physics/diagnostics.test.ts
+git commit -m "feat(physics): energy, momentum and centre-of-mass diagnostics"
+```
+
+## Task 11: Kepler (orbital elements ↔ state vectors)
+
+**Files:**
+- Create: `src/physics/kepler.ts`
+- Test: `src/physics/kepler.test.ts`
+
+**Step 1: Write the failing test**
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { elementsToState, solveKepler, stateToElements } from './kepler';
+
+const MU = 1.32712440041e20;
+const angleDiff = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+
+describe('kepler', () => {
+  it('solveKepler satisfies E - e·sinE = M', () => {
+    for (const e of [0, 0.1, 0.5, 0.9, 0.99]) {
+      for (const M of [-3, -1, 0, 0.5, 2, 3.1, 10]) {
+        const E = solveKepler(M, e);
+        expect(angleDiff(E - e * Math.sin(E), M)).toBeLessThan(1e-12);
+      }
+    }
+  });
+
+  it('circular orbit has |r| = a and |v| = sqrt(mu/a)', () => {
+    const a = 1e11;
+    const s = elementsToState({ a, e: 0, i: 0.2, node: 1, argPeri: 0, meanAnomaly: 0.7 }, MU);
+    expect(Math.hypot(s.x, s.y, s.z) / a).toBeCloseTo(1, 12);
+    expect(Math.hypot(s.vx, s.vy, s.vz) / Math.sqrt(MU / a)).toBeCloseTo(1, 12);
+  });
+
+  it('round-trips a generic elliptic orbit', () => {
+    const el = { a: 1.5e11, e: 0.3, i: 0.4, node: 1.0, argPeri: 2.0, meanAnomaly: 0.5 };
+    const s = elementsToState(el, MU);
+    const back = stateToElements(s.x, s.y, s.z, s.vx, s.vy, s.vz, MU);
+    expect(back.a / el.a).toBeCloseTo(1, 10);
+    expect(back.e).toBeCloseTo(el.e, 10);
+    expect(back.i).toBeCloseTo(el.i, 10);
+    expect(angleDiff(back.node, el.node)).toBeLessThan(1e-9);
+    expect(angleDiff(back.argPeri, el.argPeri)).toBeLessThan(1e-9);
+    expect(angleDiff(back.meanAnomaly, el.meanAnomaly)).toBeLessThan(1e-9);
+    expect(back.period).toBeCloseTo(2 * Math.PI * Math.sqrt(el.a ** 3 / MU), 0);
+  });
+
+  it('reports hyperbolic orbits with a < 0, e > 1 and infinite period', () => {
+    const r = 1e11;
+    const vEscape = Math.sqrt((2 * MU) / r);
+    const el = stateToElements(r, 0, 0, 0, 1.5 * vEscape, 0, MU);
+    expect(el.a).toBeLessThan(0);
+    expect(el.e).toBeGreaterThan(1);
+    expect(el.period).toBe(Infinity);
+  });
+
+  it('handles equatorial circular orbits without NaN', () => {
+    const el = stateToElements(1e11, 0, 0, 0, Math.sqrt(MU / 1e11), 0, MU);
+    for (const v of Object.values(el)) expect(Number.isNaN(v)).toBe(false);
+    expect(el.i).toBeCloseTo(0, 12);
+  });
+});
+```
+
+**Step 2:** Run it. Expected: FAIL.
+
+**Step 3: Implement** `src/physics/kepler.ts`:
+
+```ts
+const TAU = 2 * Math.PI;
+const wrap = (a: number) => ((a % TAU) + TAU) % TAU;
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/** Classical elements. Lengths in m, angles in rad. */
+export interface OrbitalElements {
+  a: number;
+  e: number;
+  i: number;
+  /** Longitude of the ascending node Ω. */
+  node: number;
+  /** Argument of periapsis ω. */
+  argPeri: number;
+  meanAnomaly: number;
+}
+
+export interface StateVector {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+}
+
+/** Eccentric anomaly E for mean anomaly M (elliptic, e < 1), by Newton's method. */
+export function solveKepler(M: number, e: number): number {
+  const m = Math.atan2(Math.sin(M), Math.cos(M));
+  let E = e < 0.8 ? m : Math.PI;
+  for (let k = 0; k < 50; k++) {
+    const d = (E - e * Math.sin(E) - m) / (1 - e * Math.cos(E));
+    E -= d;
+    if (Math.abs(d) < 1e-15) break;
+  }
+  return E;
+}
+
+/** Elliptic elements → state relative to the central body. `mu` = G(M + m). */
+export function elementsToState(el: OrbitalElements, mu: number): StateVector {
+  const { a, e, i, node, argPeri } = el;
+  const E = solveKepler(el.meanAnomaly, e);
+  const cE = Math.cos(E), sE = Math.sin(E), q = Math.sqrt(1 - e * e);
+  const xp = a * (cE - e);
+  const yp = a * q * sE;
+  const r = a * (1 - e * cE);
+  const k = Math.sqrt(mu * a) / r;
+  const vxp = -k * sE;
+  const vyp = k * q * cE;
+  const cO = Math.cos(node), sO = Math.sin(node);
+  const cw = Math.cos(argPeri), sw = Math.sin(argPeri);
+  const ci = Math.cos(i), si = Math.sin(i);
+  const r11 = cO * cw - sO * sw * ci, r12 = -cO * sw - sO * cw * ci;
+  const r21 = sO * cw + cO * sw * ci, r22 = -sO * sw + cO * cw * ci;
+  const r31 = sw * si, r32 = cw * si;
+  return {
+    x: r11 * xp + r12 * yp,
+    y: r21 * xp + r22 * yp,
+    z: r31 * xp + r32 * yp,
+    vx: r11 * vxp + r12 * vyp,
+    vy: r21 * vxp + r22 * vyp,
+    vz: r31 * vxp + r32 * vyp,
+  };
+}
+
+/**
+ * State relative to the central body → elements.
+ * Equatorial orbits get node = 0 and angles measured from +x; circular orbits get argPeri = 0.
+ * Hyperbolic orbits return a < 0, meanAnomaly = NaN and period = Infinity.
+ */
+export function stateToElements(
+  rx: number, ry: number, rz: number,
+  vx: number, vy: number, vz: number,
+  mu: number,
+): OrbitalElements & { trueAnomaly: number; period: number } {
+  const EPS = 1e-11;
+  const r = Math.hypot(rx, ry, rz);
+  const v2 = vx * vx + vy * vy + vz * vz;
+  const rv = rx * vx + ry * vy + rz * vz;
+  const hx = ry * vz - rz * vy, hy = rz * vx - rx * vz, hz = rx * vy - ry * vx;
+  const h = Math.hypot(hx, hy, hz);
+  const ex = ((v2 - mu / r) * rx - rv * vx) / mu;
+  const ey = ((v2 - mu / r) * ry - rv * vy) / mu;
+  const ez = ((v2 - mu / r) * rz - rv * vz) / mu;
+  const e = Math.hypot(ex, ey, ez);
+  const a = -mu / (2 * (v2 / 2 - mu / r));
+  const i = Math.acos(clamp(hz / h, -1, 1));
+
+  // In-plane reference direction p: the node line, or +x for an equatorial orbit.
+  // q = ĥ × p is 90° ahead of p in the direction of motion.
+  const nx = -hy, ny = hx, nLen = Math.hypot(nx, ny);
+  const inclined = nLen > EPS * h;
+  const node = inclined ? wrap(Math.atan2(ny, nx)) : 0;
+  const px = inclined ? nx / nLen : 1, py = inclined ? ny / nLen : 0;
+  const hxu = hx / h, hyu = hy / h, hzu = hz / h;
+  const qx = -hzu * py, qy = hzu * px, qz = hxu * py - hyu * px;
+  const inPlaneAngle = (ux: number, uy: number, uz: number) =>
+    wrap(Math.atan2(ux * qx + uy * qy + uz * qz, ux * px + uy * py));
+
+  const argPeri = e > EPS ? inPlaneAngle(ex, ey, ez) : 0;
+  const trueAnomaly = wrap(inPlaneAngle(rx, ry, rz) - argPeri);
+  let meanAnomaly = NaN;
+  if (e < 1) {
+    const E = 2 * Math.atan2(Math.sqrt(1 - e) * Math.sin(trueAnomaly / 2), Math.sqrt(1 + e) * Math.cos(trueAnomaly / 2));
+    meanAnomaly = wrap(E - e * Math.sin(E));
+  }
+  const period = a > 0 ? TAU * Math.sqrt(a ** 3 / mu) : Infinity;
+  return { a, e, i, node, argPeri, meanAnomaly, trueAnomaly, period };
+}
+```
+
+**Step 4:** Run it. Expected: PASS (5 tests). The equatorial test checks `Object.values` for NaN; `period` is finite and `meanAnomaly` is defined because e < 1.
+
+**Step 5: Commit**
+
+```bash
+git add src/physics/kepler.ts src/physics/kepler.test.ts
+git commit -m "feat(physics): Kepler solver and element/state conversions"
+```
+
+## Task 12: Hill-sphere hierarchy
+
+**Files:**
+- Create: `src/physics/hill.ts`
+- Test: `src/physics/hill.test.ts`
+
+**Step 1: Write the failing test**
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { AU } from './constants';
+import { computeParents } from './hill';
+import { BodyState, Kind, type BodyInit } from './state';
+import { M_EARTH, M_MOON, M_SUN } from './testUtils';
+
+const at = (x: number, mass: number, kind: BodyInit['kind'] = Kind.Massive): BodyInit => ({
+  x, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass, radius: 1, kind,
+});
+
+describe('computeParents', () => {
+  it('Moon belongs to Earth, Earth to Sun, Sun to nothing', () => {
+    const s = new BodyState();
+    const sun = s.add(at(0, M_SUN));
+    const moon = s.add(at(AU + 3.844e8, M_MOON));
+    const earth = s.add(at(AU, M_EARTH));
+    const p = computeParents(s);
+    expect(p.get(sun)).toBeNull();
+    expect(p.get(earth)).toBe(sun);
+    expect(p.get(moon)).toBe(earth);
+  });
+
+  it('a body outside every Hill sphere falls back to the most massive body', () => {
+    const s = new BodyState();
+    const sun = s.add(at(0, M_SUN));
+    s.add(at(AU, M_EARTH));
+    const far = s.add(at(1.1 * AU, M_MOON));
+    expect(computeParents(s).get(far)).toBe(sun);
+  });
+
+  it('skips test particles', () => {
+    const s = new BodyState();
+    s.add(at(0, M_SUN));
+    const dust = s.add(at(AU, 0, Kind.Test));
+    expect(computeParents(s).has(dust)).toBe(false);
+  });
+});
+```
+
+**Step 2:** Run it. Expected: FAIL.
+
+**Step 3: Implement** `src/physics/hill.ts`:
+
+```ts
+import { BodyState, Kind } from './state';
+
+/**
+ * Gravitational parent of every massive body (id → parent id, or null for the root).
+ * Bodies are processed from heaviest to lightest. A body's parent is the heavier body with the
+ * smallest Hill sphere that contains it, r_H = d(parent) · ∛(m / 3M_parent). The root's sphere is
+ * infinite, so the root is the fallback.
+ */
+export function computeParents(s: BodyState): Map<number, number | null> {
+  const order: number[] = [];
+  for (let i = 0; i < s.count; i++) if (s.kind[i] === Kind.Massive) order.push(i);
+  order.sort((a, b) => s.mass[b] - s.mass[a]);
+
+  const parents = new Map<number, number | null>();
+  const hill = new Float64Array(s.count);
+  const dist = (i: number, j: number) => Math.hypot(s.x[i] - s.x[j], s.y[i] - s.y[j], s.z[i] - s.z[j]);
+
+  order.forEach((i, rank) => {
+    if (rank === 0) {
+      parents.set(s.id[i], null);
+      hill[i] = Infinity;
+      return;
+    }
+    let best = order[0];
+    for (let r = 1; r < rank; r++) {
+      const j = order[r];
+      if (dist(i, j) < hill[j] && hill[j] < hill[best]) best = j;
+    }
+    parents.set(s.id[i], s.id[best]);
+    hill[i] = dist(i, best) * Math.cbrt(s.mass[i] / (3 * s.mass[best]));
+  });
+  return parents;
+}
+```
+
+**Step 4:** Run it. Expected: PASS (3 tests).
+
+**Step 5: Commit**
+
+```bash
+git add src/physics/hill.ts src/physics/hill.test.ts
+git commit -m "feat(physics): Hill-sphere parent hierarchy"
+```
+
+## Task 13: Collisions (swept detection and merge)
+
+**Files:**
+- Create: `src/physics/collisions.ts`
+- Test: `src/physics/collisions.test.ts`
+
+**Step 1: Write the failing test**
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { resolveCollisions } from './collisions';
+import { BodyState, Kind, type BodyInit } from './state';
+
+const body = (p: Partial<BodyInit> & { mass: number; radius: number }): BodyInit => ({
+  x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, ...p,
+});
+
+describe('resolveCollisions', () => {
+  it('merges overlapping bodies conserving mass and momentum and summing volumes', () => {
+    const s = new BodyState();
+    const big = s.add(body({ mass: 6e24, radius: 6.4e6 }));
+    s.add(body({ x: 7e6, vx: -1e4, mass: 7e22, radius: 1.7e6 }));
+    const events = resolveCollisions(s, 1);
+    expect(events).toHaveLength(1);
+    expect(s.count).toBe(1);
+    const M = 6e24 + 7e22;
+    expect(s.mass[0]).toBe(M);
+    expect(s.vx[0] / ((7e22 * -1e4) / M)).toBeCloseTo(1, 12);
+    expect(s.x[0] / ((7e22 * 7e6) / M)).toBeCloseTo(1, 12);
+    expect(s.radius[0] / Math.cbrt(6.4e6 ** 3 + 1.7e6 ** 3)).toBeCloseTo(1, 12);
+    const ev = events[0];
+    expect(ev.survivorId).toBe(big);
+    expect([ev.nx, ev.ny, ev.nz]).toEqual([1, 0, 0]);
+    expect(ev.impactSpeed).toBeCloseTo(1e4, 6);
+    const reduced = (6e24 * 7e22) / M;
+    expect(ev.impactEnergy / (0.5 * reduced * 1e8)).toBeCloseTo(1, 12);
+  });
+
+  it('catches a fast projectile that would tunnel through in one step', () => {
+    const s = new BodyState();
+    s.add(body({ mass: 6e24, radius: 6.371e6 }));
+    // 100 km/s and dt = 600 s: it moves 60,000 km per step, from -30,000 km to +30,000 km.
+    s.add(body({ x: -3e7, vx: 1e5, mass: 1e3, radius: 1 }));
+    expect(resolveCollisions(s, 600)).toHaveLength(1);
+  });
+
+  it('does not report a collision that happens after this step', () => {
+    const s = new BodyState();
+    s.add(body({ mass: 6e24, radius: 6.371e6 }));
+    s.add(body({ x: -3e7, vx: 1e5, mass: 1e3, radius: 1 }));
+    expect(resolveCollisions(s, 1)).toHaveLength(0);
+    expect(s.count).toBe(2);
+  });
+
+  it('ignores a near miss', () => {
+    const s = new BodyState();
+    s.add(body({ mass: 6e24, radius: 6.371e6 }));
+    s.add(body({ x: -3e7, y: 1e7, vx: 1e5, mass: 1e3, radius: 1 }));
+    expect(resolveCollisions(s, 600)).toHaveLength(0);
+  });
+
+  it('removes a test particle that hits a massive body, with no event', () => {
+    const s = new BodyState();
+    const planet = s.add(body({ mass: 6e24, radius: 6.4e6 }));
+    s.add(body({ x: 6e6, mass: 0, radius: 1, kind: Kind.Test }));
+    expect(resolveCollisions(s, 1)).toHaveLength(0);
+    expect(s.count).toBe(1);
+    expect(s.id[0]).toBe(planet);
+    expect(s.mass[0]).toBe(6e24);
+  });
+
+  it('ignores overlapping test particles', () => {
+    const s = new BodyState();
+    s.add(body({ mass: 0, radius: 10, kind: Kind.Test }));
+    s.add(body({ x: 1, mass: 0, radius: 10, kind: Kind.Test }));
+    expect(resolveCollisions(s, 1)).toHaveLength(0);
+    expect(s.count).toBe(2);
+  });
+});
+```
+
+**Step 2:** Run it. Expected: FAIL.
+
+**Step 3: Implement** `src/physics/collisions.ts`:
+
+```ts
+import { BodyState, Kind } from './state';
+
+export interface CollisionEvent {
+  survivorId: number;
+  absorbedId: number;
+  /** Unit vector from the survivor's centre towards the absorbed body, at detection time. */
+  nx: number;
+  ny: number;
+  nz: number;
+  impactSpeed: number;
+  /** Kinetic energy of the relative motion, ½·μ·v² (J). */
+  impactEnergy: number;
+}
+
+/**
+ * Finds every pair that touches during the coming step of length `dt`, assuming straight-line
+ * relative motion (a swept test, so fast bodies cannot tunnel through each other).
+ * Massive + massive pairs merge; a test particle that touches a massive body is removed.
+ * Returns one event per merge.
+ */
+export function resolveCollisions(s: BodyState, dt: number): CollisionEvent[] {
+  const n = s.count;
+  const { x, y, z, vx, vy, vz, radius, kind } = s;
+  const pairs: number[] = [];
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      if (kind[i] === Kind.Test && kind[j] === Kind.Test) continue;
+      const rx = x[j] - x[i], ry = y[j] - y[i], rz = z[j] - z[i];
+      const ux = vx[j] - vx[i], uy = vy[j] - vy[i], uz = vz[j] - vz[i];
+      const uu = ux * ux + uy * uy + uz * uz;
+      const t = uu > 0 ? Math.min(dt, Math.max(0, -(rx * ux + ry * uy + rz * uz) / uu)) : 0;
+      const dx = rx + ux * t, dy = ry + uy * t, dz = rz + uz * t;
+      const R = radius[i] + radius[j];
+      if (dx * dx + dy * dy + dz * dz < R * R) pairs.push(i, j);
+    }
+  }
+  if (pairs.length === 0) return [];
+
+  const dead = new Uint8Array(n);
+  const events: CollisionEvent[] = [];
+  for (let p = 0; p < pairs.length; p += 2) {
+    const i = pairs[p], j = pairs[p + 1];
+    if (dead[i] || dead[j]) continue;
+    if (kind[i] === Kind.Test) dead[i] = 1;
+    else if (kind[j] === Kind.Test) dead[j] = 1;
+    else {
+      const { event, absorbed } = merge(s, i, j);
+      dead[absorbed] = 1;
+      events.push(event);
+    }
+  }
+  // Remove from the highest index down, so swap-removal never moves a body that is still to be removed.
+  for (let i = n - 1; i >= 0; i--) if (dead[i]) s.removeAt(i);
+  return events;
+}
+
+function merge(s: BodyState, i: number, j: number): { event: CollisionEvent; absorbed: number } {
+  const big = s.mass[i] >= s.mass[j] ? i : j;
+  const small = big === i ? j : i;
+  const m1 = s.mass[big], m2 = s.mass[small], M = m1 + m2;
+
+  let nx = s.x[small] - s.x[big], ny = s.y[small] - s.y[big], nz = s.z[small] - s.z[big];
+  const len = Math.hypot(nx, ny, nz);
+  if (len > 0) {
+    nx /= len;
+    ny /= len;
+    nz /= len;
+  } else {
+    nx = 1;
+    ny = 0;
+    nz = 0;
+  }
+  const impactSpeed = Math.hypot(s.vx[small] - s.vx[big], s.vy[small] - s.vy[big], s.vz[small] - s.vz[big]);
+  const impactEnergy = 0.5 * ((m1 * m2) / M) * impactSpeed * impactSpeed;
+
+  s.x[big] = (m1 * s.x[big] + m2 * s.x[small]) / M;
+  s.y[big] = (m1 * s.y[big] + m2 * s.y[small]) / M;
+  s.z[big] = (m1 * s.z[big] + m2 * s.z[small]) / M;
+  s.vx[big] = (m1 * s.vx[big] + m2 * s.vx[small]) / M;
+  s.vy[big] = (m1 * s.vy[big] + m2 * s.vy[small]) / M;
+  s.vz[big] = (m1 * s.vz[big] + m2 * s.vz[small]) / M;
+  s.radius[big] = Math.cbrt(s.radius[big] ** 3 + s.radius[small] ** 3);
+  s.mass[big] = M;
+  s.accValid = false;
+
+  return {
+    event: { survivorId: s.id[big], absorbedId: s.id[small], nx, ny, nz, impactSpeed, impactEnergy },
+    absorbed: small,
+  };
+}
+```
+
+**Step 4:** Run it. Expected: PASS (6 tests).
+
+**Step 5: Commit**
+
+```bash
+git add src/physics/collisions.ts src/physics/collisions.test.ts
+git commit -m "feat(physics): swept collision detection and momentum-conserving merge"
+```
+
+## Task 14: Seeded RNG and debris
+
+**Files:**
+- Create: `src/physics/rng.ts`, `src/physics/debris.ts`
+- Test: `src/physics/debris.test.ts`
+
+**Step 1:** Create `src/physics/rng.ts`:
+
+```ts
+export type Rng = () => number;
+
+/** Small, fast, seedable PRNG returning [0, 1). Deterministic, so tests are reproducible. */
+export function mulberry32(seed: number): Rng {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+```
+
+**Step 2: Write the failing test** `src/physics/debris.test.ts`:
+
+```ts
+import { describe, expect, it } from 'vitest';
+import type { CollisionEvent } from './collisions';
+import { G } from './constants';
+import { DEFAULT_DEBRIS, expireDebris, spawnDebris } from './debris';
+import { mulberry32 } from './rng';
+import { BodyState, Kind } from './state';
+
+function setup() {
+  const s = new BodyState();
+  const id = s.add({ x: 0, y: 0, z: 0, vx: 1000, vy: 0, vz: 0, mass: 6e24, radius: 6.4e6 });
+  const ev = (energy: number): CollisionEvent => ({
+    survivorId: id, absorbedId: 999, nx: 1, ny: 0, nz: 0, impactSpeed: 1e4, impactEnergy: energy,
+  });
+  return { s, ev };
+}
+
+describe('debris', () => {
+  it('spawns nothing below the energy threshold', () => {
+    const { s, ev } = setup();
+    expect(spawnDebris(s, ev(DEFAULT_DEBRIS.energyThreshold / 2), 0, mulberry32(1))).toBe(0);
+    expect(s.count).toBe(1);
+  });
+
+  it('spawns test particles in a cone at about escape speed', () => {
+    const { s, ev } = setup();
+    const n = spawnDebris(s, ev(DEFAULT_DEBRIS.energyThreshold * 100), 42, mulberry32(1));
+    expect(n).toBe(64 * 3);
+    expect(s.count).toBe(1 + n);
+    const vesc = Math.sqrt((2 * G * 6e24) / 6.4e6);
+    for (let i = 1; i < s.count; i++) {
+      expect(s.kind[i]).toBe(Kind.Test);
+      expect(s.mass[i]).toBe(0);
+      expect(s.born[i]).toBe(42);
+      const r = Math.hypot(s.x[i], s.y[i], s.z[i]);
+      expect(Math.acos(s.x[i] / r)).toBeLessThanOrEqual(DEFAULT_DEBRIS.coneAngle + 1e-9);
+      const speed = Math.hypot(s.vx[i] - 1000, s.vy[i], s.vz[i]) / vesc;
+      expect(speed).toBeGreaterThanOrEqual(0.8 - 1e-12);
+      expect(speed).toBeLessThanOrEqual(1.2 + 1e-12);
+    }
+  });
+
+  it('respects the global particle cap', () => {
+    const { s, ev } = setup();
+    const opts = { ...DEFAULT_DEBRIS, maxParticles: 50 };
+    expect(spawnDebris(s, ev(DEFAULT_DEBRIS.energyThreshold * 1e6), 0, mulberry32(1), opts)).toBe(50);
+    expect(spawnDebris(s, ev(DEFAULT_DEBRIS.energyThreshold * 1e6), 0, mulberry32(2), opts)).toBe(0);
+  });
+
+  it('expires only test particles older than the lifetime', () => {
+    const { s } = setup();
+    s.add({ x: 1e8, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 0, radius: 1, kind: Kind.Test, born: 0 });
+    const young = s.add({ x: 2e8, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 0, radius: 1, kind: Kind.Test, born: 50 });
+    expireDebris(s, 100, 60);
+    expect(s.count).toBe(2);
+    expect(s.indexOf(young)).toBeGreaterThanOrEqual(0);
+    expect(s.kind[0]).toBe(Kind.Massive);
+  });
+});
+```
+
+**Step 3:** Run it. Expected: FAIL.
+
+**Step 4: Implement** `src/physics/debris.ts`:
+
+```ts
+import type { CollisionEvent } from './collisions';
+import { G, YEAR } from './constants';
+import type { Rng } from './rng';
+import { BodyState, Kind } from './state';
+
+export interface DebrisOptions {
+  /** Minimum impact energy (J) that produces debris. */
+  energyThreshold: number;
+  /** Global cap on live test particles. */
+  maxParticles: number;
+  /** Simulated seconds before a particle is removed. */
+  lifetime: number;
+  /** Half-angle (rad) of the ejection cone around the impact normal. */
+  coneAngle: number;
+}
+
+export const DEFAULT_DEBRIS: DebrisOptions = {
+  energyThreshold: 1e24,
+  maxParticles: 5000,
+  lifetime: YEAR,
+  coneAngle: Math.PI / 3,
+};
+
+/**
+ * Ejects massless test particles from the survivor of a merge. They are visual only and do not
+ * change the mass budget. Count = 64·(1 + log10(E / threshold)), limited by the remaining cap.
+ * Each particle starts at 1.05 R inside the cone, at 0.8–1.2 × the escape speed relative to the survivor.
+ */
+export function spawnDebris(
+  s: BodyState,
+  ev: CollisionEvent,
+  time: number,
+  rng: Rng,
+  opts: DebrisOptions = DEFAULT_DEBRIS,
+): number {
+  if (ev.impactEnergy < opts.energyThreshold) return 0;
+  const k = s.indexOf(ev.survivorId);
+  if (k < 0) return 0;
+  let live = 0;
+  for (let i = 0; i < s.count; i++) if (s.kind[i] === Kind.Test) live++;
+  const wanted = Math.floor(64 * (1 + Math.log10(ev.impactEnergy / opts.energyThreshold)));
+  const n = Math.min(opts.maxParticles - live, wanted);
+  if (n <= 0) return 0;
+
+  const cx = s.x[k], cy = s.y[k], cz = s.z[k];
+  const cvx = s.vx[k], cvy = s.vy[k], cvz = s.vz[k];
+  const R = s.radius[k];
+  const vesc = Math.sqrt((2 * G * s.mass[k]) / R);
+  const { nx, ny, nz } = ev;
+  // Orthonormal basis (n, u, w).
+  const [axx, axy, axz] = Math.abs(nx) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  let ux = axy * nz - axz * ny, uy = axz * nx - axx * nz, uz = axx * ny - axy * nx;
+  const ul = Math.hypot(ux, uy, uz);
+  ux /= ul;
+  uy /= ul;
+  uz /= ul;
+  const wx = ny * uz - nz * uy, wy = nz * ux - nx * uz, wz = nx * uy - ny * ux;
+  const cosMax = Math.cos(opts.coneAngle);
+
+  for (let p = 0; p < n; p++) {
+    const cosT = 1 - rng() * (1 - cosMax);
+    const sinT = Math.sqrt(1 - cosT * cosT);
+    const phi = 2 * Math.PI * rng();
+    const cp = Math.cos(phi), sp = Math.sin(phi);
+    const dx = nx * cosT + (ux * cp + wx * sp) * sinT;
+    const dy = ny * cosT + (uy * cp + wy * sp) * sinT;
+    const dz = nz * cosT + (uz * cp + wz * sp) * sinT;
+    const speed = vesc * (0.8 + 0.4 * rng());
+    s.add({
+      x: cx + dx * R * 1.05, y: cy + dy * R * 1.05, z: cz + dz * R * 1.05,
+      vx: cvx + dx * speed, vy: cvy + dy * speed, vz: cvz + dz * speed,
+      mass: 0, radius: R * 0.005, kind: Kind.Test, born: time,
+    });
+  }
+  return n;
+}
+
+/** Removes test particles older than `lifetime`. */
+export function expireDebris(s: BodyState, time: number, lifetime: number): void {
+  for (let i = s.count - 1; i >= 0; i--) {
+    if (s.kind[i] === Kind.Test && time - s.born[i] > lifetime) s.removeAt(i);
+  }
+}
+```
+
+**Step 5:** Run it. Expected: PASS (4 tests). The first spawn test expects `64 * (1 + log10(100)) = 192`.
+
+**Step 6: Commit**
+
+```bash
+git add src/physics/rng.ts src/physics/debris.ts src/physics/debris.test.ts
+git commit -m "feat(physics): seeded RNG and impact debris as test particles"
+```
+
+## Task 15: Stability time step
+
+**Files:**
+- Create: `src/physics/timestep.ts`
+- Test: `src/physics/timestep.test.ts`
+
+**Step 1: Write the failing test**
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { AU, DAY, YEAR } from './constants';
+import { BodyState } from './state';
+import { M_EARTH, M_MOON, M_SUN } from './testUtils';
+import { maxStableDt } from './timestep';
+
+const at = (x: number, mass: number) => ({ x, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass, radius: 1 });
+
+describe('maxStableDt', () => {
+  it('is infinite for a single body', () => {
+    const s = new BodyState();
+    s.add(at(0, M_SUN));
+    expect(maxStableDt(s)).toBe(Infinity);
+  });
+
+  it('is about a year / 200 for Sun–Earth', () => {
+    const s = new BodyState();
+    s.add(at(0, M_SUN));
+    s.add(at(AU, M_EARTH));
+    expect(maxStableDt(s) / (YEAR / 200)).toBeCloseTo(1, 2);
+  });
+
+  it('is limited by the tightest pair (the Moon, about 27.3 d / 200)', () => {
+    const s = new BodyState();
+    s.add(at(0, M_SUN));
+    s.add(at(AU, M_EARTH));
+    s.add(at(AU + 3.844e8, M_MOON));
+    expect(Math.abs(maxStableDt(s) / ((27.3 * DAY) / 200) - 1)).toBeLessThan(0.01);
+  });
+});
+```
+
+**Step 2:** Run it. Expected: FAIL.
+
+**Step 3: Implement** `src/physics/timestep.ts`:
+
+```ts
+import { G } from './constants';
+import { BodyState, Kind } from './state';
+
+/**
+ * Largest dt that resolves every massive pair's two-body period (separation taken as the semi-major axis)
+ * with `stepsPerOrbit` steps. O(n²): call it occasionally, not every step.
+ */
+export function maxStableDt(s: BodyState, softening = 0, stepsPerOrbit = 200): number {
+  const eps2 = softening * softening;
+  let minPeriod = Infinity;
+  for (let i = 0; i < s.count; i++) {
+    if (s.kind[i] !== Kind.Massive) continue;
+    for (let j = i + 1; j < s.count; j++) {
+      if (s.kind[j] !== Kind.Massive) continue;
+      const r2 = (s.x[j] - s.x[i]) ** 2 + (s.y[j] - s.y[i]) ** 2 + (s.z[j] - s.z[i]) ** 2 + eps2;
+      const period = 2 * Math.PI * Math.sqrt(r2 ** 1.5 / (G * (s.mass[i] + s.mass[j])));
+      if (period < minPeriod) minPeriod = period;
+    }
+  }
+  return minPeriod / stepsPerOrbit;
+}
+```
+
+**Step 4:** Run it. Expected: PASS (3 tests).
+
+**Step 5: Commit**
+
+```bash
+git add src/physics/timestep.ts src/physics/timestep.test.ts
+git commit -m "feat(physics): stability-limited time step estimate"
+```
+
+## Task 16: Simulation
+
+**Files:**
+- Create: `src/physics/simulation.ts`
+- Test: `src/physics/simulation.test.ts`
+
+**Step 1: Write the failing test**
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { AU } from './constants';
+import { Simulation } from './simulation';
+import { Kind } from './state';
+import { M_EARTH, M_SUN, twoBody } from './testUtils';
+
+describe('Simulation', () => {
+  it('advances in whole steps and carries the remainder', () => {
+    const sim = new Simulation({ dt: 10 });
+    sim.state.add({ x: 0, y: 0, z: 0, vx: 1, vy: 0, vz: 0, mass: 1, radius: 1 });
+    expect(sim.advance(25)).toBe(2);
+    expect(sim.time).toBe(20);
+    expect(sim.advance(5)).toBe(1);
+    expect(sim.time).toBe(30);
+  });
+
+  it('restoring a snapshot replays bit-for-bit', () => {
+    const { state, period } = twoBody(M_SUN, M_EARTH, AU, 0.2);
+    const sim = new Simulation({ dt: period / 200 });
+    sim.state = state;
+    sim.advance(period / 10);
+    const snap = sim.snapshot();
+    const x0 = snap.state.x[1];
+    sim.advance(period / 2);
+    const first = [sim.state.x[1], sim.state.y[1], sim.time];
+    expect(snap.state.x[1]).toBe(x0);
+    sim.restore(snap);
+    sim.advance(period / 2);
+    expect([sim.state.x[1], sim.state.y[1], sim.time]).toEqual(first);
+  });
+
+  it('merges a head-on impact, records the event and spawns debris', () => {
+    const sim = new Simulation({ dt: 60, seed: 7 });
+    sim.state.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 6e24, radius: 6.4e6 });
+    sim.state.add({ x: 2e7, y: 0, z: 0, vx: -2e4, vy: 0, vz: 0, mass: 7e22, radius: 1.7e6 });
+    sim.advance(3600);
+    const events = sim.drainEvents();
+    expect(events).toHaveLength(1);
+    expect(sim.drainEvents()).toHaveLength(0);
+    let massive = 0, debris = 0;
+    for (let i = 0; i < sim.state.count; i++) {
+      if (sim.state.kind[i] === Kind.Massive) massive++;
+      else debris++;
+    }
+    expect(massive).toBe(1);
+    expect(debris).toBeGreaterThan(0);
+  });
+
+  it('can run with collisions disabled', () => {
+    const sim = new Simulation({ dt: 60, collisions: false });
+    sim.state.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 6e24, radius: 6.4e6 });
+    sim.state.add({ x: 1e6, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 1, radius: 1 });
+    sim.step();
+    expect(sim.state.count).toBe(2);
+  });
+});
+```
+
+**Step 2:** Run it. Expected: FAIL.
+
+**Step 3: Implement** `src/physics/simulation.ts`:
+
+```ts
+import { resolveCollisions, type CollisionEvent } from './collisions';
+import { DEFAULT_DEBRIS, expireDebris, spawnDebris, type DebrisOptions } from './debris';
+import { yoshida4 } from './integrator';
+import { mulberry32, type Rng } from './rng';
+import { BodyState } from './state';
+
+export interface SimulationOptions {
+  /** Fixed step (s). */
+  dt: number;
+  /** Gravitational softening length (m). */
+  softening?: number;
+  collisions?: boolean;
+  /** null disables debris. */
+  debris?: DebrisOptions | null;
+  seed?: number;
+}
+
+export interface Snapshot {
+  time: number;
+  /** Unstepped remainder from advance(), so a restore replays exactly. */
+  pending: number;
+  state: BodyState;
+}
+
+export class Simulation {
+  state = new BodyState();
+  /** Simulated seconds since the scenario epoch. */
+  time = 0;
+  dt: number;
+  softening: number;
+  collisions: boolean;
+  debris: DebrisOptions | null;
+  private rng: Rng;
+  private pending = 0;
+  private events: CollisionEvent[] = [];
+
+  constructor(opts: SimulationOptions) {
+    this.dt = opts.dt;
+    this.softening = opts.softening ?? 0;
+    this.collisions = opts.collisions ?? true;
+    this.debris = opts.debris === undefined ? DEFAULT_DEBRIS : opts.debris;
+    this.rng = mulberry32(opts.seed ?? 1);
+  }
+
+  /** One step of `dt`: collisions → debris spawn and expiry → Yoshida-4. */
+  step(): void {
+    const s = this.state;
+    if (this.collisions) {
+      for (const ev of resolveCollisions(s, this.dt)) {
+        if (this.debris) spawnDebris(s, ev, this.time, this.rng, this.debris);
+        this.events.push(ev);
+      }
+    }
+    if (this.debris) expireDebris(s, this.time, this.debris.lifetime);
+    yoshida4(s, this.dt, this.softening);
+    this.time += this.dt;
+  }
+
+  /** Advances by `seconds` in whole steps; the remainder carries over. Returns the number of steps taken. */
+  advance(seconds: number): number {
+    this.pending += seconds;
+    let steps = 0;
+    while (this.pending >= this.dt) {
+      this.step();
+      this.pending -= this.dt;
+      steps++;
+    }
+    return steps;
+  }
+
+  /** Collision events since the last call. */
+  drainEvents(): CollisionEvent[] {
+    const events = this.events;
+    this.events = [];
+    return events;
+  }
+
+  snapshot(): Snapshot {
+    return { time: this.time, pending: this.pending, state: this.state.clone() };
+  }
+
+  /** Restores the bodies and time. The RNG is not rewound, so debris after a restore may differ. */
+  restore(snap: Snapshot): void {
+    this.state = snap.state.clone();
+    this.time = snap.time;
+    this.pending = snap.pending;
+  }
+}
+```
+
+**Step 4:** Run it. Expected: PASS (4 tests).
+
+**Step 5: Commit**
+
+```bash
+git add src/physics/simulation.ts src/physics/simulation.test.ts
+git commit -m "feat(physics): Simulation with fixed stepping, events and snapshots"
+```
+
+## Task 17: J2000 ephemeris checked against JPL Horizons
+
+**Files:**
+- Create: `src/physics/__fixtures__/horizons-emb.json`, `src/physics/ephemeris.ts`
+- Test: `src/physics/ephemeris.test.ts`
+
+**Step 1:** Create the fixture. These values were fetched from the Horizons API on 2026-12-07. To regenerate them, run the `query` URL and copy the rows between `$$SOE` and `$$EOE`.
+
+```json
+{
+  "source": "JPL Horizons API. Target 3 (Earth-Moon barycenter), center 500@10 (Sun body centre), ecliptic J2000 / ICRF, AU and AU/day, TDB.",
+  "query": "https://ssd.jpl.nasa.gov/api/horizons.api?format=text&COMMAND='3'&OBJ_DATA='NO'&MAKE_EPHEM='YES'&EPHEM_TYPE='VECTORS'&CENTER='500@10'&REF_PLANE='ECLIPTIC'&REF_SYSTEM='ICRF'&OUT_UNITS='AU-D'&VEC_TABLE='2'&CSV_FORMAT='YES'&TLIST_TYPE='JD'&TLIST='2451545.0','2451910.25'",
+  "epochs": [
+    {
+      "jd": 2451545.0,
+      "pos": [-1.771587841839055e-1, 9.672193524609504e-1, -1.139275508446145e-6],
+      "vel": [-1.720310905522688e-2, -3.163911860749114e-3, 2.424167134816753e-8]
+    },
+    {
+      "jd": 2451910.25,
+      "pos": [-1.770393557065429e-1, 9.672375243311471e-1, -2.387019314090598e-6],
+      "vel": [-1.720378616611807e-2, -3.161489025861729e-3, 1.474268336639164e-8]
+    }
+  ]
+}
+```
+
+**Step 2: Write the failing test** `src/physics/ephemeris.test.ts`:
+
+```ts
+import { describe, expect, it } from 'vitest';
+import fixture from './__fixtures__/horizons-emb.json';
+import { AU, DAY, YEAR } from './constants';
+import { solarSystemJ2000 } from './ephemeris';
+import { Simulation } from './simulation';
+
+function load() {
+  const sim = new Simulation({ dt: 6 * 3600, collisions: false });
+  const ids = new Map<string, number>();
+  for (const b of solarSystemJ2000()) ids.set(b.name, sim.state.add(b));
+  const helio = (name: string) => {
+    const s = sim.state;
+    const i = s.indexOf(ids.get(name)!), k = s.indexOf(ids.get('Sun')!);
+    return {
+      pos: [s.x[i] - s.x[k], s.y[i] - s.y[k], s.z[i] - s.z[k]].map((v) => v / AU),
+      vel: [s.vx[i] - s.vx[k], s.vy[i] - s.vy[k], s.vz[i] - s.vz[k]].map((v) => (v / AU) * DAY),
+    };
+  };
+  return { sim, helio };
+}
+
+const dist = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+describe('solarSystemJ2000', () => {
+  it('returns the Sun and eight planets in a barycentric frame', () => {
+    const bodies = solarSystemJ2000();
+    expect(bodies.map((b) => b.name)).toEqual([
+      'Sun', 'Mercury', 'Venus', 'Earth', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune',
+    ]);
+    let px = 0, py = 0, pz = 0, scale = 0;
+    for (const b of bodies) {
+      px += b.mass * b.vx;
+      py += b.mass * b.vy;
+      pz += b.mass * b.vz;
+      scale += b.mass * Math.hypot(b.vx, b.vy, b.vz);
+    }
+    expect(Math.hypot(px, py, pz) / scale).toBeLessThan(1e-12);
+  });
+
+  it('matches JPL Horizons for the Earth–Moon barycentre at J2000', () => {
+    const { helio } = load();
+    const emb = helio('Earth');
+    const ref = fixture.epochs[0];
+    // Measured at 1.3e-5 AU and 0.6 m/s, the accuracy of the JPL approximate elements.
+    expect(dist(emb.pos, ref.pos)).toBeLessThan(5e-5);
+    expect((dist(emb.vel, ref.vel) * AU) / DAY).toBeLessThan(2);
+  });
+
+  it('stays within 2e-4 AU of Horizons after one simulated year', () => {
+    const { sim, helio } = load();
+    sim.advance(YEAR);
+    // Measured at 4.6e-5 AU.
+    expect(dist(helio('Earth').pos, fixture.epochs[1].pos)).toBeLessThan(2e-4);
+  });
+});
+```
+
+**Step 3:** Run it. Expected: FAIL, `./ephemeris` is missing.
+
+**Step 4: Implement** `src/physics/ephemeris.ts`:
+
+```ts
+import { AU, DEG, G } from './constants';
+import type { BodyInit } from './state';
+import { elementsToState } from './kepler';
+
+/**
+ * Data from the JPL "Approximate Positions of the Planets" (E. M. Standish), Table 1, valid 1800–2050:
+ * elements at J2000 in the ecliptic and equinox of J2000.
+ * Columns: a (AU), e, I (deg), L mean longitude (deg), ϖ longitude of perihelion (deg), Ω (deg).
+ * GM values (m³/s²) are for planet *systems* (planet + moons), from JPL DE440.
+ * "Earth" here is the Earth–Moon barycentre; the scenario layer splits it into Earth and the Moon.
+ */
+interface PlanetRow {
+  name: string;
+  gm: number;
+  radius: number;
+  el: [a: number, e: number, I: number, L: number, varpi: number, node: number];
+}
+
+export const GM_SUN = 1.32712440041279e20;
+export const R_SUN = 6.957e8;
+
+export const PLANETS_J2000: readonly PlanetRow[] = [
+  { name: 'Mercury', gm: 2.2031868551e13, radius: 2.4397e6, el: [0.38709927, 0.20563593, 7.00497902, 252.2503235, 77.45779628, 48.33076593] },
+  { name: 'Venus', gm: 3.24858592e14, radius: 6.0518e6, el: [0.72333566, 0.00677672, 3.39467605, 181.9790995, 131.60246718, 76.67984255] },
+  { name: 'Earth', gm: 4.035032355e14, radius: 6.371e6, el: [1.00000261, 0.01671123, -0.00001531, 100.46457166, 102.93768193, 0] },
+  { name: 'Mars', gm: 4.2828375816e13, radius: 3.3895e6, el: [1.52371034, 0.0933941, 1.84969142, -4.55343205, -23.94362959, 49.55953891] },
+  { name: 'Jupiter', gm: 1.267127641e17, radius: 6.9911e7, el: [5.202887, 0.04838624, 1.30439695, 34.39644051, 14.72847983, 100.47390909] },
+  { name: 'Saturn', gm: 3.79405848418e16, radius: 5.8232e7, el: [9.53667594, 0.05386179, 2.48599187, 49.95424423, 92.59887831, 113.66242448] },
+  { name: 'Uranus', gm: 5.7945564e15, radius: 2.5362e7, el: [19.18916464, 0.04725744, 0.77263783, 313.23810451, 170.9542763, 74.01692503] },
+  { name: 'Neptune', gm: 6.83652710058e15, radius: 2.4622e7, el: [30.06992276, 0.00859048, 1.77004347, -55.12002969, 44.96476227, 131.78422574] },
+];
+
+export type NamedBody = BodyInit & { name: string };
+
+/** Sun and planet barycentres at J2000 (TDB), barycentric, ecliptic J2000 frame, SI units. */
+export function solarSystemJ2000(): NamedBody[] {
+  const bodies: NamedBody[] = [
+    { name: 'Sun', x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: GM_SUN / G, radius: R_SUN },
+  ];
+  for (const p of PLANETS_J2000) {
+    const [a, e, I, L, varpi, node] = p.el;
+    const sv = elementsToState(
+      { a: a * AU, e, i: I * DEG, node: node * DEG, argPeri: (varpi - node) * DEG, meanAnomaly: (L - varpi) * DEG },
+      GM_SUN + p.gm,
+    );
+    bodies.push({ name: p.name, ...sv, mass: p.gm / G, radius: p.radius });
+  }
+  // Shift from heliocentric to barycentric: centre of mass at rest at the origin.
+  let M = 0, cx = 0, cy = 0, cz = 0, cvx = 0, cvy = 0, cvz = 0;
+  for (const b of bodies) {
+    M += b.mass;
+    cx += b.mass * b.x;
+    cy += b.mass * b.y;
+    cz += b.mass * b.z;
+    cvx += b.mass * b.vx;
+    cvy += b.mass * b.vy;
+    cvz += b.mass * b.vz;
+  }
+  for (const b of bodies) {
+    b.x -= cx / M;
+    b.y -= cy / M;
+    b.z -= cz / M;
+    b.vx -= cvx / M;
+    b.vy -= cvy / M;
+    b.vz -= cvz / M;
+  }
+  return bodies;
+}
+```
+
+`sim.state.add(b)` takes a `NamedBody` without trouble: the extra `name` property is ignored, because `BodyInit` is structurally satisfied.
+
+**Step 5:** Run it. Expected: PASS (3 tests).
+
+**Step 6: Commit**
+
+```bash
+git add src/physics/__fixtures__/horizons-emb.json src/physics/ephemeris.ts src/physics/ephemeris.test.ts
+git commit -m "feat(physics): J2000 Solar System ephemeris validated against JPL Horizons"
+```
+
+## Task 18: Final verification of M0 + M1
+
+**Step 1:** Run the full check, the same one CI runs.
+
+```bash
+npm run lint && npm run typecheck && npm test && npm run build
+```
+
+Expected: everything passes. There are about 45 tests in 11 files, plus `dist/` and `dist/legacy/`.
+
+**Step 2:** Make sure `src/physics/` does not import anything outside itself:
+
+```bash
+grep -rnE "from ['\"](\.\./|three|react)" src/physics || echo "physics is pure"
+```
+
+Expected: `physics is pure`.
+
+**Step 3:** Check `git log --oneline` and `git status`. The tree is clean, and there is one commit per task.
+
+**Step 4:** Report back to the owner. Do not push. The next step is writing the M2 plan (worker, render, first playable 3D build).
