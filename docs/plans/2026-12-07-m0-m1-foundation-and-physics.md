@@ -1590,6 +1590,38 @@ describe('resolveCollisions', () => {
     expect(s.mass[0]).toBe(6e24);
   });
 
+  it('removes a test particle at a lower index than the massive body it hits', () => {
+    const s = new BodyState();
+    const dust = s.add(body({ x: 6e6, mass: 0, radius: 1, kind: Kind.Test }));
+    const planet = s.add(body({ mass: 6e24, radius: 6.4e6 }));
+    expect(resolveCollisions(s, 1)).toHaveLength(0);
+    expect(s.count).toBe(1);
+    expect(s.indexOf(dust)).toBe(-1);
+    expect(s.id[0]).toBe(planet);
+    expect(s.mass[0]).toBe(6e24);
+    expect(s.radius[0]).toBe(6.4e6);
+  });
+
+  it('chains merges in one step, conserving total mass and momentum', () => {
+    // small (0) touches medium (1), medium touches big (2); medium absorbs small, then big absorbs medium.
+    const s = new BodyState();
+    const small = s.add(body({ x: -2e6, vx: 3e3, mass: 1e20, radius: 1.5e6 }));
+    const medium = s.add(body({ vy: -2e3, mass: 1e22, radius: 1e6 }));
+    const big = s.add(body({ x: 3e6, vz: 1e3, mass: 1e24, radius: 2.5e6 }));
+    const M = 1e20 + 1e22 + 1e24;
+    const events = resolveCollisions(s, 1);
+    expect(events.map((e) => [e.survivorId, e.absorbedId])).toEqual([
+      [medium, small],
+      [big, medium],
+    ]);
+    expect(s.count).toBe(1);
+    expect(s.id[0]).toBe(big);
+    expect(s.mass[0] / M).toBeCloseTo(1, 15);
+    expect((s.mass[0] * s.vx[0]) / (1e20 * 3e3)).toBeCloseTo(1, 12);
+    expect((s.mass[0] * s.vy[0]) / (1e22 * -2e3)).toBeCloseTo(1, 12);
+    expect((s.mass[0] * s.vz[0]) / (1e24 * 1e3)).toBeCloseTo(1, 12);
+  });
+
   it('ignores overlapping test particles', () => {
     const s = new BodyState();
     s.add(body({ mass: 0, radius: 10, kind: Kind.Test }));
@@ -1688,7 +1720,7 @@ function merge(s: BodyState, i: number, j: number): { event: CollisionEvent; abs
   s.vz[big] = (m1 * s.vz[big] + m2 * s.vz[small]) / M;
   s.radius[big] = Math.cbrt(s.radius[big] ** 3 + s.radius[small] ** 3);
   s.mass[big] = M;
-  s.accValid = false;
+  s.invalidate();
 
   return {
     event: { survivorId: s.id[big], absorbedId: s.id[small], nx, ny, nz, impactSpeed, impactEnergy },
@@ -1697,7 +1729,7 @@ function merge(s: BodyState, i: number, j: number): { event: CollisionEvent; abs
 }
 ```
 
-**Step 4:** Run it. Expected: PASS (6 tests).
+**Step 4:** Run it. Expected: PASS (8 tests).
 
 **Step 5: Commit**
 
