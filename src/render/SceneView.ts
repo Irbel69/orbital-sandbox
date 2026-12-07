@@ -39,6 +39,8 @@ interface Label {
   object: CSS2DObject;
   /** The visible text; offset from the anchor by the body's drawn radius. */
   text: HTMLDivElement;
+  /** The last `transform` written to `text`, so an unchanged offset costs no style write. */
+  transform: string;
 }
 
 /** A body's centre projected to CSS pixels relative to the canvas, and its drawn radius there. */
@@ -84,6 +86,10 @@ export class SceneView {
   private readonly labels = new Map<number, Label>();
   private labelsOn = true;
   private readonly infos = new Map<number, BodyInfo>();
+  /** Per frame: body id → index in the frame. Reused across frames. */
+  private readonly index = new Map<number, number>();
+  /** Per body per frame: the direction to the star in view space. */
+  private readonly sunDir = new THREE.Vector3();
   private origin: Vec3 = [0, 0, 0];
   private focusId: number | null = null;
   private flight: Flight | null = null;
@@ -174,7 +180,8 @@ export class SceneView {
   }
 
   render(frame: RenderFrame, now: number): void {
-    const index = new Map<number, number>();
+    const index = this.index;
+    index.clear();
     for (let i = 0; i < frame.count; i++) index.set(frame.ids[i], i);
     const p = frame.positions;
 
@@ -218,7 +225,7 @@ export class SceneView {
       if (this.infos.get(id)?.star) this.light.position.copy(group.position);
     }
     // Second pass, once the star is placed: spin, and the sun direction in view space for the shaders.
-    const sunDir = new THREE.Vector3();
+    const sunDir = this.sunDir;
     for (const visual of this.visuals.values()) {
       if (!visual.group.visible) continue;
       sunDir.subVectors(this.light.position, visual.group.position).transformDirection(this.camera.matrixWorldInverse);
@@ -303,7 +310,7 @@ export class SceneView {
     object.center.set(0, 1); // the anchor (the body's centre) is the wrapper's bottom-left corner
     object.visible = false;
     group.add(object);
-    return { object, text };
+    return { object, text, transform: '' };
   }
 
   /**
@@ -329,7 +336,11 @@ export class SceneView {
       if (!label || !kept.has(p.id)) continue;
       label.object.visible = true;
       const d = labelOffsetPx(p.radiusPx, maxOffset);
-      label.text.style.transform = `translate(${d.toFixed(1)}px, ${(-d).toFixed(1)}px)`;
+      const transform = `translate(${d.toFixed(1)}px, ${(-d).toFixed(1)}px)`;
+      if (transform !== label.transform) {
+        label.text.style.transform = transform;
+        label.transform = transform;
+      }
     }
   }
 

@@ -17,11 +17,14 @@ export interface TextureOptions {
 /**
  * Loads each texture file in public/textures once and hands it to everyone who asks, also across
  * `setBodies` calls. A listener runs when the texture is ready (at once if it already is) and never if the
- * load fails: callers keep their plain colour then. Owns the textures: `dispose()` frees them all.
+ * load fails: callers keep their plain colour then. A failed load is forgotten, so a later request (the
+ * next `setBodies`) tries again. Owns the textures: `dispose()` frees them all.
  */
 export class TextureCache {
   private readonly loader = new THREE.TextureLoader();
   private readonly entries = new Map<string, Entry>();
+  /** Files whose failure was already reported: a retry that fails again stays quiet. */
+  private readonly warned = new Set<string>();
   private disposed = false;
 
   constructor(private readonly anisotropy: number, private readonly baseUrl = './textures/') {}
@@ -60,8 +63,12 @@ export class TextureCache {
       undefined,
       (err) => {
         // The plain colour stays: a missing texture must not leave the scene black.
-        console.warn(`Texture ${file} failed to load`, err);
+        if (!this.warned.has(file)) {
+          this.warned.add(file);
+          console.warn(`Texture ${file} failed to load`, err);
+        }
         created.listeners = [];
+        if (this.entries.get(key) === created) this.entries.delete(key);
       },
     );
   }
