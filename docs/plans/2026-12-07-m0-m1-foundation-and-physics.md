@@ -1956,6 +1956,17 @@ describe('debris', () => {
     }
   });
 
+  it('spawns nothing from a survivor without a radius (escape speed would be infinite)', () => {
+    const s = new BodyState();
+    const id = s.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 6e24, radius: 0 });
+    const ev: CollisionEvent = {
+      survivorId: id, absorbedId: 999, nx: 1, ny: 0, nz: 0, impactSpeed: 1e4,
+      impactEnergy: DEFAULT_DEBRIS.energyThreshold * 100,
+    };
+    expect(spawnDebris(s, ev, 0, mulberry32(1))).toBe(0);
+    expect(s.count).toBe(1);
+  });
+
   it('respects the global particle cap', () => {
     const { s, ev } = setup();
     const opts = { ...DEFAULT_DEBRIS, maxParticles: 50 };
@@ -2017,7 +2028,8 @@ export function spawnDebris(
 ): number {
   if (ev.impactEnergy < opts.energyThreshold) return 0;
   const k = s.indexOf(ev.survivorId);
-  if (k < 0) return 0;
+  // A point-like survivor has no surface to eject from (and an infinite escape speed).
+  if (k < 0 || !(s.radius[k] > 0)) return 0;
   let live = 0;
   for (let i = 0; i < s.count; i++) if (s.kind[i] === Kind.Test) live++;
   const wanted = Math.floor(64 * (1 + Math.log10(ev.impactEnergy / opts.energyThreshold)));
@@ -2065,7 +2077,7 @@ export function expireDebris(s: BodyState, time: number, lifetime: number): void
 }
 ```
 
-**Step 5:** Run it. Expected: PASS (4 tests). The first spawn test expects `64 * (1 + log10(100)) = 192`.
+**Step 5:** Run it. Expected: PASS (5 tests). The first spawn test expects `64 * (1 + log10(100)) = 192`.
 
 **Step 6: Commit**
 
