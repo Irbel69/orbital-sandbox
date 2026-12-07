@@ -41,6 +41,8 @@
 
 **Tests:** after `setTime`, `time` equals `t`; `advance` continues from `t`; snapshot and restore keep `t`.
 
+**Implemented as:** `setTime(t)` starts a new epoch at `t` (with the current `dt`) and also discards the unstepped remainder of `advance()`; the step count, bodies and RNG are untouched; a non-finite `t` throws `RangeError` and changes nothing. The worker's `load` calls `sim.setTime(scenario.startTime ?? 0)` (tested with a mocked scenario registry). 5 tests (4 physics, 1 worker).
+
 **Commit:** `feat(physics): Simulation.setTime for scenario start times`
 
 ## Task 2: Scenarios

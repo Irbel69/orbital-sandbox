@@ -71,6 +71,19 @@ export class Simulation {
     return this.epochTime + this.epochSteps * this.epochDt;
   }
 
+  /**
+   * Sets the clock to `t` (s since J2000) by starting a new step epoch there, so time stays exact
+   * (t + steps · dt) afterwards. Discards the unstepped remainder of advance(); bodies, step count
+   * and RNG are untouched. Throws RangeError (changing nothing) unless `t` is finite.
+   */
+  setTime(t: number): void {
+    if (!Number.isFinite(t)) throw new RangeError(`time must be finite, got ${t}`);
+    this.epochTime = t;
+    this.epochSteps = 0;
+    this.epochDt = this.dt;
+    this.pending = 0;
+  }
+
   /** Total steps taken. */
   get steps(): number {
     return this.totalSteps;

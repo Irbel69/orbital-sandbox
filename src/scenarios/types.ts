@@ -16,6 +16,8 @@ export interface Scenario {
   /** Fixed integration step (s). */
   dt: number;
   softening?: number;
+  /** Simulated time at load (s since J2000); defaults to 0. */
+  startTime?: number;
   bodies: ScenarioBody[];
   initialView: { focus: string; distance: number };
 }

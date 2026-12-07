@@ -80,6 +80,54 @@ describe('Simulation', () => {
     expect(sim.time).toBe(35);
   });
 
+  it('setTime moves the clock to t and advance continues from there', () => {
+    const sim = new Simulation({ dt: 10 });
+    sim.state.add({ x: 0, y: 0, z: 0, vx: 1, vy: 0, vz: 0, mass: 1, radius: 1 });
+    sim.advance(25); // two steps and a 5 s remainder
+    const t0 = 7.3e8;
+    sim.setTime(t0);
+    expect(sim.time).toBe(t0);
+    // The remainder is discarded: the clock starts fresh at t0.
+    expect(sim.advance(5)).toBe(0);
+    expect(sim.advance(15)).toBe(2);
+    expect(sim.time).toBe(t0 + 20);
+    sim.dt = 5;
+    expect(sim.advance(10)).toBe(2);
+    expect(sim.time).toBe(t0 + 30);
+  });
+
+  it('setTime counts time from t by steps, not by summing dt', () => {
+    const sim = new Simulation({ dt: 0.1 });
+    sim.state.add({ x: 0, y: 0, z: 0, vx: 1, vy: 0, vz: 0, mass: 1, radius: 1 });
+    sim.setTime(-50);
+    for (let k = 0; k < 1000; k++) sim.step();
+    expect(sim.time).toBe(50);
+  });
+
+  it('setTime rejects a non-finite time and changes nothing', () => {
+    const sim = new Simulation({ dt: 10 });
+    sim.setTime(100);
+    for (const t of [NaN, Infinity, -Infinity]) expect(() => sim.setTime(t)).toThrow(RangeError);
+    expect(sim.time).toBe(100);
+  });
+
+  it('a snapshot keeps a time set by setTime through restore', () => {
+    const { state, period } = twoBody(M_SUN, M_EARTH, AU, 0.2);
+    const sim = new Simulation({ dt: period / 200 });
+    sim.state = state;
+    sim.setTime(1.5e9);
+    sim.advance(period / 10);
+    const snap = sim.snapshot();
+    const t = sim.time;
+    expect(snap.time).toBe(t);
+    sim.advance(period / 2);
+    const first = [sim.state.x[1], sim.time];
+    sim.restore(snap);
+    expect(sim.time).toBe(t);
+    sim.advance(period / 2);
+    expect([sim.state.x[1], sim.time]).toEqual(first);
+  });
+
   it('rejects a step that is not positive and finite', () => {
     for (const dt of [0, -1, NaN, Infinity]) expect(() => new Simulation({ dt })).toThrow(RangeError);
     const sim = new Simulation({ dt: 10 });

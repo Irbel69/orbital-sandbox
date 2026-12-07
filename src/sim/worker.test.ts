@@ -338,4 +338,21 @@ describe('worker commands', () => {
     expect(p).toMatchObject({ requestId: 3, velocity: [0, 1e4, 0], impactId: null, tooExpensive: true });
     expect(p.points.length).toBe(0);
   }, 30_000);
+
+  it('starts the clock at the scenario start time', async () => {
+    const { solarSystemScenario } = await import('../scenarios/solarSystem');
+    vi.doMock('../scenarios', () => ({
+      loadScenario: () => ({ ...solarSystemScenario(), startTime: 1.25e9 }),
+    }));
+    try {
+      const { send, take } = await startWorker();
+      send({ type: 'setPaused', paused: true });
+      send({ type: 'load', scenario: 'solar-system' });
+      take();
+      vi.advanceTimersByTime(20);
+      expect(ofType(take(), 'frame')[0].frame.time).toBe(1.25e9);
+    } finally {
+      vi.doUnmock('../scenarios');
+    }
+  });
 });
