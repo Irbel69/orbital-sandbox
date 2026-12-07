@@ -1,0 +1,57 @@
+export interface BodyStyle {
+  /** Texture file in public/textures (served from ./textures/). */
+  map?: string;
+  nightMap?: string;
+  clouds?: string;
+  /** North pole direction, ICRF equatorial J2000 (IAU WGCCRE). */
+  pole: { raDeg: number; decDeg: number };
+  /** Sidereal rotation period; negative means retrograde. */
+  rotationPeriodHours: number;
+  /** Rim-glow atmosphere: colour and strength (0–1). */
+  atmosphere?: { color: string; strength: number };
+  /** Ring radii in body radii, with an alpha/colour strip texture. */
+  ring?: { inner: number; outer: number; texture: string };
+}
+
+/** IAU WGCCRE 2015 values at J2000 (T = 0), periodic terms included; period = 360°/Ẇ of the prime meridian. */
+export const BODY_STYLES: Record<string, BodyStyle> = {
+  Sun: { map: '2k_sun.jpg', pole: { raDeg: 286.13, decDeg: 63.87 }, rotationPeriodHours: 609.12 },
+  Mercury: { map: '2k_mercury.jpg', pole: { raDeg: 281.0103, decDeg: 61.4155 }, rotationPeriodHours: 1407.51 },
+  Venus: {
+    map: '2k_venus_atmosphere.jpg', pole: { raDeg: 272.76, decDeg: 67.16 }, rotationPeriodHours: -5832.44,
+    atmosphere: { color: '#ffd9a0', strength: 0.6 },
+  },
+  Earth: {
+    map: '2k_earth_daymap.jpg', nightMap: '2k_earth_nightmap.jpg', clouds: '2k_earth_clouds.jpg',
+    pole: { raDeg: 0, decDeg: 90 }, rotationPeriodHours: 23.9345,
+    atmosphere: { color: '#6fa8ff', strength: 0.9 },
+  },
+  Moon: { map: '2k_moon.jpg', pole: { raDeg: 266.858, decDeg: 65.641 }, rotationPeriodHours: 655.72 },
+  Mars: {
+    map: '2k_mars.jpg', pole: { raDeg: 317.681, decDeg: 52.886 }, rotationPeriodHours: 24.623,
+    atmosphere: { color: '#ffb38a', strength: 0.25 },
+  },
+  Jupiter: {
+    map: '2k_jupiter.jpg', pole: { raDeg: 268.0566, decDeg: 64.4953 }, rotationPeriodHours: 9.925,
+    atmosphere: { color: '#f3dcb8', strength: 0.35 },
+  },
+  Saturn: {
+    map: '2k_saturn.jpg', pole: { raDeg: 40.589, decDeg: 83.537 }, rotationPeriodHours: 10.656,
+    atmosphere: { color: '#f5e3b5', strength: 0.3 },
+    ring: { inner: 1.24, outer: 2.27, texture: '2k_saturn_ring_alpha.png' },
+  },
+  Uranus: {
+    map: '2k_uranus.jpg', pole: { raDeg: 257.311, decDeg: -15.175 }, rotationPeriodHours: -17.24,
+    atmosphere: { color: '#a9e8f0', strength: 0.4 },
+  },
+  Neptune: {
+    map: '2k_neptune.jpg', pole: { raDeg: 299.334, decDeg: 42.95 }, rotationPeriodHours: 16.11,
+    atmosphere: { color: '#7d9cff', strength: 0.45 },
+  },
+};
+
+const DEFAULT_STYLE: BodyStyle = { pole: { raDeg: 0, decDeg: 90 }, rotationPeriodHours: 24 };
+
+export function styleFor(name: string): BodyStyle {
+  return BODY_STYLES[name] ?? DEFAULT_STYLE;
+}
