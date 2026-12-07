@@ -2,7 +2,10 @@ import { alphaFor, interpolateFrames, type RenderFrame } from './interpolate';
 import type { HierarchyEntry, InspectData } from './inspect';
 import type { FrameSnapshot, FromWorker, LoadedMessage, ToWorker } from './protocol';
 
-/** Main-thread side of the simulation worker: sends commands, keeps the last two frames and interpolates them. */
+/**
+ * Main-thread side of the simulation worker: sends commands, keeps the last two frames and interpolates
+ * them, each body relative to its parent in the latest hierarchy.
+ */
 export class SimClient {
   onLoaded: ((msg: LoadedMessage) => void) | null = null;
   /** The worker reported an error, failed to load, or sent a message that could not be read. */
@@ -15,6 +18,8 @@ export class SimClient {
   onBodyRemoved: ((id: number) => void) | null = null;
   latest: FrameSnapshot | null = null;
   private prev: FrameSnapshot | null = null;
+  /** Body id → parent id from the latest hierarchy: frames are blended relative to the parent. */
+  private parents = new Map<number, number | null>();
   private prevAt = 0;
   private latestAt = 0;
   private readonly worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
@@ -26,6 +31,7 @@ export class SimClient {
         case 'loaded':
           this.prev = null;
           this.latest = null;
+          this.parents = new Map();
           this.onLoaded?.(msg);
           break;
         case 'frame':
@@ -35,6 +41,7 @@ export class SimClient {
           this.latestAt = performance.now();
           break;
         case 'hierarchy':
+          this.parents = new Map(msg.entries);
           this.onHierarchy?.(msg.entries);
           break;
         case 'inspect':
@@ -64,7 +71,7 @@ export class SimClient {
   /** Positions to draw at wall time `now` (ms), or null before the first frame. */
   sample(now: number): RenderFrame | null {
     if (!this.latest) return null;
-    return interpolateFrames(this.prev, this.latest, alphaFor(now, this.prevAt, this.latestAt));
+    return interpolateFrames(this.prev, this.latest, alphaFor(now, this.prevAt, this.latestAt), this.parents);
   }
 
   /** Terminates the worker; no callback fires afterwards. */
