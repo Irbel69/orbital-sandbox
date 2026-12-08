@@ -37,7 +37,11 @@ const FOCUS_DISTANCE_RADII = 8;
 /** Star light: a PointLight without decay, so every planet is lit alike. Tuned by eye under ACES. */
 const LIGHT_INTENSITY = 3;
 const BLOOM = { strength: 1.2, radius: 0.6, threshold: 1.0 };
-const SKY_INTENSITY = 0.35;
+/**
+ * Milky Way brightness (linear multiplier). 0.35 left the sky nearly black under ACES; at 2 the band is
+ * clearly visible, and only the brightest catalogue stars (texture > 0.5) cross the bloom threshold.
+ */
+const SKY_INTENSITY = 2;
 /**
  * Radius of the sky sphere, which is centred on the camera. Any value between the near (1) and far planes
  * works, since it is drawn first and without depth; well below far keeps it clear of float32 clipping.
