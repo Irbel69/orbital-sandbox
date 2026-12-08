@@ -1,0 +1,109 @@
+# M5b: Universe Sandbox Controls — Implementation Plan
+
+> **For Claude:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task.
+
+**Goal:** Match the controls of the modern Universe Sandbox (Steam) exactly, as the user asked.
+
+**Sources** (researched 2026-12-08):
+- Official wiki, [Keyboard Controls](https://universesandbox.fandom.com/wiki/Keyboard_Controls) and [Camera](https://universesandbox.fandom.com/wiki/Camera): the most authoritative modern lists.
+- [Official blog, "Exploring some lesser-known features"](https://universesandbox.com/blog/2016/03/exploring-features/): WASD flight, C to land, Tab to hide the UI, Ctrl+Z to undo.
+- [Steam guide](https://steamcommunity.com/sharedfiles/filedetails/?id=3339515927): right-click rotates, middle-click moves the camera, the wheel zooms.
+
+The legacy (2011) bindings are **not** used.
+
+## Target bindings
+
+| Input | Action |
+|---|---|
+| Left click on a body | **Select**: opens the inspector. No camera move. |
+| Double-click on a body | **Lock the camera** to it: fly-to, then follow. |
+| Left or right drag | Locked: orbit around the locked body. Free: look around (rotate the camera itself). |
+| Middle drag | Pan or move the camera. This unlocks it into free mode. |
+| Wheel | Locked: zoom (distance). Free: dolly forward or back along the view. |
+| W / S | Move the camera forward / backward. This unlocks into free mode. |
+| A / D | Move left / right (unlocks). |
+| R / F | Move up / down (unlocks). |
+| Q / E | Roll the camera counter-clockwise / clockwise. |
+| ↑ / ↓ | Zoom in / out on the locked body. |
+| ← / → | Rotate around the locked body. When free, yaw the camera. |
+| C | Land the camera on the surface of the selected body. Press C again to return to the previous view. |
+| G | Toggle the simulation grid. |
+| H | Toggle habitable zones. |
+| I | Toggle icons: the minimum-size markers, i.e. visual vs real scale. **R moves from scale to camera-up.** |
+| L | Toggle labels. |
+| O | Toggle orbits: osculating Kepler ellipses. |
+| T | Toggle trails (cycles off / Sun / focus, as today). |
+| , / . | Slower / faster. `<` and `>` also work. |
+| Space | Pause and resume. |
+| 1–8 | Start placing the template with that hotkey (1 = Asteroid … 6 = Sun-like star). **This replaces N.** |
+| Backspace / Delete | Remove the selected body **immediately**. It can be undone. |
+| Ctrl+Z / Ctrl+Shift+Z (and Ctrl+Y) | Undo / redo user edits: add, delete, property edits. |
+| Tab | Hide or show the whole UI. Keep it reachable from the keyboard: when the UI is hidden, Tab shows it again. Use `preventDefault` only when the canvas or body has focus, so Tab navigation still works inside the panels. |
+| F10 | Save a screenshot (PNG of the canvas, including post-processing). |
+| Esc | Cancel placement, otherwise deselect, otherwise leave free or landed mode. |
+| F1 or ? | Show a help overlay listing these controls. |
+
+**Movement speed:** WASD/RF speed scales with the distance to the nearest body, or the locked distance before unlocking: about 1 distance per second. Holding Shift moves 4× faster. Movement is smooth, with acceleration and damping, and runs per frame on the main thread.
+
+## Architecture
+
+The `OrbitController` currently assumes origin = focus. It becomes a `CameraController` with three modes:
+- **`locked`:** as today. Origin = the body.
+- **`free`:** the origin is the camera's own world position, a float64 kept by the controller. Orientation is a quaternion, and movement is integrated in float64.
+- **`landed`:** the camera is attached to the body's surface at 1.002 R in the body's rotating frame, using the existing `bodyAxes` and spin, and looks at the horizon. Drag looks around.
+
+The pure math lives in `src/render/cameraModes.ts` with tests:
+- the free-fly integration;
+- quaternion yaw, pitch and roll;
+- unlocking that keeps the view continuous, so the camera does not jump;
+- the landed camera's frame;
+- distance-scaled speed.
+
+## Tasks
+
+1. **CameraController modes** (pure math with TDD, then glue):
+   - locked/free/landed, with WASD/RF/QE, arrows, middle-drag pan, right-drag, and the wheel in each mode;
+   - double-click locks; a single click selects;
+   - floating origin in free mode;
+   - unlock and lock transitions without a visual jump (test);
+   - picking and labels keep working in every mode.
+
+   **Commit:** `feat(render): free, locked and landed camera modes with Universe Sandbox bindings`
+2. **Selection vs lock:** the store separates `selectedId` (inspector) from `lockedId` (camera). Wire canvas click, double-click, label click (select) and label double-click (lock). The tree row keeps its current fly-to and lock on click; Enter on a row also locks.
+
+   **Commit:** `feat(ui): single click selects, double click locks the camera`
+3. **Display overlays:**
+   - **G grid:** a polar grid on the plane parallel to the ecliptic through the locked body. Rings are spaced at 1-2-5 × 10ⁿ m, chosen by camera distance, and fade with distance.
+   - **H habitable zone:** for every star, an annulus from 0.95 to 1.67 AU × √(L/L☉), with L/L☉ = (M/M☉)^3.5 for main-sequence stars. Show it as a translucent green ring in the star's equatorial plane (or the ecliptic). The pure L and HZ helpers get tests.
+   - **O orbits:** osculating ellipses for every massive body relative to its Hill parent. The worker publishes elements for all massive bodies (not only the selected one) at 2 Hz in an `orbits` message. The ellipse is sampled at 256 points, in the body's colour at low alpha, and positioned at parent − origin. Hyperbolic orbits draw the near branch out to about 3 times the periapsis distance.
+   - **I icons:** the existing visual/real scale toggle, now on I.
+
+   **Commit:** one per overlay.
+4. **Undo/redo:** the worker keeps an undo stack of up to 30 packed snapshots, reusing the M6 `RewindBuffer` packing.
+   - Push before each user mutation (`addBody`, `setBody`, `removeBody`).
+   - `undo` restores the top entry and pushes the current state onto a redo stack. Any new mutation clears redo.
+   - Undo restores the full state (bodies and time) as it was right before the edit. This matches Universe Sandbox, and the time jump is acceptable.
+   - Delete becomes immediate: the inspector's two-click confirm goes away, and Backspace/Delete remove the selected body.
+   - Toast messages: "Deleted Jupiter · Ctrl+Z to undo".
+
+   **Commit:** `feat: undo/redo for edits; immediate delete`
+5. **Keys and UI:** 1–8 template hotkeys (shown on the palette buttons), Tab hides the UI, F10 screenshot, F1/? help overlay, Esc cascade. Keep all existing guards: modifiers, form fields, auto-repeat. Remove N, and move R to camera-up.
+
+   **Commit:** `feat(ui): Universe Sandbox key bindings, hide UI, screenshot, help overlay`
+6. **Docs:** a README controls table and `CLAUDE.md`.
+
+   **Commit:** `docs: controls`
+
+**Rules:**
+- TDD for the pure parts. Never loosen tolerances.
+- Run checks one after another; memory on this machine is tight.
+- Never use port 5180, which is the user's dev server. Use 5181 for your own browser checks and kill it afterwards.
+
+**Controller browser checks:**
+- WASD flight with no jumps;
+- double-click locks and single click selects;
+- landing on Earth with C;
+- G, H, O, I, T and L;
+- 1–6 to place;
+- Delete followed by Ctrl+Z restores the body;
+- Tab, F10 and F1.
