@@ -1,6 +1,6 @@
 # Changelog
 
-## v2.0.0 — Orbital Sandbox (unreleased)
+## v2.0.0 — Orbital Sandbox (2026-12-08)
 
 A rewrite from scratch: a 3D gravity sandbox in TypeScript, Three.js and React. The 2022 original stays playable at `/legacy/`.
 
