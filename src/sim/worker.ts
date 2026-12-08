@@ -1,0 +1,469 @@
+import { G } from '../physics/constants';
+import { predictTrajectory } from '../physics/predict';
+import { Simulation } from '../physics/simulation';
+import { Kind, type BodyInit, type BodyState } from '../physics/state';
+import { loadScenario } from '../scenarios';
+import type { Scenario, ScenarioId } from '../scenarios/types';
+import { nextName, templateById, type BodyTemplate } from '../scenarios/templates';
+import { circularVelocity, dominantBodyAt, velocityForSpeed } from './inspect';
+import { computeOrbits } from './orbits';
+import { orbitPeriod, predictionSettings } from './prediction';
+import {
+  frameTransferables, packFrame, type BodyInfo, type FromWorker, type ToWorker, type Vec3,
+} from './protocol';
+import { LivePublisher } from './publisher';
+import { RewindBuffer } from './rewind';
+import { SimRunner } from './runner';
+import { docFromState, validateDoc, type SceneView } from './sceneDoc';
+import { UndoStack } from './undo';
+
+/** The subset of DedicatedWorkerGlobalScope this file uses (the project's lib is DOM, not WebWorker). */
+interface WorkerScope {
+  postMessage(message: FromWorker, transfer?: Transferable[]): void;
+  onmessage: ((event: MessageEvent<ToWorker>) => void) | null;
+}
+const scope = self as unknown as WorkerScope;
+
+const TICK_MS = 1000 / 60;
+const STEP_BUDGET_MS = 8;
+/** Longest wall-clock gap counted in one tick (for example after the tab was in the background). */
+const MAX_TICK_S = 0.1;
+
+let runner: SimRunner | null = null;
+let warp = 86_400;
+let paused = false;
+/** The page is hidden: stepping stops, but the user's `paused` setting is kept. */
+let hidden = false;
+let last = performance.now();
+/** Set by every message, so the next tick posts a frame even if the simulated time did not move. */
+let dirty = true;
+let lastPostedTime = NaN;
+/** Hierarchy and inspection messages for the selected body. */
+const publisher = new LivePublisher();
+/** The scenario's step (s), used for predictions. */
+let baseDt = 3600;
+/** Wall-clock ms between `orbits` messages while time moves. */
+const ORBITS_MS = 500;
+let orbitsOn = false;
+/** Post `orbits` on the next publish (turned on, or a command changed the bodies). */
+let orbitsForced = false;
+let orbitsAt = -Infinity;
+let orbitsTime = NaN;
+/** User edits of this scenario, for undo and redo. */
+const undo = new UndoStack();
+/** The info of every body of this scenario, including removed ones (an undo can bring them back). */
+const infos = new Map<number, BodyInfo>();
+/** Every name given in this scenario, including bodies since removed, so new names are never reused. */
+let names: string[] = [];
+/** The loaded scenario, or the base scenario of a loaded document (for `requestDoc`). */
+let scenarioId: ScenarioId = 'solar-system';
+/** Snapshots for rewinding: one at load, then one per REWIND_MS of wall time while time runs. */
+const rewind = new RewindBuffer();
+const REWIND_MS = 1000;
+let rewindAt = -Infinity;
+
+/** A body to start a scenario with: its initial state and its info (without the id). */
+interface StartBody extends BodyInit {
+  name: string;
+  color: string;
+  style?: string;
+  star?: boolean;
+  point?: boolean;
+}
+
+/** A checked addBody/predict request. */
+interface CreateRequest {
+  template: BodyTemplate;
+  position: Vec3;
+  velocity: Vec3 | 'circular';
+  relativeTo: number | undefined;
+}
+
+/** A reference body's state (position, velocity), or zeros for none. */
+interface RefState {
+  p: Vec3;
+  v: Vec3;
+}
+
+const isFiniteVec3 = (v: unknown): v is Vec3 =>
+  Array.isArray(v) && v.length === 3 && v.every((c) => typeof c === 'number' && Number.isFinite(c));
+
+/** Checks the template id, the position and the velocity of addBody/predict; throws RangeError naming the field. */
+function checkCreate(
+  msg: { template: unknown; position: unknown; velocity: unknown; relativeTo?: unknown },
+): CreateRequest {
+  const template = templateById(String(msg.template));
+  if (!template) throw new RangeError(`unknown template ${JSON.stringify(msg.template)}`);
+  if (!isFiniteVec3(msg.position)) throw new RangeError(`position must be 3 finite numbers, got ${JSON.stringify(msg.position)}`);
+  const { velocity } = msg;
+  if (velocity !== 'circular' && !isFiniteVec3(velocity)) {
+    throw new RangeError(`velocity must be 'circular' or 3 finite numbers, got ${JSON.stringify(velocity)}`);
+  }
+  const { relativeTo } = msg;
+  if (relativeTo !== undefined && !Number.isInteger(relativeTo)) {
+    throw new RangeError(`relativeTo must be a body id, got ${JSON.stringify(relativeTo)}`);
+  }
+  return { template, position: msg.position, velocity, relativeTo: relativeTo as number | undefined };
+}
+
+/** The state of `req.relativeTo` (zeros without one), or null if that body is gone. */
+function refState(s: BodyState, req: CreateRequest): RefState | null {
+  if (req.relativeTo === undefined) return { p: [0, 0, 0], v: [0, 0, 0] };
+  const r = s.indexOf(req.relativeTo);
+  if (r < 0) return null;
+  return { p: [s.x[r], s.y[r], s.z[r]], v: [s.vx[r], s.vy[r], s.vz[r]] };
+}
+
+/** The request in absolute coordinates: position and a velocity vector shifted by the reference state. */
+function toAbsolute(req: CreateRequest, ref: RefState): CreateRequest {
+  const { position: p, velocity: v } = req;
+  return {
+    ...req,
+    position: [p[0] + ref.p[0], p[1] + ref.p[1], p[2] + ref.p[2]],
+    velocity: v === 'circular' ? v : [v[0] + ref.v[0], v[1] + ref.v[1], v[2] + ref.v[2]],
+    relativeTo: undefined,
+  };
+}
+
+const minus = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+
+/**
+ * The new body's velocity: as given, or circular around `center` (the dominant body at its position, from
+ * the publisher's parents; those are recomputed right after every message, an addBody included, so a body
+ * added by an earlier message can already be the centre).
+ */
+function resolveVelocity(s: BodyState, req: CreateRequest, center: number | null): Vec3 {
+  const { velocity: v, position: p } = req;
+  if (v !== 'circular') return [v[0], v[1], v[2]];
+  const c = circularVelocity(s, publisher.parents, center, p[0], p[1], p[2], req.template.mass);
+  return [c.vx, c.vy, c.vz];
+}
+
+/** The period of the new body around `center`, or Infinity (unbound, no centre). */
+function periodAround(s: BodyState, req: CreateRequest, v: Vec3, center: number | null): number {
+  const c = center === null ? -1 : s.indexOf(center);
+  if (c < 0) return Infinity;
+  const p = req.position;
+  return orbitPeriod(
+    G * (s.mass[c] + req.template.mass),
+    [p[0] - s.x[c], p[1] - s.y[c], p[2] - s.z[c]],
+    [v[0] - s.vx[c], v[1] - s.vy[c], v[2] - s.vz[c]],
+  );
+}
+
+/** An empty answer to predict: no scenario, invalid input, or too expensive. */
+function emptyPrediction(requestId: number, velocity: Vec3, centerVelocity: Vec3, tooExpensive: boolean): void {
+  scope.postMessage({
+    type: 'prediction', requestId, velocity, centerVelocity, points: new Float64Array(0), impactId: null, tooExpensive,
+  });
+}
+
+/** Reports an error to the main thread and stops the simulation, so a broken state is not stepped again. */
+function fail(err: unknown): void {
+  runner = null;
+  const message = err instanceof Error ? err.message : String(err);
+  scope.postMessage({ type: 'error', message });
+}
+
+/** The rewind entries up to the current time (an undo can go back past some, which a redo brings back). */
+function postRewindList(): void {
+  scope.postMessage({ type: 'rewindList', entries: rewind.list(runner?.sim.time) });
+}
+
+/** The info of every body that exists now (for `restored`). */
+function liveInfos(s: BodyState): BodyInfo[] {
+  const bodies: BodyInfo[] = [];
+  for (let i = 0; i < s.count; i++) {
+    const info = infos.get(s.id[i]);
+    if (info) bodies.push(info);
+  }
+  return bodies;
+}
+
+/**
+ * Starts a new simulation with the settings of `base` (dt, softening, collisions), `bodies` and the clock at
+ * `time`, and posts `loaded` and the (one-entry) rewind list. The focus is the first body named
+ * `view.focus` (names need not be unique), else the base scenario's focus, else the first body; point
+ * bodies are never the focus (the view has no visual for them), unless there is nothing else.
+ */
+function start(base: Scenario, bodies: StartBody[], time: number, view: SceneView): void {
+  const sim = new Simulation({ dt: base.dt, softening: base.softening, collisions: base.collisions });
+  sim.setTime(time);
+  baseDt = base.dt;
+  scenarioId = base.id;
+  names = bodies.map((b) => b.name);
+  const added: BodyInfo[] = bodies.map((b) => {
+    const info: BodyInfo = {
+      id: sim.state.add({ x: b.x, y: b.y, z: b.z, vx: b.vx, vy: b.vy, vz: b.vz, mass: b.mass, radius: b.radius }),
+      name: b.name,
+      color: b.color,
+      radius: b.radius,
+      star: b.star ?? false,
+    };
+    if (b.style !== undefined) info.style = b.style;
+    if (b.point) info.point = true;
+    return info;
+  });
+  runner = new SimRunner(sim, {
+    budgetMs: STEP_BUDGET_MS, now: () => performance.now(), baseDt: base.dt, nominalTickS: TICK_MS / 1000,
+  });
+  runner.warp = warp;
+  runner.paused = paused || hidden;
+  publisher.reset();
+  undo.clear();
+  infos.clear();
+  for (const b of added) infos.set(b.id, b);
+  const focusable = added.filter((b) => !b.point);
+  const focus = focusable.find((b) => b.name === view.focus)
+    ?? focusable.find((b) => b.name === base.initialView.focus) ?? focusable[0] ?? added[0];
+  scope.postMessage({
+    type: 'loaded', scenario: base.id, bodies: added, initialFocusId: focus.id,
+    initialDistance: view.distance ?? base.initialView.distance,
+  });
+  rewind.clear();
+  rewind.push(sim);
+  rewindAt = performance.now();
+  postRewindList();
+}
+
+function handle(msg: ToWorker): void {
+  switch (msg.type) {
+    case 'load': {
+      const scenario = loadScenario(msg.scenario);
+      start(scenario, scenario.bodies, scenario.startTime ?? 0, scenario.initialView);
+      break;
+    }
+    case 'loadDoc': {
+      // The UI validates first; this guards the worker against a document that skipped it.
+      const doc = validateDoc(msg.doc);
+      const bodies: StartBody[] = doc.bodies.map((b) => ({
+        name: b.name, color: b.color, style: b.style, star: b.star, point: b.point,
+        x: b.p[0], y: b.p[1], z: b.p[2], vx: b.v[0], vy: b.v[1], vz: b.v[2], mass: b.mass, radius: b.radius,
+      }));
+      start(loadScenario(doc.scenario), bodies, doc.time, doc.view ?? {});
+      break;
+    }
+    case 'requestDoc': {
+      const doc = runner
+        ? docFromState(runner.sim.state, infos, scenarioId, runner.sim.time, msg.view)
+        : null;
+      scope.postMessage({ type: 'doc', requestId: msg.requestId, doc });
+      break;
+    }
+    case 'rewindTo': {
+      if (!runner || !rewind.has(msg.index)) break;
+      // A rewind is undoable like an edit: Ctrl+Z returns to the moment it was made.
+      undo.record(runner.sim);
+      rewind.restore(runner.sim, msg.index);
+      paused = true;
+      runner.paused = true;
+      rewindAt = performance.now();
+      publisher.invalidate();
+      scope.postMessage({ type: 'restored', action: 'rewind', bodies: liveInfos(runner.sim.state) });
+      postRewindList();
+      break;
+    }
+    case 'setWarp':
+      warp = msg.warp;
+      if (runner) runner.warp = warp;
+      break;
+    case 'setPaused':
+      paused = msg.paused;
+      if (runner) runner.paused = paused || hidden;
+      break;
+    case 'setHidden':
+      hidden = msg.hidden;
+      if (runner) runner.paused = paused || hidden;
+      break;
+    case 'select':
+      publisher.select(msg.id);
+      break;
+    case 'watchOrbits':
+      orbitsOn = msg.on;
+      break;
+    case 'setBody': {
+      // Read sim.state each time: restore() replaces the object.
+      const s = runner?.sim.state;
+      // The body may be gone already (merged, or deleted while this edit was in flight).
+      if (!s || !runner || s.indexOf(msg.id) < 0) break;
+      undo.record(runner.sim);
+      // Each setter validates before writing. An invalid value is a UI bug and stops the simulation (fail),
+      // so a mass applied before an invalid radius or speed throws does not matter.
+      if (msg.mass !== undefined) s.setMass(msg.id, msg.mass);
+      if (msg.radius !== undefined) s.setRadius(msg.id, msg.radius);
+      // One parents computation per edit, after the mass change: the speed is relative to the same parent
+      // that the hierarchy and inspect messages posted next will show (a velocity does not change parents).
+      const parents = publisher.refresh(s);
+      if (msg.speed !== undefined) {
+        const v = velocityForSpeed(s, parents, msg.id, msg.speed);
+        s.setVelocity(msg.id, v.vx, v.vy, v.vz);
+      }
+      break;
+    }
+    case 'removeBody':
+      if (!runner || runner.sim.state.indexOf(msg.id) < 0) break;
+      undo.record(runner.sim);
+      runner.sim.state.removeById(msg.id);
+      scope.postMessage({ type: 'bodyRemoved', id: msg.id });
+      publisher.invalidate();
+      break;
+    case 'undo':
+    case 'redo': {
+      if (!runner) break;
+      const done = msg.type === 'undo' ? undo.undo(runner.sim) : undo.redo(runner.sim);
+      let bodies: BodyInfo[] | null = null;
+      if (done) {
+        bodies = liveInfos(runner.sim.state);
+        publisher.invalidate();
+      }
+      scope.postMessage({ type: 'restored', action: msg.type, bodies });
+      if (done) postRewindList();
+      break;
+    }
+    case 'addBody': {
+      let req: CreateRequest;
+      try {
+        req = checkCreate(msg);
+      } catch (err) {
+        // A UI bug: stop the simulation (fail), with a message that says which command was wrong.
+        throw new RangeError(`addBody: ${(err as Error).message}`, { cause: err });
+      }
+      if (!runner) break;
+      const s = runner.sim.state;
+      const ref = refState(s, req);
+      // The reference body is gone (merged, deleted) since the command was sent: ignore it, like a stale id.
+      if (!ref) break;
+      req = toAbsolute(req, ref);
+      const { template: t, position: p } = req;
+      const center = dominantBodyAt(s, publisher.parents, p[0], p[1], p[2]);
+      const v = resolveVelocity(s, req, center);
+      undo.record(runner.sim);
+      const id = s.add({
+        x: p[0], y: p[1], z: p[2], vx: v[0], vy: v[1], vz: v[2], mass: t.mass, radius: t.radius, kind: Kind.Massive,
+      });
+      const name = nextName(t.name, names);
+      names.push(name);
+      const info: BodyInfo = { id, name, color: t.color, radius: t.radius, star: t.star ?? false, style: t.style };
+      infos.set(id, info);
+      scope.postMessage({ type: 'bodyAdded', info });
+      // The publish that follows every message recomputes the parents, so the new body can be the dominant
+      // body for the very next predict or addBody.
+      publisher.invalidate();
+      break;
+    }
+    case 'predict': {
+      // Predictions are frequent and advisory: invalid input gets an empty answer, not a stopped simulation,
+      // and every request is answered so the client's one-in-flight throttle never waits forever.
+      let req: CreateRequest;
+      try {
+        req = checkCreate(msg);
+      } catch {
+        emptyPrediction(msg.requestId, [0, 0, 0], [0, 0, 0], false);
+        break;
+      }
+      const given: Vec3 = req.velocity === 'circular' ? [0, 0, 0] : req.velocity;
+      const ref = runner ? refState(runner.sim.state, req) : null;
+      if (!runner || !ref) {
+        emptyPrediction(msg.requestId, given, [0, 0, 0], false);
+        break;
+      }
+      const { sim } = runner;
+      const s = sim.state;
+      req = toAbsolute(req, ref);
+      const p = req.position, t = req.template;
+      const center = dominantBodyAt(s, publisher.parents, p[0], p[1], p[2]);
+      const v = resolveVelocity(s, req, center);
+      const c = center === null ? -1 : s.indexOf(center);
+      const centerVelocity: Vec3 = c < 0 ? [0, 0, 0] : [s.vx[c], s.vy[c], s.vz[c]];
+      let massive = 0;
+      for (let i = 0; i < s.count; i++) if (s.kind[i] === Kind.Massive) massive++;
+      const settings = predictionSettings({ period: periodAround(s, req, v, center), baseDt, massiveCount: massive });
+      if (settings.tooExpensive) {
+        emptyPrediction(msg.requestId, minus(v, ref.v), minus(centerVelocity, ref.v), true);
+        break;
+      }
+      const { points, impactId } = predictTrajectory(
+        s,
+        { x: p[0], y: p[1], z: p[2], vx: v[0], vy: v[1], vz: v[2], mass: t.mass, radius: t.radius },
+        { dt: settings.dt, steps: settings.steps, sampleEvery: settings.sampleEvery, softening: sim.softening },
+      );
+      // Relative to the reference body's state now (a no-op without one).
+      if (msg.relativeTo !== undefined) {
+        for (let i = 0; i < points.length; i += 3) {
+          points[i] -= ref.p[0];
+          points[i + 1] -= ref.p[1];
+          points[i + 2] -= ref.p[2];
+        }
+      }
+      scope.postMessage(
+        {
+          type: 'prediction', requestId: msg.requestId, velocity: minus(v, ref.v), centerVelocity: minus(centerVelocity, ref.v),
+          points, impactId, tooExpensive: false,
+        },
+        [points.buffer],
+      );
+      break;
+    }
+  }
+}
+
+/** Posts the hierarchy and inspection messages that are due (or forced by an edit). */
+function publish(): void {
+  if (!runner) return;
+  const now = performance.now();
+  const { state, time } = runner.sim;
+  for (const msg of publisher.publish(state, time, now)) scope.postMessage(msg);
+  if (orbitsOn && (orbitsForced || (now - orbitsAt >= ORBITS_MS && time !== orbitsTime))) {
+    // The parents of the publish just above: at most ORBITS_MS old.
+    scope.postMessage({ type: 'orbits', orbits: computeOrbits(state, publisher.parents) });
+    orbitsAt = now;
+    orbitsTime = time;
+  }
+  orbitsForced = false;
+}
+
+scope.onmessage = (event) => {
+  // A prediction changes nothing in the simulation, so it does not force a frame.
+  if (event.data.type !== 'predict') dirty = true;
+  if (event.data.type !== 'predict' && event.data.type !== 'select') orbitsForced = true;
+  try {
+    handle(event.data);
+    publish();
+  } catch (err) {
+    fail(err);
+  }
+};
+
+setInterval(() => {
+  const now = performance.now();
+  const realDt = Math.min((now - last) / 1000, MAX_TICK_S);
+  last = now;
+  if (!runner) return;
+  try {
+    runner.tick(realDt);
+    // A snapshot per second of wall time while time runs (not paused or hidden); none at the same instant.
+    if (!runner.paused && now - rewindAt >= REWIND_MS) {
+      rewindAt = now;
+      if (rewind.push(runner.sim)) postRewindList();
+    }
+    const events = runner.sim.drainEvents();
+    if (events.length > 0) {
+      scope.postMessage({
+        type: 'collisions',
+        events: events.map((e) => ({
+          x: e.x, y: e.y, z: e.z, nx: e.nx, ny: e.ny, nz: e.nz, energy: e.impactEnergy, impactSpeed: e.impactSpeed,
+          survivorId: e.survivorId, absorbedId: e.absorbedId,
+        })),
+      });
+    }
+    publish();
+    // Paused (or warp 0): nothing moved, so skip the copy and the post until the time or a setting changes.
+    if (!dirty && runner.sim.time === lastPostedTime) return;
+    dirty = false;
+    lastPostedTime = runner.sim.time;
+    const frame = packFrame(runner.sim.state, runner.sim.time, runner.achievedWarp);
+    scope.postMessage({ type: 'frame', frame }, frameTransferables(frame));
+  } catch (err) {
+    fail(err);
+  }
+}, TICK_MS);

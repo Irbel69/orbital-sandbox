@@ -1,0 +1,298 @@
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import type { InspectData } from '../sim/inspect';
+import {
+  commitDraft, formatDensity, formatEccentricity, formatInputKm, formatInputKms, parseRadiusKm, parseSpeedKms,
+} from './inspectorInput';
+import { isNarrowScreen } from './layout';
+import { simStore, useSim } from './store';
+import {
+  formatAngleDeg, formatDistance, formatMass, formatPeriod, MASS_UNITS, parseMass, type MassUnit,
+} from './units';
+
+/** A body edit: omitted fields are kept. Values are validated before this is called. */
+export interface BodyEdit {
+  mass?: number;
+  radius?: number;
+  speed?: number;
+}
+
+interface InspectorProps {
+  onEdit: (id: number, edit: BodyEdit) => void;
+  onDelete: (id: number) => void;
+  /** Land on the body, or take off when the camera is landed (C). */
+  onLand: (id: number) => void;
+}
+
+const { lock, select } = simStore.getState();
+const UNITS = Object.keys(MASS_UNITS) as MassUnit[];
+
+interface FieldProps {
+  label: string;
+  /** The live value, formatted for editing. Shown unless the field is being edited. */
+  value: string;
+  parse: (text: string) => number | null;
+  onCommit: (value: number) => void;
+  /** Shown inline when the text does not parse. */
+  invalidText: string;
+  disabled?: boolean;
+  title?: string;
+  /** A unit, or a unit selector, after the input. */
+  after?: ReactNode;
+  /**
+   * A change discards the draft and any error (the mass unit changed). Not a React key: remounting would
+   * also remount `after`, and the unit select would lose the keyboard focus.
+   */
+  resetKey?: string;
+}
+
+/**
+ * A number input over a live value. Focus freezes it (live updates would move the caret), Enter or blur
+ * applies it, Escape reverts it. Invalid text stays, marked, with a message, and nothing is sent.
+ */
+function NumberField({ label, value, parse, onCommit, invalidText, disabled, title, after, resetKey }: FieldProps) {
+  const id = useId();
+  const [draft, setDraft] = useState<string | null>(null);
+  const [initial, setInitial] = useState('');
+  const [invalid, setInvalid] = useState(false);
+  const [seenResetKey, setSeenResetKey] = useState(resetKey);
+  if (resetKey !== seenResetKey) {
+    // Adjusting state while rendering (React's documented pattern for resetting on a prop change).
+    setSeenResetKey(resetKey);
+    setDraft(null);
+    setInvalid(false);
+  }
+  /** Escape blurs without applying. */
+  const skipCommit = useRef(false);
+
+  const commit = (text: string) => {
+    const r = commitDraft(text, initial, parse);
+    if (r.kind === 'invalid') {
+      setInvalid(true);
+      return false;
+    }
+    if (r.kind === 'value') onCommit(r.value);
+    setDraft(null);
+    setInvalid(false);
+    return true;
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      if (draft !== null && commit(draft)) {
+        skipCommit.current = true;
+        e.currentTarget.blur();
+      }
+    } else if (e.key === 'Escape') {
+      setDraft(null);
+      setInvalid(false);
+      skipCommit.current = true;
+      e.currentTarget.blur();
+    }
+  };
+
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <div className="field-input">
+        <input
+          id={id} type="text" inputMode="decimal" autoComplete="off" spellCheck={false}
+          value={draft ?? value} disabled={disabled} title={title} aria-invalid={invalid || undefined}
+          aria-describedby={invalid ? `${id}-err` : undefined}
+          onFocus={() => {
+            if (draft === null) {
+              setDraft(value);
+              setInitial(value);
+            }
+          }}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setInvalid(false);
+          }}
+          onBlur={() => {
+            if (skipCommit.current) skipCommit.current = false;
+            else if (draft !== null) commit(draft);
+          }}
+          onKeyDown={onKeyDown}
+        />
+        {after}
+      </div>
+      {invalid && (
+        <div id={`${id}-err`} className="field-error" role="alert">
+          {invalidText}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Row({ label, children, title }: { label: string; children: ReactNode; title?: string }) {
+  return (
+    <>
+      <dt title={title}>{label}</dt>
+      <dd className="num">{children}</dd>
+    </>
+  );
+}
+
+/** Deletes at once: Ctrl+Z undoes it. */
+function DeleteButton({ onDelete }: { onDelete: () => void }) {
+  return (
+    <button type="button" className="danger" onClick={onDelete} title="Delete this body (Delete; Ctrl+Z undoes)">
+      Delete
+    </button>
+  );
+}
+
+interface BodyPanelProps extends InspectorProps {
+  id: number;
+  data: InspectData | null;
+  /** Only the header, the parent line and the actions are shown. */
+  collapsed: boolean;
+  onToggle: () => void;
+}
+
+/** The inspector content for one body; remounted (fresh field state) when the selection changes. */
+function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: BodyPanelProps) {
+  const info = useSim((s) => s.bodies.get(id));
+  const parent = useSim((s) => (data?.parentId == null ? undefined : s.bodies.get(data.parentId)));
+  const locked = useSim((s) => s.lockedId === id && s.cameraMode === 'locked');
+  const landed = useSim((s) => s.cameraMode === 'landed');
+  const [unit, setUnit] = useState<MassUnit>(info?.star ? 'M☉' : 'M⊕');
+  const name = info?.name ?? `Body ${id}`;
+  const el = data?.elements ?? null;
+  const massless = data !== null && data.mass === 0;
+  const noParent = data !== null && data.parentId === null;
+  const detailsId = useId();
+
+  return (
+    <>
+      <header className="inspector-head">
+        <span className={`dot${info?.star ? ' is-star' : ''}`} style={{ background: info?.color }} aria-hidden="true" />
+        <h2>{name}</h2>
+        <button
+          type="button" className="icon" onClick={onToggle} aria-expanded={!collapsed} aria-controls={detailsId}
+          aria-label="Details" title={collapsed ? 'Show details' : 'Hide details'}
+        >
+          {collapsed ? '▸' : '▾'}
+        </button>
+        <button type="button" className="icon" onClick={() => select(null)} aria-label="Close inspector" title="Close">
+          ×
+        </button>
+      </header>
+      <p className="inspector-sub">
+        {data === null ? 'Waiting for data…' : parent ? `orbits ${parent.name}` : massless ? 'test particle' : 'no parent'}
+      </p>
+      {data && !collapsed && (
+        <div id={detailsId}>
+          <section aria-label="Body">
+            <NumberField
+              resetKey={unit} label="Mass" value={formatMass(data.mass, unit)} parse={(t) => parseMass(t, unit)}
+              onCommit={(mass) => onEdit(id, { mass })} invalidText="Enter a number greater than 0."
+              disabled={massless} title={massless ? 'Test particles are massless' : undefined}
+              after={
+                <select value={unit} onChange={(e) => setUnit(e.target.value as MassUnit)} aria-label="Mass unit">
+                  {UNITS.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              }
+            />
+            <NumberField
+              label="Radius" value={formatInputKm(data.radius)} parse={parseRadiusKm}
+              onCommit={(radius) => onEdit(id, { radius })} invalidText="Enter a number of km from 0 to 1e9."
+              after={<span className="field-unit">km</span>}
+            />
+            <dl className="readouts">
+              <Row label="Density">{formatDensity(data.density)}</Row>
+            </dl>
+          </section>
+          <section aria-label="Orbit">
+            <h3>Orbit{parent ? ` around ${parent.name}` : ''}</h3>
+            <NumberField
+              label="Speed" value={formatInputKms(data.speedRelParent)} parse={parseSpeedKms}
+              onCommit={(speed) => onEdit(id, { speed })} invalidText="Enter a number of km/s from 0 to below the speed of light."
+              disabled={noParent}
+              title={noParent ? 'Speed is relative to the parent; this body has none' : 'Relative to the parent; keeps the direction'}
+              after={<span className="field-unit">km/s</span>}
+            />
+            {el ? (
+              <dl className="readouts">
+                <Row label="Distance">{formatDistance(data.distanceToParent)}</Row>
+                <Row label="a" title="Semi-major axis">{formatDistance(el.a)}</Row>
+                <Row label="e" title="Eccentricity">{formatEccentricity(el.e)}</Row>
+                <Row label="i" title="Inclination to the ecliptic">{formatAngleDeg(el.i)}</Row>
+                <Row label="Period">{formatPeriod(el.period)}</Row>
+                <Row label="ω" title="Argument of periapsis (— for a circular orbit)">{formatAngleDeg(el.argPeri)}</Row>
+                <Row label={el.e < 1e-6 ? 'u' : 'ν'} title={el.e < 1e-6 ? 'Argument of latitude' : 'True anomaly'}>
+                  {formatAngleDeg(el.trueAnomaly)}
+                </Row>
+              </dl>
+            ) : (
+              <p className="panel-empty">No orbit: {massless ? 'test particles have no parent' : 'this body has no parent'}.</p>
+            )}
+          </section>
+        </div>
+      )}
+      <div className="inspector-actions">
+        <button type="button" onClick={() => lock(id)} disabled={locked} title={locked ? 'The camera is locked on it' : 'Fly to this body and lock the camera (double click)'}>
+          {locked ? 'Locked' : 'Lock'}
+        </button>
+        <button type="button" onClick={() => onLand(id)} title={landed ? 'Take off (C)' : 'Land on this body (C)'}>
+          {landed ? 'Take off' : 'Land'}
+        </button>
+        <DeleteButton onDelete={() => onDelete(id)} />
+      </div>
+    </>
+  );
+}
+
+/**
+ * When the panel closes or switches body while it held the keyboard focus (Close, or Delete), the focused
+ * element is gone and the focus would fall to <body>. Move it to the body's tree row if it is visible,
+ * else to the canvas.
+ */
+function useFocusRestore(selectedId: number | null) {
+  const asideRef = useRef<HTMLElement>(null);
+  const focusInside = useRef(false);
+  const prevSelected = useRef(selectedId);
+  useEffect(() => {
+    const onFocusIn = (e: FocusEvent) => {
+      const aside = asideRef.current;
+      focusInside.current = aside !== null && e.target instanceof Node && aside.contains(e.target);
+    };
+    document.addEventListener('focusin', onFocusIn);
+    return () => document.removeEventListener('focusin', onFocusIn);
+  }, []);
+  useEffect(() => {
+    const prev = prevSelected.current;
+    prevSelected.current = selectedId;
+    if (prev === null || prev === selectedId || !focusInside.current) return;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    focusInside.current = false;
+    const row = document.querySelector<HTMLElement>(`.tree-row[data-id="${prev}"]`);
+    if (row && row.offsetParent !== null) row.focus();
+    else document.querySelector<HTMLElement>('canvas.viewport')?.focus();
+  }, [selectedId]);
+  return asideRef;
+}
+
+/** Right panel: live data and edits for the selected body. Hidden when nothing is selected. */
+export function Inspector(props: InspectorProps) {
+  const selectedId = useSim((s) => s.selectedId);
+  const data = useSim((s) => s.inspect);
+  // Kept across selections; collapsed from the start on a narrow screen.
+  const [collapsed, setCollapsed] = useState(isNarrowScreen);
+  const asideRef = useFocusRestore(selectedId);
+  if (selectedId === null) return null;
+  return (
+    <aside ref={asideRef} className="panel inspector" aria-label="Inspector">
+      <BodyPanel
+        key={selectedId} id={selectedId} data={data} {...props}
+        collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)}
+      />
+    </aside>
+  );
+}

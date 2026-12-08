@@ -82,7 +82,7 @@ orbital-sandbox/
 - **Debris and galaxy:** `Points` or `InstancedMesh` with a custom shader, drawn in a single draw call.
 - **Scale modes:**
   - *Real*: true radii.
-  - *Visual* (the default): a minimum on-screen size of about 6 px, with markers and labels. Labels use CSS2DRenderer, with decluttering that hides moons when their parent is tiny on screen.
+  - *Visual* (the default): a minimum on-screen diameter of about 6 px (a 3 px radius), with markers and labels. Labels use CSS2DRenderer, with decluttering that hides moons when their parent is tiny on screen.
 - **Trails:**
   - A per-body ring buffer with an alpha gradient.
   - **Selectable reference frame:** the Sun, or the focused body.

@@ -1,0 +1,1150 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
+import type { RenderFrame } from '../sim/interpolate';
+import type { OrbitInfo } from '../sim/orbits';
+import type { BodyInfo, CollisionInfo } from '../sim/protocol';
+import { defaultPlacementOffset, rayPlaneZ } from '../ui/placement';
+import { createBodyVisual, type BodyVisual } from './bodyVisual';
+import { CameraController, type CameraMode, type CameraWorld } from './CameraController';
+import { displayRadius, worldPerPixel } from './cameraMath';
+import { nearestBodyIndex } from './cameraModes';
+import { declutter, type LabelCandidate } from './declutter';
+import {
+  FLASH_MAX, FLASH_MS, addCapped, dashLength, emptyPointCloud, flashAlpha, flashGrowth, flashSizePx, packDebris,
+  packPointBodies, resetPointCloud,
+} from './effects';
+import { fallbackFocus } from './focus';
+import { labelOffsetPx } from './labels';
+import { Overlays } from './overlayObjects';
+import { pickBody, type PickCandidate } from './picking';
+import { skyRotation } from './sky';
+import { TextureCache } from './textures';
+import { TrailLine } from './trailLine';
+
+/** Reference body of the orbit trails: none, the (largest) star, or the focused body. */
+export type TrailFrame = 'off' | 'star' | 'focus';
+/** 'visual' keeps every body at least MIN_RADIUS_PX on screen; 'real' draws the true radius. */
+export type ScaleMode = 'visual' | 'real';
+
+/** Minimum on-screen radius in pixels ("visual" scale mode): a 6 px disc, the design's "about 6 px". */
+const MIN_RADIUS_PX = 3;
+/** Camera distance after flying to a body, in body radii. */
+const FOCUS_DISTANCE_RADII = 8;
+/** Star light: a PointLight without decay, so every planet is lit alike. Tuned by eye under ACES. */
+const LIGHT_INTENSITY = 3;
+const BLOOM = { strength: 1.2, radius: 0.6, threshold: 1.0 };
+const SKY_INTENSITY = 0.35;
+/**
+ * Radius of the sky sphere, which is centred on the camera. Any value between the near (1) and far planes
+ * works, since it is drawn first and without depth; well below far keeps it clear of float32 clipping.
+ */
+const SKY_RADIUS = 1e6;
+/**
+ * Labels are decluttered by their text boxes, which must stay this far apart (the larger body keeps its
+ * label); a label not measured yet uses an estimate of its box.
+ */
+const LABEL_BOX_GAP_PX = 2;
+/** Anchor distance for labels without a box; every label has one (measured or estimated), so it is a fallback. */
+const LABEL_MIN_DIST_PX = 18;
+/** Box estimate for a label not drawn yet, from the 12 px monospace font in styles.css (`.body-label`). */
+const LABEL_CHAR_PX = 7.6;
+const LABEL_HEIGHT_PX = 15;
+/** A label never sits further than this fraction of the smaller viewport side from its body's centre. */
+const LABEL_MAX_OFFSET = 0.3;
+/** Debris particles: a fixed size in CSS px (PointsMaterial scales it by the pixel ratio) and a warm grey. */
+const DEBRIS_SIZE_PX = 2;
+const DEBRIS_COLOR = 0xb3a594;
+/**
+ * Point bodies: sprite size (px; the glow texture's bright centre is about half of it, so at least 2 px)
+ * and a colour gain below 1, so a single point stays under the bloom threshold.
+ */
+const POINT_SIZE_PX = 5;
+const POINT_GAIN = 0.8;
+/** The farthest zoom-out of a scenario whose view is closer than 1/20 of this (m). */
+const MAX_DISTANCE = 1e15;
+/** Linear flash colour, above 1 so the bloom pass (threshold 1) picks it up while it is bright. */
+const FLASH_COLOR = new THREE.Color(4, 2.9, 1.7);
+const PREDICTION_COLOR = 0x4fd8ff;
+const IMPACT_MARKER_COLOR = new THREE.Color(1, 0.12, 0.08);
+/** Diameter of the red impact marker at the end of a prediction that hits a body (CSS px). */
+const IMPACT_MARKER_PX = 14;
+/** Opacity of the ghost of a body being placed. */
+const GHOST_OPACITY = 0.45;
+/** The placement plane is not hit further than this many camera distances away (near its horizon). */
+const PLANE_MAX_DISTANCE = 1000;
+/** A body placed from the keyboard (C without a ghost) goes this many drawn radii from the reference body. */
+const DEFAULT_PLACEMENT_RADII = 4;
+/** A body added but not in any frame after this long (ms) is taken as gone (merged at once). */
+const PENDING_MS = 1000;
+
+interface Label {
+  object: CSS2DObject;
+  /** The visible text; offset from the anchor by the body's drawn radius. */
+  text: HTMLDivElement;
+  /** The last `transform` written to `text`, so an unchanged offset costs no style write. */
+  transform: string;
+  /** Text box size (px): estimated from the name, then measured once (`offsetWidth`) after it is shown. */
+  width: number;
+  height: number;
+  measured: boolean;
+}
+
+/** A body's centre projected to CSS pixels relative to the canvas, and its drawn radius there. */
+interface Projected {
+  id: number;
+  sx: number;
+  sy: number;
+  radiusPx: number;
+  depth: number;
+}
+
+type Vec3 = [number, number, number];
+
+/** An impact flash: drawn on the survivor's surface along the impact normal while the survivor exists. */
+interface Flash {
+  sprite: THREE.Sprite;
+  start: number;
+  sizePx: number;
+  survivorId: number;
+  normal: Vec3;
+  /** The impact site in world metres, used once the survivor is gone. */
+  site: Vec3;
+}
+
+/** The predicted path, relative to body `refId` (absolute when null), in float32 on the GPU. */
+interface Prediction {
+  refId: number | null;
+  impact: boolean;
+}
+
+/**
+ * Three.js view of the simulation. Positions arrive in float64 metres. Each frame the focus position is
+ * subtracted on the CPU (floating origin), so the GPU only ever sees small coordinates. A logarithmic depth
+ * buffer covers the range from planet surfaces to the outer Solar System.
+ */
+export class SceneView {
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene = new THREE.Scene();
+  /** The far plane covers a galaxy seen from outside (~1e21 m); the log depth buffer keeps the precision. */
+  private readonly camera = new THREE.PerspectiveCamera(50, 1, 1, 1e23);
+  private readonly controller: CameraController;
+  private readonly composer: EffectComposer;
+  private readonly renderPass: RenderPass;
+  private readonly bloomPass: UnrealBloomPass;
+  private readonly outputPass = new OutputPass();
+  private readonly textures: TextureCache;
+  private readonly sphere = new THREE.SphereGeometry(1, 96, 48);
+  /** For the body the camera stands on: at 1.002 R the 96-segment sphere's facets show on the horizon. */
+  private readonly fineSphere = new THREE.SphereGeometry(1, 256, 128);
+  /** The body currently drawn with `fineSphere`. */
+  private fineId: number | null = null;
+  private readonly sky: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
+  private readonly light = new THREE.PointLight(0xffffff, LIGHT_INTENSITY, 0, 0);
+  private readonly visuals = new Map<number, BodyVisual>();
+  private readonly labelRenderer = new CSS2DRenderer();
+  private readonly labels = new Map<number, Label>();
+  /** Grid (G), habitable zones (H) and orbits (O). */
+  private readonly overlays = new Overlays();
+  private labelsOn = true;
+  /** One per non-star body. */
+  private readonly trails = new Map<number, TrailLine>();
+  private trailMode: TrailFrame = 'star';
+  private scale: ScaleMode = 'visual';
+  /** The body the trails were last sampled around; when it changes they start over. */
+  private trailRefId: number | null = null;
+  private readonly infos = new Map<number, BodyInfo>();
+  /** Per frame: body id → index in the frame. Reused across frames. */
+  private readonly index = new Map<number, number>();
+  /** Per body per frame: the direction to the star in view space. */
+  private readonly sunDir = new THREE.Vector3();
+  private origin: Vec3 = [0, 0, 0];
+  /** The body the camera locks on (in free or landed mode: the last one locked). */
+  private focusId: number | null = null;
+  /** Every test particle (debris) of the frame, as one point cloud; not pickable, no labels or trails. */
+  private readonly debris: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
+  private debrisBuffer = new Float32Array(0);
+  /**
+   * Point bodies (`BodyInfo.point`, galaxy stars): massive, but drawn as one point cloud with per-point
+   * colours, without visuals, labels, trails, tree rows or picking.
+   */
+  private readonly points: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
+  private readonly pointCloud = emptyPointCloud();
+  /** Linear colour of every point body, by id. */
+  private readonly pointColors = new Map<number, readonly [number, number, number]>();
+  /** Soft radial dot shared by the flashes and the impact marker. */
+  private readonly glowTexture: THREE.Texture;
+  private readonly flashes: Flash[] = [];
+  private readonly flashOffset = new THREE.Vector3();
+  private readonly predictionLine: THREE.Line<THREE.BufferGeometry, THREE.LineDashedMaterial>;
+  private readonly impactMarker: THREE.Sprite;
+  private prediction: Prediction | null = null;
+  /** The body being placed, drawn translucent at an offset from its reference body. */
+  private readonly ghost: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
+  private ghostSpec: { refId: number | null; offset: Vec3; radius: number } | null = null;
+  /** The frame last rendered: reference positions for the placement plane. */
+  private lastFrame: RenderFrame | null = null;
+  /**
+   * Bodies added by `addBody` that no frame has shown yet, with the wall time (ms) they were added:
+   * `bodyAdded` arrives before the first frame that contains the body, and focusing it at once must not
+   * count as "the focused body vanished" (the fallback would fly to the star).
+   */
+  private readonly pendingSince = new Map<number, number>();
+  /** Waiting for the next frame to be read as a PNG (F10). */
+  private screenshotDone: ((dataUrl: string) => void) | null = null;
+  private readonly resizeObserver: ResizeObserver;
+  /** Matches the current devicePixelRatio; replaced on every change (moving to another monitor, zoom). */
+  private dprQuery: MediaQueryList | null = null;
+  /**
+   * Called when the focus changes: `setView`, `focusOn` (also from a canvas click or a label) and the
+   * fallback focus when the focused body vanished (`auto` true only for that one). Not called by
+   * `setBodies`, which only clears it.
+   */
+  onFocusChange: ((id: number, auto: boolean) => void) | null = null;
+  /** A body clicked (canvas or label): `double` for a double click. */
+  onBodyClick: ((id: number, double: boolean) => void) | null = null;
+  /** A single click on the canvas that hit no body. */
+  onEmptyClick: (() => void) | null = null;
+  onCameraModeChange: ((mode: CameraMode) => void) | null = null;
+  /** The number of texture loads in flight changed (for a loading indicator). */
+  onTexturesPending: ((pending: number) => void) | null = null;
+
+  /** Texture loads in flight now (the sky starts loading in the constructor, before a listener is set). */
+  get texturesPending(): number {
+    return this.textures.pending;
+  }
+  /** The bodies of the last frame, for the camera. Debris (no BodyInfo) is not a surface to fly by. */
+  private readonly world: CameraWorld = {
+    position: (id) => this.refPosition(id),
+    radius: (id) => {
+      const i = this.index.get(id);
+      return this.lastFrame && i !== undefined ? this.lastFrame.radii[i] : null;
+    },
+    axes: (id) => {
+      const visual = this.visuals.get(id);
+      return visual && this.lastFrame && this.index.has(id) ? visual.axes(this.lastFrame.time) : null;
+    },
+    nearestBody: (p) => {
+      const f = this.lastFrame;
+      if (!f) return null;
+      const i = nearestBodyIndex(p, f.positions, f.radii, f.count, (k) => this.infos.has(f.ids[k]));
+      if (i < 0) return null;
+      const center: Vec3 = [f.positions[3 * i], f.positions[3 * i + 1], f.positions[3 * i + 2]];
+      const radius = f.radii[i];
+      const distance = Math.max(0, Math.hypot(p[0] - center[0], p[1] - center[1], p[2] - center[2]) - radius);
+      return { center, radius, distance };
+    },
+  };
+
+  constructor(private readonly canvas: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
+    this.textures = new TextureCache(this.renderer.capabilities.getMaxAnisotropy());
+    this.textures.onPendingChange = (n) => this.onTexturesPending?.(n);
+    this.camera.up.set(0, 0, 1);
+    this.scene.add(new THREE.AmbientLight(0xffffff, 0.05), this.light);
+    // RenderPass draws into a half-float target, so the Sun's colour above 1 survives until the bloom
+    // threshold; OutputPass then applies ACES tone mapping and the sRGB conversion. The target is
+    // multisampled: the canvas's own antialiasing does not apply to off-screen passes.
+    this.composer = new EffectComposer(
+      this.renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }),
+    );
+    this.renderPass = new RenderPass(this.scene, this.camera);
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), BLOOM.strength, BLOOM.radius, BLOOM.threshold);
+    this.composer.addPass(this.renderPass);
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(this.outputPass);
+    this.sky = this.createSky();
+    this.scene.add(this.sky);
+    this.requestSky();
+    this.glowTexture = createGlowTexture();
+    this.debris = createDebris();
+    this.points = createPoints(this.glowTexture);
+    this.predictionLine = createPredictionLine();
+    this.impactMarker = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: this.glowTexture, color: IMPACT_MARKER_COLOR, depthTest: false, depthWrite: false, transparent: true,
+    }));
+    this.impactMarker.visible = false;
+    this.impactMarker.renderOrder = 2;
+    this.ghost = new THREE.Mesh(this.sphere, new THREE.MeshBasicMaterial({
+      transparent: true, opacity: GHOST_OPACITY, depthWrite: false,
+    }));
+    this.ghost.visible = false;
+    this.scene.add(this.debris, this.points, this.predictionLine, this.impactMarker, this.ghost, this.overlays.root);
+    // Overlay above the canvas. Its root lets the pointer through (styles.css); only the labels catch it.
+    this.labelRenderer.domElement.className = 'label-layer';
+    canvas.after(this.labelRenderer.domElement);
+    this.controller = new CameraController(canvas, {
+      onClick: (x, y) => this.pick(x, y, false),
+      onDoubleClick: (x, y) => this.pick(x, y, true),
+      onModeChange: (mode) => this.onCameraModeChange?.(mode),
+      keyTarget: window,
+      viewport: () => ({ fovY: THREE.MathUtils.degToRad(this.camera.fov), heightPx: this.canvas.clientHeight || 1 }),
+    });
+    this.resize();
+    // The canvas, not the window: its size can change without a window resize (layout, scrollbars).
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(canvas);
+    this.watchPixelRatio();
+  }
+
+  setBodies(bodies: BodyInfo[]): void {
+    this.clearBodies();
+    this.focusId = null;
+    this.controller.jumpTo(null, this.controller.distance);
+    this.requestSky();
+    this.clearFlashes();
+    this.setPrediction(null);
+    this.setGhost(null);
+    this.overlays.clear();
+    this.lastFrame = null;
+    for (const b of bodies) this.addBody(b);
+    this.pendingSince.clear(); // a scenario's bodies are in its first frame
+  }
+
+  /**
+   * Adds one body (created in the running simulation) with its visual, label and trail; the others are
+   * kept. Shown from the first frame that contains it. A known id is ignored.
+   */
+  addBody(b: BodyInfo): void {
+    if (this.infos.has(b.id)) return;
+    if (b.point) {
+      this.infos.set(b.id, b);
+      const c = new THREE.Color(b.color).multiplyScalar(POINT_GAIN);
+      this.pointColors.set(b.id, [c.r, c.g, c.b]);
+      return;
+    }
+    const visual = createBodyVisual(b, { sphere: this.sphere, textures: this.textures });
+    visual.group.visible = false;
+    this.scene.add(visual.group);
+    this.visuals.set(b.id, visual);
+    this.infos.set(b.id, b);
+    this.pendingSince.set(b.id, performance.now());
+    this.labels.set(b.id, this.createLabel(b, visual.group));
+    if (!b.star) {
+      const trail = new TrailLine(b.color);
+      this.scene.add(trail.line);
+      this.trails.set(b.id, trail);
+    }
+  }
+
+  /**
+   * After an undo or redo: `bodies` are the bodies that exist now. Ids not known yet are added (a body the
+   * view never saw); ids that come back reuse their visuals, and bodies that are gone hide as deleted ones
+   * do. Trails, flashes and the prediction start over, since the time jumped.
+   */
+  syncBodies(bodies: readonly BodyInfo[]): void {
+    for (const b of bodies) this.addBody(b);
+    this.clearTrails();
+    this.clearFlashes();
+    this.setPrediction(null);
+  }
+
+  /**
+   * One flash per merge, at its impact site, sized by log(energy); it fades over FLASH_MS of wall time
+   * (`now`, ms, the clock of `render`). At most FLASH_MAX at once: a new one replaces the oldest.
+   * If the focused body was absorbed, the focus moves to its survivor.
+   */
+  addCollisions(events: readonly CollisionInfo[], now: number): void {
+    for (const ev of events) {
+      // A free camera anchored on the absorbed body (or landed on it) stays with the survivor.
+      this.controller.reanchor(ev.absorbedId, ev.survivorId);
+      // The focused body was absorbed: follow the body that absorbed it (an automatic focus, like the
+      // fallback, which would otherwise pick the largest body left, often the star). Events arrive before
+      // the frame without the absorbed body; survivorId is the final survivor of a chain.
+      if (ev.absorbedId === this.focusId) this.focusOn(ev.survivorId, true);
+      const material = new THREE.SpriteMaterial({
+        map: this.glowTexture, color: FLASH_COLOR, blending: THREE.AdditiveBlending,
+        depthWrite: false, transparent: true,
+      });
+      const sprite = new THREE.Sprite(material);
+      sprite.renderOrder = 3;
+      sprite.visible = false;
+      this.scene.add(sprite);
+      const flash: Flash = {
+        sprite, start: now, sizePx: flashSizePx(ev.energy), survivorId: ev.survivorId,
+        normal: [ev.nx, ev.ny, ev.nz], site: [ev.x, ev.y, ev.z],
+      };
+      for (const old of addCapped(this.flashes, flash, FLASH_MAX)) this.disposeFlash(old);
+    }
+  }
+
+  /**
+   * Shows a predicted path: `points` (x, y, z per point, m) relative to body `refId` (absolute when null),
+   * dashed and cyan; with `impact`, a red marker at the last point. Null hides it. The line is drawn at the
+   * reference body's current position, so it stays attached to it while time runs.
+   */
+  setPrediction(p: { points: Float64Array; refId: number | null; impact: boolean } | null): void {
+    const line = this.predictionLine;
+    if (!p || p.points.length < 6) {
+      this.prediction = null;
+      line.visible = false;
+      this.impactMarker.visible = false;
+      return;
+    }
+    // A new geometry per path: disposing the old one frees its GPU buffers (replacing only the attribute
+    // would leak one buffer per prediction, ten a second while aiming).
+    line.geometry.dispose();
+    const geometry = new THREE.BufferGeometry();
+    const positions = new Float32Array(p.points);
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    line.geometry = geometry;
+    line.computeLineDistances();
+    const distances = geometry.getAttribute('lineDistance');
+    const dash = dashLength(distances.getX(distances.count - 1));
+    line.material.dashSize = dash;
+    line.material.gapSize = 0.6 * dash;
+    const n = positions.length;
+    this.impactMarker.userData.offset = [p.points[n - 3], p.points[n - 2], p.points[n - 1]];
+    this.prediction = { refId: p.refId, impact: p.impact };
+  }
+
+  /** Orbit trails around the star, around the focused body, or none. Changing it clears them. */
+  set trailFrame(frame: TrailFrame) {
+    if (frame === this.trailMode) return;
+    this.trailMode = frame;
+    this.clearTrails();
+  }
+
+  get trailFrame(): TrailFrame {
+    return this.trailMode;
+  }
+
+  set scaleMode(mode: ScaleMode) {
+    this.scale = mode;
+  }
+
+  get scaleMode(): ScaleMode {
+    return this.scale;
+  }
+
+  /** G: the polar grid around the locked body. */
+  set showGrid(on: boolean) {
+    this.overlays.showGrid = on;
+  }
+
+  /** H: habitable zones around the stars (needs `setOrbits` for the masses). */
+  set showHabitable(on: boolean) {
+    this.overlays.showHabitable = on;
+  }
+
+  /** O: osculating orbits (from `setOrbits`). */
+  set showOrbits(on: boolean) {
+    this.overlays.showOrbits = on;
+  }
+
+  /** The worker's latest `orbits` message. */
+  setOrbits(orbits: readonly OrbitInfo[]): void {
+    // No orbit lines for point bodies: hundreds of them would hide the galaxy.
+    this.overlays.setOrbits(orbits.filter((o) => !this.infos.get(o.id)?.point), this.infos);
+  }
+
+  /**
+   * F10: the next rendered frame, post-processing included, as a PNG data URL. It is read right after that
+   * frame is drawn, in the same task: the drawing buffer is not preserved, so it is only valid until then.
+   */
+  requestScreenshot(done: (dataUrl: string) => void): void {
+    this.screenshotDone = done;
+  }
+
+  /** Show or hide all body labels. */
+  set showLabels(on: boolean) {
+    this.labelsOn = on;
+    if (!on) for (const l of this.labels.values()) l.object.visible = false;
+  }
+
+  get showLabels(): boolean {
+    return this.labelsOn;
+  }
+
+  /** The camera's distance from the locked body (m), for a saved view. */
+  get viewDistance(): number {
+    return this.controller.distance;
+  }
+
+  /** Jump (no animation) to a focus and distance, for example after loading a scenario. */
+  setView(focusId: number, distance: number): void {
+    const changed = focusId !== this.focusId;
+    this.focusId = focusId;
+    this.controller.jumpTo(focusId, distance);
+    this.controller.minDistance = 1.5 * (this.infos.get(focusId)?.radius ?? 1);
+    // Zooming out stops at 20 times the scenario's view (but never below the Solar System's 1e15 m).
+    this.controller.maxDistance = Math.max(MAX_DISTANCE, 20 * distance);
+    if (changed) this.onFocusChange?.(focusId, false);
+  }
+
+  /**
+   * Lock the camera on a body and fly there: the look point blends onto it and the distance log-interpolates
+   * (from free or landed mode, starting at the camera's exact pose). `auto` marks a focus the view chose
+   * itself (the fallback, a merge), as reported to `onFocusChange`; in free or landed mode an automatic one
+   * only changes the body Esc returns to, without moving the camera.
+   */
+  focusOn(id: number, auto = false): void {
+    const info = this.infos.get(id);
+    if (!info) return;
+    const locked = this.controller.mode === 'locked';
+    if (id === this.focusId && (locked || auto)) return;
+    this.focusId = id;
+    if (auto && !locked) {
+      this.controller.setLockTarget(id);
+    } else {
+      this.controller.minDistance = 1.5 * info.radius;
+      this.controller.lockOn(id, FOCUS_DISTANCE_RADII * info.radius);
+    }
+    this.onFocusChange?.(id, auto);
+  }
+
+  get cameraMode(): CameraMode {
+    return this.controller.mode;
+  }
+
+  /** C: land on body `id`, or take off again when landed. False if there is nothing to land on. */
+  toggleLanding(id: number | null): boolean {
+    return this.controller.toggleLanding(id);
+  }
+
+  /** Esc: from free or landed mode, fly back to the locked body. False if the camera is locked already. */
+  returnToLocked(): boolean {
+    return this.controller.returnToLocked((id) => FOCUS_DISTANCE_RADII * (this.infos.get(id)?.radius ?? 1));
+  }
+
+  /** Camera rotation and click-to-focus by pointer (off while placing a body; the wheel always zooms). */
+  set pointerGestures(on: boolean) {
+    this.controller.pointerGestures = on;
+  }
+
+  /**
+   * Where the pointer at (clientX, clientY) meets the placement plane: the plane through body `refId`
+   * (the world origin when null) parallel to the ecliptic. Returns the point relative to that body (m,
+   * float64) and the metres per pixel there, or null if the ray misses the plane (parallel, behind the
+   * camera, beyond PLANE_MAX_DISTANCE camera distances) or the body is not in the last frame.
+   */
+  planePoint(clientX: number, clientY: number, refId: number | null): { point: Vec3; metresPerPx: number } | null {
+    const ref = this.refPosition(refId);
+    if (!ref) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    const nx = ((clientX - rect.left) / (rect.width || 1)) * 2 - 1;
+    const ny = 1 - ((clientY - rect.top) / (rect.height || 1)) * 2;
+    // The ray direction in camera space, rotated to world: no subtraction of large numbers, so it is exact
+    // even far from the origin.
+    const tanY = Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
+    const d = new THREE.Vector3(nx * tanY * this.camera.aspect, ny * tanY, -1).applyQuaternion(this.camera.quaternion);
+    const cam = this.camera.position;
+    const o = this.origin;
+    const from: Vec3 = [cam.x + o[0] - ref[0], cam.y + o[1] - ref[1], cam.z + o[2] - ref[2]];
+    const point = rayPlaneZ(from, [d.x, d.y, d.z], 0, PLANE_MAX_DISTANCE * this.controller.viewDistance);
+    if (!point) return null;
+    return { point, metresPerPx: this.metresPerPxAt(refId, point) ?? 1 };
+  }
+
+  /** Metres per screen pixel at `offset` from body `refId`, or null if that body is not in the last frame. */
+  metresPerPxAt(refId: number | null, offset: Vec3): number | null {
+    const ref = this.refPosition(refId);
+    if (!ref) return null;
+    const o = this.origin;
+    const cam = this.camera.position;
+    const distance = Math.hypot(ref[0] + offset[0] - o[0] - cam.x, ref[1] + offset[1] - o[1] - cam.y, ref[2] + offset[2] - o[2] - cam.z);
+    return worldPerPixel(distance, THREE.MathUtils.degToRad(this.camera.fov), this.canvas.clientHeight || 1);
+  }
+
+  /** True if body `id` is in the last rendered frame. */
+  hasBody(id: number): boolean {
+    return this.index.has(id);
+  }
+
+  /**
+   * Where a body placed from the keyboard goes, relative to body `refId`: DEFAULT_PLACEMENT_RADII drawn radii
+   * away (so it is visibly apart at any zoom, and at least that many real radii), on the placement plane,
+   * towards the camera. Null if the body is not in the last frame. Without a reference body, a tenth of the
+   * camera distance from the world origin.
+   */
+  defaultPlacement(refId: number | null): Vec3 | null {
+    const ref = this.refPosition(refId);
+    if (!ref) return null;
+    const cam = this.camera.position;
+    const o = this.origin;
+    const cameraRel: Vec3 = [cam.x + o[0] - ref[0], cam.y + o[1] - ref[1], cam.z + o[2] - ref[2]];
+    const group = refId === null ? undefined : this.visuals.get(refId)?.group;
+    const distance = group ? DEFAULT_PLACEMENT_RADII * group.scale.x : 0.1 * this.controller.viewDistance;
+    return defaultPlacementOffset(cameraRel, distance);
+  }
+
+  /** Shows a translucent body of `radius` (m) and `color` at `offset` from body `refId`; null hides it. */
+  setGhost(g: { refId: number | null; offset: Vec3; radius: number; color: string } | null): void {
+    this.ghostSpec = g && { refId: g.refId, offset: g.offset, radius: g.radius };
+    if (g) this.ghost.material.color.set(g.color);
+    else this.ghost.visible = false;
+  }
+
+  focusName(): string {
+    return this.focusId === null ? '' : (this.infos.get(this.focusId)?.name ?? '');
+  }
+
+  render(frame: RenderFrame, now: number): void {
+    const index = this.index;
+    index.clear();
+    for (let i = 0; i < frame.count; i++) index.set(frame.ids[i], i);
+    const p = frame.positions;
+    // From here on, the camera and the placement read this frame's positions.
+    this.lastFrame = frame;
+
+    for (const [id, since] of this.pendingSince) {
+      if (index.has(id) || now - since > PENDING_MS) this.pendingSince.delete(id);
+    }
+    // The focused body vanished (merged or removed): fly to the largest body left. A body just added is not
+    // in the frames yet: wait for it.
+    if (this.focusId !== null && !index.has(this.focusId) && !this.pendingSince.has(this.focusId)) {
+      const next = fallbackFocus(frame, (id) => this.infos.has(id) && !this.infos.get(id)?.point);
+      if (next !== null) this.focusOn(next, true);
+    }
+
+    // The floating origin: the locked body (or the flight's look point), else the camera itself.
+    this.controller.update(now, this.world);
+    const origin = this.controller.origin;
+    this.origin = origin;
+    this.controller.applyTo(this.camera);
+    this.camera.updateMatrixWorld();
+    this.useFineSphere(this.controller.landedId);
+    this.sky.position.copy(this.camera.position);
+
+    const fovY = THREE.MathUtils.degToRad(this.camera.fov);
+    const heightPx = this.canvas.clientHeight || 1;
+    for (const [id, { group }] of this.visuals) {
+      const i = index.get(id);
+      if (i === undefined) {
+        group.visible = false;
+        continue;
+      }
+      // float64 subtraction on the CPU: only the small relative offset reaches the GPU.
+      group.position.set(p[3 * i] - origin[0], p[3 * i + 1] - origin[1], p[3 * i + 2] - origin[2]);
+      const distance = group.position.distanceTo(this.camera.position);
+      const radius = frame.radii[i];
+      group.scale.setScalar(
+        this.scale === 'real' ? radius : displayRadius(radius, distance, fovY, heightPx, MIN_RADIUS_PX),
+      );
+      group.visible = true;
+      if (this.infos.get(id)?.star) this.light.position.copy(group.position);
+    }
+    // Second pass, once the star is placed: spin, and the sun direction in view space for the shaders.
+    const sunDir = this.sunDir;
+    for (const visual of this.visuals.values()) {
+      if (!visual.group.visible) continue;
+      sunDir.subVectors(this.light.position, visual.group.position).transformDirection(this.camera.matrixWorldInverse);
+      visual.update(frame.time, sunDir);
+    }
+    this.updateTrails(frame, origin);
+    this.updateDebris(frame, origin);
+    this.updatePoints(frame, origin);
+    this.updateFlashes(origin, now, fovY, heightPx);
+    this.updatePrediction(frame, origin, fovY, heightPx);
+    this.updateGhost(origin, fovY, heightPx);
+    this.overlays.update({
+      position: (id) => this.refPosition(id), infos: this.infos, ids: index.keys(), origin,
+      camera: this.camera.position, centerId: this.focusId,
+    });
+    this.composer.render();
+    if (this.screenshotDone) {
+      const done = this.screenshotDone;
+      this.screenshotDone = null;
+      done(this.canvas.toDataURL('image/png'));
+    }
+    this.updateLabels();
+    this.labelRenderer.render(this.scene, this.camera);
+  }
+
+  /** Matches the drawing buffer to the canvas's CSS size and the current device pixel ratio (capped at 2). */
+  resize(): void {
+    const width = this.canvas.clientWidth || 1;
+    const height = this.canvas.clientHeight || 1;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(width, height, false);
+    this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer.setSize(width, height);
+    this.labelRenderer.setSize(width, height);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+  }
+
+  dispose(): void {
+    this.onFocusChange = null;
+    this.onBodyClick = null;
+    this.onEmptyClick = null;
+    this.onCameraModeChange = null;
+    this.onTexturesPending = null;
+    this.resizeObserver.disconnect();
+    this.dprQuery?.removeEventListener('change', this.onPixelRatioChange);
+    this.dprQuery = null;
+    this.controller.dispose();
+    this.clearBodies();
+    this.clearFlashes();
+    this.overlays.dispose();
+    this.debris.geometry.dispose();
+    this.debris.material.dispose();
+    this.points.geometry.dispose();
+    this.points.material.dispose();
+    this.predictionLine.geometry.dispose();
+    this.predictionLine.material.dispose();
+    this.impactMarker.material.dispose();
+    this.ghost.material.dispose();
+    this.glowTexture.dispose();
+    this.sphere.dispose();
+    this.fineSphere.dispose();
+    this.sky.geometry.dispose();
+    this.sky.material.dispose();
+    this.textures.dispose();
+    this.renderPass.dispose();
+    this.bloomPass.dispose();
+    this.outputPass.dispose();
+    this.composer.dispose();
+    this.labelRenderer.domElement.remove();
+    // No forceContextLoss(): React StrictMode unmounts and remounts the effect on the same canvas, and the
+    // new renderer gets the same WebGL context back from getContext(). A lost context would stay lost.
+    this.renderer.dispose();
+  }
+
+  /**
+   * A `(resolution: Xdppx)` query only reports leaving the current ratio, so it is re-armed for the new one
+   * on every change. The canvas's CSS size may stay the same (the ResizeObserver then stays quiet).
+   */
+  private watchPixelRatio(): void {
+    this.dprQuery?.removeEventListener('change', this.onPixelRatioChange);
+    this.dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    this.dprQuery.addEventListener('change', this.onPixelRatioChange);
+  }
+
+  private readonly onPixelRatioChange = (): void => {
+    this.resize();
+    this.watchPixelRatio();
+  };
+
+  /**
+   * Milky Way panorama on a large inverted sphere that follows the camera: drawn first (renderOrder −1)
+   * without depth test or write, so every body draws over it. Not `scene.background`: three turns an
+   * equirectangular background into a cube render target (4096² per face for an 8k panorama, ≈ 0.5 GB).
+   * 4k (≈ 43 MB with mipmaps) where the GPU takes it, else 2k. See `sky.ts` for the frame (galactic) and
+   * the rotation into the ecliptic world. Black until the texture arrives (`requestSky`).
+   */
+  private createSky(): THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial> {
+    const material = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(SKY_INTENSITY, SKY_INTENSITY, SKY_INTENSITY), // linear: backgroundIntensity
+      side: THREE.BackSide,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: true,
+      visible: false,
+    });
+    const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), material);
+    sky.scale.setScalar(SKY_RADIUS);
+    sky.renderOrder = -1;
+    sky.frustumCulled = false;
+    const r = skyRotation();
+    const m = new THREE.Matrix4().set(r[0], r[1], r[2], 0, r[3], r[4], r[5], 0, r[6], r[7], r[8], 0, 0, 0, 0, 1);
+    sky.quaternion.setFromRotationMatrix(m);
+    return sky;
+  }
+
+  /**
+   * Requests the sky panorama unless it is already shown. Called from the constructor and again from
+   * `setBodies`, so a failed load (the cache forgets failures) is retried with the next scenario. A request
+   * still in flight just gains a second listener, which sets the same texture.
+   */
+  private requestSky(): void {
+    const material = this.sky.material;
+    if (material.map) return;
+    const file = this.renderer.capabilities.maxTextureSize >= 4096 ? '4k_stars_milky_way.jpg' : '2k_stars_milky_way.jpg';
+    this.textures.request(file, (texture) => {
+      material.map = texture;
+      material.visible = true;
+      material.needsUpdate = true;
+    });
+  }
+
+  /**
+   * Samples each trail relative to the reference body (the largest star, or the focus) and places it. The
+   * reference's own trail and those of bodies missing from the frame are hidden.
+   */
+  private updateTrails(frame: RenderFrame, origin: Vec3): void {
+    const refId = this.trailMode === 'off' ? null : this.trailMode === 'focus' ? this.focusId : this.largestStar();
+    if (refId !== this.trailRefId) {
+      this.clearTrails();
+      this.trailRefId = refId;
+    }
+    const ri = refId === null ? undefined : this.index.get(refId);
+    for (const [id, trail] of this.trails) {
+      const bi = this.index.get(id);
+      if (ri === undefined || bi === undefined || id === refId) trail.line.visible = false;
+      else trail.update(frame.positions, bi, frame.positions, ri, origin);
+    }
+  }
+
+  /** Uploads the debris positions, relative to the origin, into the point cloud. */
+  private updateDebris(frame: RenderFrame, origin: Vec3): void {
+    const { buffer, count } = packDebris(frame, origin, this.debrisBuffer);
+    let geometry = this.debris.geometry;
+    if (buffer !== this.debrisBuffer) {
+      // Grown (by doubling, so rarely): a new geometry, so the old GPU buffer is freed.
+      this.debrisBuffer = buffer;
+      geometry.dispose();
+      geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(buffer, 3).setUsage(THREE.DynamicDrawUsage));
+      this.debris.geometry = geometry;
+    }
+    geometry.setDrawRange(0, count);
+    this.debris.visible = count > 0;
+    if (count > 0) {
+      const attr = geometry.getAttribute('position') as THREE.BufferAttribute;
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(0, 3 * count);
+      attr.needsUpdate = true;
+    }
+  }
+
+  /** Uploads the point bodies' positions relative to the origin (and their colours when the set changed). */
+  private updatePoints(frame: RenderFrame, origin: Vec3): void {
+    if (this.pointColors.size === 0) {
+      this.points.visible = false;
+      return;
+    }
+    const cloud = this.pointCloud;
+    const { grown, colorsChanged } = packPointBodies(frame, (id) => this.pointColors.get(id), origin, cloud);
+    let geometry = this.points.geometry;
+    if (grown) {
+      geometry.dispose();
+      geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(cloud.positions, 3).setUsage(THREE.DynamicDrawUsage));
+      geometry.setAttribute('color', new THREE.BufferAttribute(cloud.colors, 3));
+      this.points.geometry = geometry;
+    }
+    geometry.setDrawRange(0, cloud.count);
+    this.points.visible = cloud.count > 0;
+    if (cloud.count === 0) return;
+    const position = geometry.getAttribute('position') as THREE.BufferAttribute;
+    position.clearUpdateRanges();
+    position.addUpdateRange(0, 3 * cloud.count);
+    position.needsUpdate = true;
+    if (colorsChanged && !grown) {
+      const color = geometry.getAttribute('color') as THREE.BufferAttribute;
+      color.clearUpdateRanges();
+      color.addUpdateRange(0, 3 * cloud.count);
+      color.needsUpdate = true;
+    }
+  }
+
+  /**
+   * Places, sizes and fades the flashes; removes the finished ones. A flash sits on the survivor's drawn
+   * surface along the impact normal (so it follows the body), or at the impact site once the survivor is gone.
+   */
+  private updateFlashes(origin: Vec3, now: number, fovY: number, heightPx: number): void {
+    for (let k = this.flashes.length - 1; k >= 0; k--) {
+      const f = this.flashes[k];
+      const age = now - f.start;
+      if (age >= FLASH_MS) {
+        this.disposeFlash(f);
+        this.flashes.splice(k, 1);
+        continue;
+      }
+      const group = this.index.has(f.survivorId) ? this.visuals.get(f.survivorId)?.group : undefined;
+      const pos = f.sprite.position;
+      if (group?.visible) {
+        const r = group.scale.x;
+        pos.set(group.position.x + f.normal[0] * r, group.position.y + f.normal[1] * r, group.position.z + f.normal[2] * r);
+        // Depth-tested, and pulled one drawn radius towards the camera: then the body never covers a flash on
+        // its near side or at its limb, while one on the far side sits at the centre's depth and only its
+        // glow around the limb shows, as if from behind.
+        const toCamera = this.flashOffset.subVectors(this.camera.position, pos);
+        const d = toCamera.length();
+        if (d > 0) pos.addScaledVector(toCamera, Math.min(r, 0.5 * d) / d);
+      } else {
+        pos.set(f.site[0] - origin[0], f.site[1] - origin[1], f.site[2] - origin[2]);
+      }
+      const size = f.sizePx * flashGrowth(age) * worldPerPixel(pos.distanceTo(this.camera.position), fovY, heightPx);
+      f.sprite.scale.set(size, size, 1);
+      f.sprite.material.opacity = flashAlpha(age);
+      f.sprite.visible = true;
+    }
+  }
+
+  /** Places the prediction line (and the impact marker) at its reference body; hidden if that body is gone. */
+  private updatePrediction(frame: RenderFrame, origin: Vec3, fovY: number, heightPx: number): void {
+    const p = this.prediction;
+    const line = this.predictionLine;
+    const marker = this.impactMarker;
+    if (!p) return;
+    let ref: Vec3 = [0, 0, 0];
+    if (p.refId !== null) {
+      const ri = this.index.get(p.refId);
+      if (ri === undefined) {
+        line.visible = false;
+        marker.visible = false;
+        return;
+      }
+      ref = [frame.positions[3 * ri], frame.positions[3 * ri + 1], frame.positions[3 * ri + 2]];
+    }
+    line.position.set(ref[0] - origin[0], ref[1] - origin[1], ref[2] - origin[2]);
+    line.visible = true;
+    marker.visible = p.impact;
+    if (p.impact) {
+      const o = marker.userData.offset as Vec3;
+      marker.position.set(line.position.x + o[0], line.position.y + o[1], line.position.z + o[2]);
+      const size = IMPACT_MARKER_PX * worldPerPixel(marker.position.distanceTo(this.camera.position), fovY, heightPx);
+      marker.scale.set(size, size, 1);
+    }
+  }
+
+  /** Places the ghost at its reference body plus the offset, at the displayed radius. */
+  private updateGhost(origin: Vec3, fovY: number, heightPx: number): void {
+    const g = this.ghostSpec;
+    const ref = g ? this.refPosition(g.refId) : null;
+    if (!g || !ref) {
+      this.ghost.visible = false;
+      return;
+    }
+    this.ghost.position.set(ref[0] + g.offset[0] - origin[0], ref[1] + g.offset[1] - origin[1], ref[2] + g.offset[2] - origin[2]);
+    const distance = this.ghost.position.distanceTo(this.camera.position);
+    this.ghost.scale.setScalar(
+      this.scale === 'real' ? g.radius : displayRadius(g.radius, distance, fovY, heightPx, MIN_RADIUS_PX),
+    );
+    this.ghost.visible = true;
+  }
+
+  /** World position (m) of body `refId` in the last rendered frame; the world origin for null; null if absent. */
+  private refPosition(refId: number | null): Vec3 | null {
+    if (refId === null) return [0, 0, 0];
+    const f = this.lastFrame;
+    const i = this.index.get(refId);
+    if (!f || i === undefined) return null;
+    return [f.positions[3 * i], f.positions[3 * i + 1], f.positions[3 * i + 2]];
+  }
+
+  private disposeFlash(f: Flash): void {
+    this.scene.remove(f.sprite);
+    f.sprite.material.dispose();
+  }
+
+  private clearFlashes(): void {
+    for (const f of this.flashes) this.disposeFlash(f);
+    this.flashes.length = 0;
+  }
+
+  /** The star with the largest radius in this frame, else the largest body; null for an empty frame. */
+  private largestStar(): number | null {
+    let best: BodyInfo | null = null;
+    for (const id of this.index.keys()) {
+      const info = this.infos.get(id);
+      if (!info || info.point) continue;
+      if (!best || (info.star && !best.star) || (info.star === best.star && info.radius > best.radius)) best = info;
+    }
+    return best?.id ?? null;
+  }
+
+  private clearTrails(): void {
+    for (const trail of this.trails.values()) trail.clear();
+  }
+
+  private createLabel(info: BodyInfo, group: THREE.Group): Label {
+    const text = document.createElement('div');
+    text.className = 'body-label';
+    text.textContent = info.name;
+    text.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onBodyClick?.(info.id, false);
+    });
+    text.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      this.onBodyClick?.(info.id, true);
+    });
+    const wrapper = document.createElement('div');
+    wrapper.appendChild(text);
+    const object = new CSS2DObject(wrapper);
+    object.center.set(0, 1); // the anchor (the body's centre) is the wrapper's bottom-left corner
+    object.visible = false;
+    group.add(object);
+    return {
+      object, text, transform: '',
+      width: LABEL_CHAR_PX * info.name.length, height: LABEL_HEIGHT_PX, measured: false,
+    };
+  }
+
+  /**
+   * Declutters the labels of the bodies in front of the camera (larger radius wins, the focused body always)
+   * and moves each kept label just outside its body's drawn disc.
+   */
+  private updateLabels(): void {
+    if (!this.labelsOn) return;
+    const width = this.canvas.clientWidth || 1;
+    const height = this.canvas.clientHeight || 1;
+    const projected = this.projectBodies(width, height);
+    const maxOffset = LABEL_MAX_OFFSET * Math.min(width, height);
+    const candidates: LabelCandidate[] = [];
+    for (const p of projected) {
+      const label = this.labels.get(p.id);
+      if (!label) continue;
+      // Shown last frame, so laid out: one layout read per label, ever.
+      if (!label.measured && label.object.visible && label.text.offsetWidth > 0) {
+        label.width = label.text.offsetWidth;
+        label.height = label.text.offsetHeight;
+        label.measured = true;
+      }
+      const d = labelOffsetPx(p.radiusPx, maxOffset);
+      candidates.push({
+        id: p.id,
+        x: p.sx + d,
+        y: p.sy - d,
+        width: label.width,
+        height: label.height,
+        priority: p.id === this.focusId ? Infinity : (this.infos.get(p.id)?.radius ?? 0),
+      });
+    }
+    const kept = declutter(candidates, LABEL_MIN_DIST_PX, LABEL_BOX_GAP_PX);
+    for (const l of this.labels.values()) l.object.visible = false;
+    for (const p of projected) {
+      const label = this.labels.get(p.id);
+      if (!label || !kept.has(p.id)) continue;
+      label.object.visible = true;
+      const d = labelOffsetPx(p.radiusPx, maxOffset);
+      const transform = `translate(${d.toFixed(1)}px, ${(-d).toFixed(1)}px)`;
+      if (transform !== label.transform) {
+        label.text.style.transform = transform;
+        label.transform = transform;
+      }
+    }
+  }
+
+  /** Visible bodies in front of the camera, projected to CSS pixels of a `width` × `height` canvas. */
+  private projectBodies(width: number, height: number): Projected[] {
+    const fovY = THREE.MathUtils.degToRad(this.camera.fov);
+    const out: Projected[] = [];
+    const v = new THREE.Vector3();
+    for (const [id, { group }] of this.visuals) {
+      if (!group.visible) continue;
+      v.copy(group.position).project(this.camera);
+      if (v.z < -1 || v.z > 1) continue; // behind the camera or beyond the far plane
+      const distance = group.position.distanceTo(this.camera.position);
+      out.push({
+        id,
+        sx: ((v.x + 1) / 2) * width,
+        sy: ((1 - v.y) / 2) * height,
+        radiusPx: group.scale.x / worldPerPixel(distance, fovY, height),
+        depth: v.z,
+      });
+    }
+    return out;
+  }
+
+  private clearBodies(): void {
+    // A CSS2DObject takes its element out of the overlay when it is removed from its parent.
+    for (const label of this.labels.values()) label.object.removeFromParent();
+    this.labels.clear();
+    for (const visual of this.visuals.values()) {
+      this.scene.remove(visual.group);
+      visual.dispose();
+    }
+    this.visuals.clear();
+    for (const trail of this.trails.values()) {
+      this.scene.remove(trail.line);
+      trail.dispose();
+    }
+    this.trails.clear();
+    this.trailRefId = null;
+    this.fineId = null;
+    this.infos.clear();
+    this.pointColors.clear();
+    resetPointCloud(this.pointCloud);
+  }
+
+  /**
+   * Picks in screen space rather than by ray casting: bodies are often only a few pixels across, so each
+   * visible body's centre is projected to pixels and the nearest one within reach (its drawn radius, or
+   * MIN_PICK_RADIUS_PX for tiny dots) wins.
+   */
+  private pick(clientX: number, clientY: number, double: boolean): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const candidates: PickCandidate[] = this.projectBodies(rect.width || 1, rect.height || 1);
+    const id = pickBody(candidates, clientX - rect.left, clientY - rect.top);
+    if (id !== null) this.onBodyClick?.(id, double);
+    else if (!double) this.onEmptyClick?.();
+  }
+
+  /** Draws body `id` (the one landed on) with the fine sphere and every other body with the shared one. */
+  private useFineSphere(id: number | null): void {
+    if (id === this.fineId) return;
+    this.setSphere(this.fineId, this.sphere);
+    this.setSphere(id, this.fineSphere);
+    this.fineId = id;
+  }
+
+  private setSphere(id: number | null, geometry: THREE.SphereGeometry): void {
+    const group = id === null ? undefined : this.visuals.get(id)?.group;
+    group?.traverse((o) => {
+      if (o instanceof THREE.Mesh && (o.geometry === this.sphere || o.geometry === this.fineSphere)) o.geometry = geometry;
+    });
+  }
+}
+
+/** A white radial gradient (opaque centre, transparent edge) for the flashes and the impact marker. */
+function createGlowTexture(): THREE.Texture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.25, 'rgba(255,255,255,0.8)');
+    g.addColorStop(0.6, 'rgba(255,255,255,0.2)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.NoColorSpace;
+  return texture;
+}
+
+function createDebris(): THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial> {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
+  const points = new THREE.Points(
+    geometry,
+    new THREE.PointsMaterial({ color: DEBRIS_COLOR, size: DEBRIS_SIZE_PX, sizeAttenuation: false }),
+  );
+  points.frustumCulled = false; // its bounding sphere is never recomputed
+  points.visible = false;
+  return points;
+}
+
+/**
+ * The point bodies: soft round sprites (the glow texture) with per-point colours, a fixed size in pixels,
+ * added together where they overlap, so a dense centre glows.
+ */
+function createPoints(sprite: THREE.Texture): THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial> {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(0), 3));
+  const points = new THREE.Points(
+    geometry,
+    new THREE.PointsMaterial({
+      size: POINT_SIZE_PX, sizeAttenuation: false, vertexColors: true, map: sprite, transparent: true,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+    }),
+  );
+  points.frustumCulled = false; // its bounding sphere is never recomputed
+  points.visible = false;
+  return points;
+}
+
+function createPredictionLine(): THREE.Line<THREE.BufferGeometry, THREE.LineDashedMaterial> {
+  const line = new THREE.Line(
+    new THREE.BufferGeometry(),
+    new THREE.LineDashedMaterial({ color: PREDICTION_COLOR, transparent: true, opacity: 0.85, depthWrite: false }),
+  );
+  line.frustumCulled = false;
+  line.visible = false;
+  line.renderOrder = 1;
+  return line;
+}
