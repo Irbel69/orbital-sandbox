@@ -26,6 +26,8 @@ describe('keyAction', () => {
     expect(key('F10')).toBe('screenshot');
     expect(key('F1')).toBe('help');
     expect(key('?')).toBe('help');
+    expect(key('b')).toBe('rewind');
+    expect(key('B')).toBe('rewind');
     expect(key('x')).toBeNull();
     expect(key('Enter')).toBeNull();
     expect(key('Backspace')).toBe('delete');

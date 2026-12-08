@@ -6,18 +6,18 @@ import {
 } from './warp';
 
 describe('warp slider', () => {
-  it('spans 1 s/s to 10 yr/s on a log10 scale', () => {
+  it('spans 1 s/s to 10 Myr/s on a log10 scale', () => {
     expect(WARP_MIN).toBe(1);
-    expect(WARP_MAX).toBe(10 * YEAR);
+    expect(WARP_MAX).toBe(1e7 * YEAR);
     expect(SLIDER_MIN).toBe(0);
-    expect(SLIDER_MAX).toBeCloseTo(Math.log10(10 * YEAR), 12);
+    expect(SLIDER_MAX).toBeCloseTo(Math.log10(1e7 * YEAR), 12);
     expect(warpToSlider(1)).toBe(0);
     expect(warpToSlider(1000)).toBeCloseTo(3, 12);
   });
 
   it('clamps out-of-range warps and slider values', () => {
     expect(warpToSlider(0)).toBe(SLIDER_MIN);
-    expect(warpToSlider(1e12)).toBe(SLIDER_MAX);
+    expect(warpToSlider(1e16)).toBe(SLIDER_MAX);
     expect(warpToSlider(NaN)).toBe(SLIDER_MIN);
     expect(sliderToWarp(-1)).toBe(WARP_MIN);
     expect(sliderToWarp(99)).toBe(WARP_MAX);

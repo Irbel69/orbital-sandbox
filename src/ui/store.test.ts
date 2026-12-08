@@ -33,10 +33,10 @@ describe('sim store', () => {
     const store = createSimStore();
     store.getState().setWarp(DAY * 1.02);
     expect(store.getState().warp).toBe(DAY);
-    store.getState().setWarp(1e12);
-    expect(store.getState().warp).toBe(10 * YEAR);
+    store.getState().setWarp(1e16);
+    expect(store.getState().warp).toBe(1e7 * YEAR);
     store.getState().stepWarp(-1);
-    expect(store.getState().warp).toBe(YEAR);
+    expect(store.getState().warp).toBe(1e6 * YEAR);
   });
 
   it('smooths the achieved warp and restarts it on warp, pause and idle samples', () => {
@@ -315,6 +315,13 @@ describe('sim store', () => {
     store.getState().setPaused(false);
     expect(store.getState().paused).toBe(false);
     expect(store.getState().rewind).toEqual([]);
+    expect(store.getState().scenario).toBeNull();
+    store.getState().setScenario('small-galaxy');
+    expect(store.getState().scenario).toBe('small-galaxy');
+    store.getState().setLinkError('bad link');
+    expect(store.getState().linkError).toBe('bad link');
+    store.getState().setLinkError(null);
+    expect(store.getState().linkError).toBeNull();
     store.getState().setRewind([{ index: 1, time: 0 }, { index: 2, time: 5 }]);
     expect(store.getState().rewind).toEqual([{ index: 1, time: 0 }, { index: 2, time: 5 }]);
   });

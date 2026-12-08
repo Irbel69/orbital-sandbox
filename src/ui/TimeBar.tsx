@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { formatDate, formatWarp } from './format';
 import { simStore, useSim } from './store';
 import { isLimited, SLIDER_MAX, SLIDER_MIN, sliderToWarp, warpToSlider } from './warp';
@@ -17,12 +17,69 @@ function onSliderKey(e: KeyboardEvent<HTMLInputElement>) {
   stepWarp(dir);
 }
 
-/** Play/pause, the log warp slider with rung stepping, the warp and achieved readout, the date and focus. */
-export function TimeBar() {
+/**
+ * The rewind scrubber over the worker's snapshots: dragging (or arrow keys) only picks one and shows its
+ * date; releasing sends `onRewind` with the entry's id. At rest it sits at the newest snapshot.
+ */
+function RewindScrubber({ onRewind, onPreview }: {
+  onRewind: (index: number) => void;
+  /** The picked entry's time while dragging (shown in place of the date, so nothing moves), else null. */
+  onPreview: (time: number | null) => void;
+}) {
+  const entries = useSim((s) => s.rewind);
+  /** The entry picked while dragging (its stable id), or null at rest. */
+  const [picked, setPicked] = useState<number | null>(null);
+  const at = picked === null ? -1 : entries.findIndex((e) => e.index === picked);
+  const pos = at < 0 ? entries.length - 1 : at;
+  const disabled = entries.length < 2;
+  // The native `change` event fires on release (and per key step), unlike React's onChange (every `input`).
+  // The handler reads refs: the pick is set in the input handler, before `change` fires.
+  const ref = useRef<HTMLInputElement>(null);
+  const pickedRef = useRef<number | null>(null);
+  const latest = useRef({ entries, onRewind });
+  useLayoutEffect(() => {
+    latest.current = { entries, onRewind };
+  });
+  useEffect(() => onPreview(picked !== null && at >= 0 ? entries[at].time : null), [picked, at, entries, onPreview]);
+  useEffect(() => {
+    const input = ref.current;
+    const onCommit = () => {
+      const { entries: list, onRewind: rewind } = latest.current;
+      const id = pickedRef.current;
+      const k = list.findIndex((e) => e.index === id);
+      if (id !== null && k >= 0 && k < list.length - 1) rewind(id);
+      pickedRef.current = null;
+      setPicked(null);
+    };
+    input?.addEventListener('change', onCommit);
+    return () => input?.removeEventListener('change', onCommit);
+  }, []);
+  const pick = (id: number | null) => {
+    pickedRef.current = id;
+    setPicked(id);
+  };
+  const label = disabled ? 'Rewind: no earlier snapshot yet' : `Rewind to ${formatDate(entries[pos].time)}`;
+  return (
+    <>
+      <span className="timebar-rewind-icon" aria-hidden="true">⟲</span>
+      <input
+        ref={ref} type="range" className="timebar-rewind" min={0} max={Math.max(0, entries.length - 1)} step={1} value={Math.max(0, pos)}
+        disabled={disabled} aria-label="Rewind" aria-valuetext={label}
+        title={disabled ? label : 'Drag back and release to rewind (B: one step back)'}
+        onChange={(e) => pick(entries[Number(e.target.value)]?.index ?? null)}
+        onBlur={() => pick(null)}
+      />
+    </>
+  );
+}
+
+/** Play/pause, the log warp slider with rung stepping, the warp and achieved readout, rewind, the date and focus. */
+export function TimeBar({ onRewind }: { onRewind: (index: number) => void }) {
   const warp = useSim((s) => s.warp);
   const paused = useSim((s) => s.paused);
   const achieved = useSim((s) => s.achievedWarp);
   const time = useSim((s) => s.time);
+  const [preview, setPreview] = useState<number | null>(null);
   const focusName = useSim((s) => (s.lockedId === null ? '' : (s.bodies.get(s.lockedId)?.name ?? '')));
   const limited = isLimited(warp, achieved, paused);
   const warpText = formatWarp(warp);
@@ -49,7 +106,9 @@ export function TimeBar() {
         </span>
       )}
       <span className="timebar-sep" aria-hidden="true" />
-      <span className="timebar-date">{formatDate(time)}</span>
+      <RewindScrubber onRewind={onRewind} onPreview={setPreview} />
+      <span className="timebar-sep" aria-hidden="true" />
+      <span className={`timebar-date${preview === null ? '' : ' is-preview'}`}>{formatDate(preview ?? time)}</span>
       {focusName && <span className="timebar-focus">focus: {focusName}</span>}
     </div>
   );

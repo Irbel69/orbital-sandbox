@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SceneView } from './render/SceneView';
+import { catalogEntry } from './scenarios/catalog';
+import type { ScenarioId } from './scenarios/types';
 import { SimClient } from './sim/client';
 import type { FrameSnapshot } from './sim/protocol';
+import type { SceneDoc } from './sim/sceneDoc';
 import { BodyTree } from './ui/BodyTree';
 import { Hud } from './ui/Hud';
 import { Inspector, type BodyEdit } from './ui/Inspector';
 import { Palette } from './ui/Palette';
+import { ScenarioMenu } from './ui/ScenarioMenu';
+import { SceneMenu, type SceneActions } from './ui/SceneMenu';
+import { previousRewindEntry, sceneFromHash } from './ui/sceneIO';
 import { Help } from './ui/Help';
 import { editAction, keyAction, templateHotkey, type KeyAction } from './ui/keys';
 import { templateForHotkey } from './ui/placement';
@@ -15,6 +21,17 @@ import { TimeBar } from './ui/TimeBar';
 import { Toast } from './ui/Toast';
 
 const HUD_REFRESH_MS = 250;
+
+/**
+ * A scene from the page's `#scene=` link, read once when the app starts (not in an effect, which StrictMode
+ * runs twice). The hash is then cleared, so the address bar does not keep showing a scene that is no longer
+ * the one on screen.
+ */
+const START_LINK = (() => {
+  const link = sceneFromHash(window.location.hash);
+  if (link) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  return link;
+})();
 const NO_WEBGL = 'WebGL is not available in this browser.';
 
 /** three.js needs WebGL 2. Probed once, on a throwaway canvas, before the scene is built. */
@@ -57,7 +74,9 @@ function frameHas(frame: FrameSnapshot | null, id: number): boolean {
   return frame !== null && frame.ids.includes(id);
 }
 
-const KEY_HANDLERS: Record<Exclude<KeyAction, 'land' | 'cancel' | 'delete' | 'hideUi' | 'screenshot'>, (s: SimState) => void> = {
+const KEY_HANDLERS: Record<
+  Exclude<KeyAction, 'land' | 'cancel' | 'delete' | 'hideUi' | 'screenshot' | 'rewind'>, (s: SimState) => void
+> = {
   pause: (s) => s.togglePause(),
   slower: (s) => s.stepWarp(-1),
   faster: (s) => s.stepWarp(1),
@@ -82,6 +101,7 @@ export function App() {
   const viewRef = useRef<SceneView | null>(null);
   const [webgl] = useState(hasWebGL2);
   const storeError = useSim((s) => s.error);
+  const linkError = useSim((s) => s.linkError);
   const uiHidden = useSim((s) => s.uiHidden);
   const error = webgl ? storeError : NO_WEBGL;
 
@@ -128,6 +148,7 @@ export function App() {
       // so no flight starts.
       view.setView(msg.initialFocusId, msg.initialDistance);
       store.getState().loaded(msg.bodies, msg.initialFocusId);
+      store.getState().setScenario(msg.scenario);
       // `load` cleared the worker's selection, and a select sent before it got no reply.
       client.send({ type: 'select', id: store.getState().selectedId });
     };
@@ -204,8 +225,16 @@ export function App() {
       if (s.lockRequest !== prev.lockRequest && s.lockedId !== null) view.focusOn(s.lockedId);
     });
 
+    if (START_LINK && 'doc' in START_LINK) {
+      client.send({ type: 'loadDoc', doc: START_LINK.doc });
+      store.getState().setWarp(catalogEntry(START_LINK.doc.scenario).defaultWarp);
+    } else if (START_LINK) {
+      // Nothing loads until the user chooses the default scenario on the error overlay.
+      store.getState().setLinkError(START_LINK.error);
+    } else {
+      client.send({ type: 'load', scenario: 'solar-system' });
+    }
     const initial = store.getState();
-    client.send({ type: 'load', scenario: 'solar-system' });
     client.send({ type: 'setWarp', warp: initial.warp });
     client.send({ type: 'setPaused', paused: initial.paused });
     client.send({ type: 'setHidden', hidden: document.hidden });
@@ -288,7 +317,12 @@ export function App() {
         return;
       }
       if (action === 'help' || action === 'screenshot') e.preventDefault(); // the browser's help, its menu bar
-      if (action === 'screenshot') {
+      if (action === 'rewind') {
+        // B: back to the newest snapshot before the current time (and pause); Ctrl+Z undoes it.
+        const entry = previousRewindEntry(s.rewind, s.time);
+        if (entry) clientRef.current?.send({ type: 'rewindTo', index: entry.index });
+        else s.showToast('Nothing to rewind to yet');
+      } else if (action === 'screenshot') {
         viewRef.current?.requestScreenshot((url) => download(url, screenshotName()));
       } else if (action === 'land') {
         // While placing, C commits a circular orbit; otherwise it lands on (or takes off from) the selection.
@@ -317,23 +351,52 @@ export function App() {
   // The inspector validates every value before it calls these (the worker stops on an invalid one).
   const onEdit = useCallback((id: number, edit: BodyEdit) => clientRef.current?.send({ type: 'setBody', id, ...edit }), []);
   const onDelete = useCallback((id: number) => clientRef.current?.send({ type: 'removeBody', id }), []);
+  const onRewind = useCallback((index: number) => clientRef.current?.send({ type: 'rewindTo', index }), []);
+  /** Loads a scenario with its default warp. */
+  const onLoadScenario = useCallback((id: ScenarioId) => {
+    const s = simStore.getState();
+    s.setLinkError(null);
+    s.setWarp(catalogEntry(id).defaultWarp);
+    clientRef.current?.send({ type: 'load', scenario: id });
+  }, []);
+  const [sceneActions] = useState<SceneActions>(() => ({
+    current: () => {
+      const client = clientRef.current;
+      const view = viewRef.current;
+      if (!client || !view) return Promise.reject(new Error('The simulation is not running.'));
+      const s = simStore.getState();
+      const focus = s.lockedId === null ? undefined : s.bodies.get(s.lockedId)?.name;
+      return client.requestDoc({ ...(focus ? { focus } : {}), distance: view.viewDistance });
+    },
+    load: (doc: SceneDoc) => {
+      simStore.getState().setWarp(catalogEntry(doc.scenario).defaultWarp);
+      clientRef.current?.send({ type: 'loadDoc', doc });
+    },
+  }));
 
   return (
     <>
       {/* tabIndex -1: focus can be moved here (inspector closed, body deleted) without a Tab stop. */}
       <canvas ref={canvasRef} className="viewport" tabIndex={-1} />
       <div className="hud" hidden={uiHidden}>
-        <Hud />
+        <Hud menus={<><ScenarioMenu onLoad={onLoadScenario} /><SceneMenu actions={sceneActions} /></>} />
         <BodyTree />
         <Inspector onEdit={onEdit} onDelete={onDelete} />
         <Palette />
-        <TimeBar />
+        <TimeBar onRewind={onRewind} />
         <Toast />
       </div>
       <Help />
       {error && (
         <div className="error-overlay" role="alert">
           {error}
+        </div>
+      )}
+      {!error && linkError && (
+        <div className="error-overlay" role="alert">
+          <p>This link does not hold a scene that can be loaded.</p>
+          <p className="error-detail">{linkError}</p>
+          <button type="button" onClick={() => onLoadScenario('solar-system')}>Load the Solar System</button>
         </div>
       )}
     </>

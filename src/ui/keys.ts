@@ -1,7 +1,7 @@
 /** What a keyboard shortcut does. */
 export type KeyAction =
   | 'pause' | 'slower' | 'faster' | 'labels' | 'trails' | 'scale' | 'grid' | 'habitable' | 'orbits' | 'land' | 'cancel'
-  | 'delete' | 'hideUi' | 'screenshot' | 'help';
+  | 'delete' | 'hideUi' | 'screenshot' | 'help' | 'rewind';
 
 /**
  * Discrete shortcuts. The camera's held keys (W/A/S/D, R/F, Q/E, arrows) are read by `CameraController`.
@@ -19,6 +19,8 @@ const ACTIONS: Readonly<Record<string, KeyAction>> = {
   Tab: 'hideUi',
   F10: 'screenshot',
   F1: 'help', '?': 'help',
+  // B: back to the previous rewind snapshot (one per second of play); Ctrl+Z undoes it.
+  b: 'rewind',
   // Remove the selected body at once (Ctrl+Z brings it back).
   Backspace: 'delete', Delete: 'delete',
 };

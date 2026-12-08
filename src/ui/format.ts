@@ -1,6 +1,8 @@
 import { DAY, YEAR } from '../physics/constants';
 
 const UNITS: readonly (readonly [number, string])[] = [
+  [1e6 * YEAR, 'Myr'],
+  [1e3 * YEAR, 'kyr'],
   [YEAR, 'yr'],
   [DAY, 'd'],
   [3600, 'h'],
@@ -29,7 +31,10 @@ export function formatWarp(warp: number): string {
   return warp <= 0 ? 'paused' : `${formatDuration(warp)}/s`;
 }
 
-export const WARP_STEPS: readonly number[] = [1, 60, 3600, 6 * 3600, DAY, 7 * DAY, 30 * DAY, YEAR, 10 * YEAR];
+/** The warp ladder; 100 yr to 10 Myr per second are for the galaxy. */
+export const WARP_STEPS: readonly number[] = [
+  1, 60, 3600, 6 * 3600, DAY, 7 * DAY, 30 * DAY, YEAR, 10 * YEAR, 100 * YEAR, 1e3 * YEAR, 1e6 * YEAR, 1e7 * YEAR,
+];
 
 /** A warp within this relative distance of a rung counts as that rung (slider snapping and stepping). */
 export const WARP_SNAP = 0.03;
@@ -57,12 +62,13 @@ const pad = (n: number, width = 2) => String(n).padStart(width, '0');
 
 /**
  * Simulated time (s since J2000) as a calendar date, "YYYY-MM-DD hh:mm UTC". Years past 9999 get more
- * digits and years before 0 a minus sign. Times outside the Date range, or non-finite, are "—".
- * The ~64 s TDB−UTC offset is ignored.
+ * digits and years before 0 a minus sign. Times outside the Date range (~270 kyr) are the time since
+ * J2000, "J2000 + 32 Myr"; non-finite ones are "—". The ~64 s TDB−UTC offset is ignored.
  */
 export function formatDate(t: number): string {
+  if (!Number.isFinite(t)) return '—';
   const ms = J2000_MS + t * 1000;
-  if (!(Math.abs(ms) <= MAX_DATE_MS)) return '—';
+  if (!(Math.abs(ms) <= MAX_DATE_MS)) return `J2000 ${t < 0 ? '−' : '+'} ${formatDuration(Math.abs(t))}`;
   const d = new Date(ms);
   const y = d.getUTCFullYear();
   const year = y < 0 ? `-${pad(-y, 4)}` : pad(y, 4);

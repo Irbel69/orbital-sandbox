@@ -453,6 +453,11 @@ export class SceneView {
     return this.labelsOn;
   }
 
+  /** The camera's distance from the locked body (m), for a saved view. */
+  get viewDistance(): number {
+    return this.controller.distance;
+  }
+
   /** Jump (no animation) to a focus and distance, for example after loading a scenario. */
   setView(focusId: number, distance: number): void {
     const changed = focusId !== this.focusId;

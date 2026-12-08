@@ -192,6 +192,13 @@ Debris is excluded.
 
 **Controller browser check:** load the galaxy; it rotates; frame time is acceptable.
 
+**Implemented as:**
+- `SceneView.addBody` keeps a point body's info and linear colour (×0.8, so a single point stays under the bloom threshold) but creates no visual, label or trail; picking and labels only look at visuals, so points are never picked or labelled. `packPointBodies` (`effects.ts`, pure, tested) writes their float32 positions relative to the origin every frame and the colours only when the ids or their order change (the arrays grow by doubling); one `THREE.Points` with `vertexColors`, the glow texture as a round sprite, 5 px (`sizeAttenuation: false`), additive blending, no depth write. `buildTree` leaves points out (a child of a point becomes a root); orbit lines (O) skip them; the fallback focus and the trail reference star never pick one. The galaxy's core is a normal star body with the Sun's style.
+- Ranges: camera far plane 1e23 m; `setView` sets `maxDistance` to max(1e15, 20 × the scenario's view distance); `MAX_FLY_SPEED` 1e15 → 1e21 m/s.
+- H: a star heavier than 150 M☉ gets no habitable zone (`hasHabitableZone`; the 4e9 M☉ core would have drawn a 1e27 m ring).
+- **small-galaxy masses (review item):** 400 points of **5e6 M☉** around a **4e9 M☉** core (disk = half the core, so self-gravity matters). Tried in the browser: 1e7 M☉ points around a 1e9 M☉ core (disk 4× the core) broke into clumps within ~300 Myr; 2.5e6 around 1e10 stayed a disk but is nearly Keplerian; 5e6/4e9 stays a rotating disk through 300 Myr. A point at 2 kpc moves at ~106 km/s and orbits in ~116 Myr. Re-measured (Node, 5 seeds): energy drift over 20 steps 4.5e-5–1.45e-4 (test bound 5e-4, the plan's 1% also asserted), over 2000 steps (200 Myr) ≤ 6.3e-4; step median 4.2–4.6 ms, p90 6.0–6.4 ms (N = 400 unchanged, under 8 ms). Commit `fix(scenarios): small-galaxy disk with self-gravity (5e6 M☉ points, 4e9 M☉ core)`.
+- Browser (headless Chromium, dev machine): the galaxy renders as a disk of coloured points with a glowing core, runs at 10 Myr/s achieved, **66 fps** (the Solar System: 61–65 fps).
+
 **Commit:** `feat(render): point bodies for many-body scenarios`
 
 ## Task 7: UI
@@ -216,6 +223,16 @@ Pure helpers (hash parsing, slot storage with an injectable storage) are tested.
 - a share URL round-trips in a new tab;
 - save, load and delete slots work;
 - export and import work.
+
+**Implemented as:**
+- **Scenario menu** (`ScenarioMenu`, `Menu`): "Scenarios ▾" after the title lists `SCENARIO_CATALOG` (`scenarios/catalog.ts`: id, name, one line, `defaultWarp`; tested against `SCENARIO_IDS` and the ladder). Picking one sets its warp and sends `load`; the view resets the trails, the selection (to the focus) and the camera (locked on the scenario's focus, `jumpTo`). Default warps: Solar System, Earth–Moon, Legacy 1 d/s; binary star 7 d/s; rogue planet 1 yr/s; galaxy 10 Myr/s. A loaded document gets its base scenario's warp. The store keeps `scenario` (from `loaded.scenario`), marked in the menu.
+- **Warp ladder:** `WARP_STEPS` gained 100 yr, 1 kyr, 1 Myr and 10 Myr per second; `formatDuration` has `kyr` and `Myr`; `formatDate` shows "J2000 + 49 Myr" outside the Date range (~270 kyr) instead of "—".
+- **Rewind scrubber** (`TimeBar`): ⟲ and a second range over `store.rewind`, disabled below 2 entries, at rest on the newest. Dragging picks an entry (by its stable id) and shows its date in place of the date readout (inserting a readout shifted the centred bar under the pointer); the native `change` event (release, or a key step) sends `rewindTo`, which pauses. **New key B** (free in the M5b table): rewind to the newest snapshot before the current time (`previousRewindEntry`, tested); Ctrl+Z undoes a rewind (Task 5). Added to `bindings.ts` (help overlay), the hint line and the README.
+- **Scene menu** (`SceneMenu`, pure helpers in `ui/sceneIO.ts`, tested with an in-memory storage): Share link (requests the doc with the locked body's name and the camera distance, `#scene=<encoded>`, copies it and shows "Link copied"; if the clipboard is refused, a read-only field to copy from; over 60,000 characters it says to use Export); Export (`scene.json`) and Import (a file input; errors inline, e.g. "bad.json: invalid scene: bodies[0].color must be #rrggbb"); Save to a named slot (`orbital-sandbox:saves`, `{ v: 1, slots: [{ name, savedAt, doc }] }`, names trimmed 1–60 characters, inline "Overwrite …? Overwrite / Cancel"), a slot list (newest first, with the scene date) with Load and ×. Unreadable storage counts as empty, damaged slots are skipped, a refused write (quota) shows its message.
+- **Startup:** the `#scene=` hash is read once at module load (StrictMode runs effects twice) and then cleared from the address bar. A valid scene is `loadDoc`ed; an invalid one shows the error overlay with the reason and "Load the Solar System" (nothing loads until then).
+- Trail button label "Trails: star" (it follows the largest star; followup from M3).
+- **Deviation:** one commit instead of one per item, `feat(ui): scenario menu, warp ladder to 10 Myr/s, rewind scrubber, share/save/load and startup links` (the items share `App.tsx`, the store, its tests and the time bar).
+- Browser checks (port 5181, headless Chromium): every scenario loads from the menu, locked on its focus with its warp (fps 61–66; galaxy 66 at 10 Myr/s); the scrubber drag rewinds and pauses, B steps back, Ctrl+Z returns; a share link (Mars deleted, Saturn locked, 1.7 K characters) opened in a new tab gives the same 9 bodies, time, focus and distance; an invalid link shows the overlay and its button loads the Solar System; save, overwrite prompt, load from another scenario and delete; export downloads `scene.json`, a bad import shows the field error, the good one loads; the ladder steps to 1 kyr/s and the galaxy shows 10 Myr/s; Delete then Ctrl+Z re-selects Jupiter.
 
 **Commit:** one per item.
 

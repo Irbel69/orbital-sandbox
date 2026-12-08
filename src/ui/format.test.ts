@@ -27,6 +27,24 @@ describe('format', () => {
     expect(formatWarp(0)).toBe('paused');
   });
 
+  it('extends the ladder to 100 yr, 1 kyr, 1 Myr and 10 Myr per second for the galaxy', () => {
+    expect(WARP_STEPS.slice(-5)).toEqual([10 * YEAR, 100 * YEAR, 1e3 * YEAR, 1e6 * YEAR, 1e7 * YEAR]);
+    expect(nextWarp(10 * YEAR, 1)).toBe(100 * YEAR);
+    expect(nextWarp(1e3 * YEAR, 1)).toBe(1e6 * YEAR);
+    expect(nextWarp(1e7 * YEAR, 1)).toBe(1e7 * YEAR);
+  });
+
+  it('formats kiloyears and megayears', () => {
+    expect(formatDuration(100 * YEAR)).toBe('100 yr');
+    expect(formatDuration(1e3 * YEAR)).toBe('1.0 kyr');
+    expect(formatDuration(999.97 * YEAR)).toBe('1.0 kyr');
+    expect(formatDuration(25e3 * YEAR)).toBe('25 kyr');
+    expect(formatDuration(1e6 * YEAR)).toBe('1.0 Myr');
+    expect(formatDuration(1e7 * YEAR)).toBe('10 Myr');
+    expect(formatDuration(3.5e9 * YEAR)).toBe('3500 Myr');
+    expect(formatWarp(1e7 * YEAR)).toBe('10 Myr/s');
+  });
+
   it('steps through the warp ladder and clamps at the ends', () => {
     expect(nextWarp(DAY, 1)).toBe(7 * DAY);
     expect(nextWarp(DAY, -1)).toBe(6 * 3600);
@@ -44,8 +62,9 @@ describe('format', () => {
     expect(nextWarp(DAY * 0.98, 1)).toBe(7 * DAY);
     expect(nextWarp(DAY * 1.05, -1)).toBe(DAY);
     expect(nextWarp(0.5, -1)).toBe(1);
-    expect(nextWarp(1e12, 1)).toBe(10 * YEAR);
-    expect(nextWarp(1e12, -1)).toBe(10 * YEAR);
+    expect(nextWarp(1e12, 1)).toBe(1e6 * YEAR); // 1e12 s is ~32 kyr
+    expect(nextWarp(1e12, -1)).toBe(1e3 * YEAR);
+    expect(nextWarp(1e20, -1)).toBe(1e7 * YEAR);
   });
 
   it('formats the simulated date from J2000', () => {
@@ -60,6 +79,8 @@ describe('format', () => {
     expect(formatDate(at(Date.UTC(-500, 0, 1, 12)))).toBe('-0500-01-01 12:00 UTC');
     expect(formatDate(NaN)).toBe('—');
     expect(formatDate(Infinity)).toBe('—');
-    expect(formatDate(1e15)).toBe('—'); // ~3e7 years: beyond the ±8.64e15 ms that Date supports
+    // Beyond the ±8.64e15 ms that Date supports (~270 kyr): the time since J2000.
+    expect(formatDate(1e15)).toBe('J2000 + 32 Myr');
+    expect(formatDate(-2e13)).toBe('J2000 − 634 kyr');
   });
 });

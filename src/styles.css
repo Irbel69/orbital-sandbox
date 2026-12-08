@@ -118,7 +118,10 @@ canvas.viewport:focus { outline: none; }
    Inspector), the toggles go below the title, the inspector sits under them on the right, the time bar spans
    the width and wraps, and the key hint (for keyboards) is hidden. */
 @media (max-width: 719.98px) {
-  .hud-top { left: 8px; right: 8px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hud-top { left: 8px; right: 8px; font-size: 12px; }
+  /* The title shortens, not the row: overflow on the row would clip the menus' panels. */
+  .hud-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .menu-panel { width: min(340px, calc(100vw - 24px)); }
   .hud-toggles { top: 34px; right: 8px; left: 8px; justify-content: flex-end; flex-wrap: wrap; }
   .tree { top: 68px; left: 8px; width: auto; max-width: calc(100vw - 16px); max-height: calc(100vh - 220px); }
   .tree[open] { width: min(210px, calc(100vw - 16px)); }
@@ -154,3 +157,49 @@ canvas.viewport:focus { outline: none; }
 .help dl > div { display: grid; grid-template-columns: 150px 1fr; gap: 8px; padding: 2px 0; }
 .help dt kbd { font: inherit; color: #8fd8ff; }
 .help dd { margin: 0; opacity: 0.85; }
+
+/* Scenario and scene menus (top left, after the title). */
+.hud-top { display: flex; align-items: center; gap: 10px; z-index: 10; }
+.menu { position: relative; }
+.hud .menu-button { background: rgba(12, 16, 26, 0.72); font-size: 12px; border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px; padding: 2px 9px; }
+.hud .menu-button:hover, .hud .menu-button[aria-expanded="true"] { background: rgba(255, 255, 255, 0.14); }
+.menu-panel { position: absolute; top: calc(100% + 6px); left: 0; z-index: 10; width: 340px; padding: 6px;
+  max-height: calc(100vh - 120px); overflow: auto; letter-spacing: 0; }
+.menu-list { list-style: none; margin: 0; padding: 0; }
+.hud .menu-item { display: block; width: 100%; text-align: left; background: none; border: 1px solid transparent;
+  border-radius: 6px; padding: 5px 8px; }
+.hud .menu-item:hover { background: rgba(255, 255, 255, 0.08); }
+.hud .menu-item[aria-current="true"] { border-color: rgba(143, 179, 255, 0.45); }
+.menu-item-name { display: block; font-weight: 600; }
+.menu-item-desc { display: block; font-size: 11px; opacity: 0.65; }
+.scene-menu section { padding: 4px 4px 6px; }
+.scene-menu section + section { border-top: 1px solid rgba(255, 255, 255, 0.07); }
+.scene-menu h3 { margin: 4px 0 6px; font-size: 11px; font-weight: normal; letter-spacing: 0.12em; text-transform: uppercase;
+  color: #9aa6bd; }
+.hud .menu-action, .scene-menu button { display: inline-block; font-size: 12px; background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 3px 9px; margin: 0 4px 4px 0; cursor: pointer;
+  pointer-events: auto; }
+.scene-menu button:hover:not(:disabled), .hud .menu-action:hover { background: rgba(255, 255, 255, 0.14); }
+.scene-menu button:disabled { opacity: 0.45; cursor: default; }
+.scene-menu .danger { color: #ff9b9b; border-color: rgba(255, 120, 120, 0.3); }
+.menu-status { margin: 2px 4px 6px; font-size: 12px; color: #8fd8ff; }
+.menu-status.is-error { color: #ff9b9b; }
+.menu-link { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; font: inherit; font-size: 11px;
+  color: inherit; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 5px; }
+.menu-save { display: flex; gap: 6px; }
+.menu-save input { flex: 1; min-width: 0; font: inherit; color: inherit; background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 5px; padding: 3px 6px; margin-bottom: 4px; }
+.menu-slots { list-style: none; margin: 4px 0 0; padding: 0; }
+.menu-slots li { display: flex; align-items: center; gap: 6px; }
+.menu-slots button { margin: 2px 0; }
+.menu-slot-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-slot-time { font-size: 11px; opacity: 0.6; }
+.timebar-rewind { width: 90px; margin: 0; accent-color: #ffb86b; cursor: pointer; }
+.timebar-rewind:disabled { opacity: 0.35; cursor: default; }
+.timebar-rewind-icon { opacity: 0.6; }
+.timebar-date.is-preview { color: #ffb86b; }
+.error-overlay p { margin: 0 0 8px; }
+.error-detail { font-size: 12px; opacity: 0.75; }
+.error-overlay button { font: inherit; color: inherit; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 6px; padding: 4px 12px; cursor: pointer; }

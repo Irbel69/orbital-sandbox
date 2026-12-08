@@ -7,6 +7,7 @@ import type { HierarchyEntry, InspectData } from '../sim/inspect';
 import type { BodyInfo } from '../sim/protocol';
 import type { RewindEntryInfo } from '../sim/rewind';
 import type { TemplateId } from '../scenarios/templates';
+import type { ScenarioId } from '../scenarios/types';
 import { nextWarp } from './format';
 import { IDLE, placementStep, type Commit, type Placement, type PlacementEvent } from './placement';
 import { acceptSample, smoothAchieved, snapWarp } from './warp';
@@ -66,6 +67,12 @@ export interface SimState {
   /** Why a placement ended without the user asking (e.g. its reference body was deleted); null if none. */
   placementNotice: string | null;
 
+  /** The loaded scenario, or the base scenario of a loaded scene; null before the first load. */
+  scenario: ScenarioId | null;
+  setScenario(id: ScenarioId): void;
+  /** A shared link that could not be loaded (shown with a "load the default" button); null if none. */
+  linkError: string | null;
+  setLinkError(message: string | null): void;
   /** The worker's rewind snapshots, oldest first. */
   rewind: readonly RewindEntryInfo[];
   setRewind(entries: readonly RewindEntryInfo[]): void;
@@ -167,6 +174,10 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     placementNotice: null,
     toast: null,
     rewind: [],
+    scenario: null,
+    setScenario: (id) => set({ scenario: id }),
+    linkError: null,
+    setLinkError: (message) => set({ linkError: message }),
 
     setRewind: (entries) => set({ rewind: entries }),
     setWarp: (warp) => {
