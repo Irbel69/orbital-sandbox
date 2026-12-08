@@ -166,10 +166,13 @@ export function defaultPlacementOffset(cameraRel: Vec3, distance: number): Vec3 
   return [(cameraRel[0] / h) * distance, (cameraRel[1] / h) * distance, 0];
 }
 
-/** The palette template after `current` (wrapping), or the first one: what N switches to. */
-export function nextTemplate(current: TemplateId | null): TemplateId {
-  const i = current === null ? -1 : TEMPLATES.findIndex((t) => t.id === current);
-  return TEMPLATES[(i + 1) % TEMPLATES.length].id;
+/** The highest template hotkey. */
+export const MAX_TEMPLATE_HOTKEY = 8;
+
+/** The palette template on hotkey `n` (1 = the first … 8), or null if there is none. */
+export function templateForHotkey(n: number): TemplateId | null {
+  if (!Number.isInteger(n) || n < 1 || n > MAX_TEMPLATE_HOTKEY) return null;
+  return TEMPLATES[n - 1]?.id ?? null;
 }
 
 /**

@@ -6,7 +6,9 @@ import { BodyTree } from './ui/BodyTree';
 import { Hud } from './ui/Hud';
 import { Inspector, type BodyEdit } from './ui/Inspector';
 import { Palette } from './ui/Palette';
-import { editAction, keyAction, type KeyAction } from './ui/keys';
+import { Help } from './ui/Help';
+import { editAction, keyAction, templateHotkey, type KeyAction } from './ui/keys';
+import { templateForHotkey } from './ui/placement';
 import { attachPlacement, type PlacementInput } from './ui/placementInput';
 import { simStore, useSim, type Display, type SimState } from './ui/store';
 import { TimeBar } from './ui/TimeBar';
@@ -37,11 +39,25 @@ function applyDisplay(view: SceneView, d: Display): void {
 const wantsOrbits = (d: Display) => d.orbits || d.habitable;
 
 /** True if the frame contains body `id` (O(n), called at most a few times per second). */
+/** Saves a data URL as a file. */
+function download(dataUrl: string, name: string): void {
+  const a = document.createElement('a');
+  a.href = dataUrl;
+  a.download = name;
+  a.click();
+}
+
+/** "orbital-sandbox-2026-12-08-14-03-27.png", in local time. */
+function screenshotName(d = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `orbital-sandbox-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}.png`;
+}
+
 function frameHas(frame: FrameSnapshot | null, id: number): boolean {
   return frame !== null && frame.ids.includes(id);
 }
 
-const KEY_HANDLERS: Record<Exclude<KeyAction, 'land' | 'cancel' | 'delete'>, (s: SimState) => void> = {
+const KEY_HANDLERS: Record<Exclude<KeyAction, 'land' | 'cancel' | 'delete' | 'hideUi' | 'screenshot'>, (s: SimState) => void> = {
   pause: (s) => s.togglePause(),
   slower: (s) => s.stepWarp(-1),
   faster: (s) => s.stepWarp(1),
@@ -51,7 +67,7 @@ const KEY_HANDLERS: Record<Exclude<KeyAction, 'land' | 'cancel' | 'delete'>, (s:
   grid: (s) => s.toggleOverlay('grid'),
   habitable: (s) => s.toggleOverlay('habitable'),
   orbits: (s) => s.toggleOverlay('orbits'),
-  newBody: (s) => s.cycleTemplate(),
+  help: (s) => s.setHelp(!s.helpOpen),
 };
 
 /**
@@ -66,6 +82,7 @@ export function App() {
   const viewRef = useRef<SceneView | null>(null);
   const [webgl] = useState(hasWebGL2);
   const storeError = useSim((s) => s.error);
+  const uiHidden = useSim((s) => s.uiHidden);
   const error = webgl ? storeError : NO_WEBGL;
 
   useEffect(() => {
@@ -234,8 +251,17 @@ export function App() {
         clientRef.current?.send({ type: edit });
         return;
       }
+      const s0 = simStore.getState();
+      const hotkey = templateHotkey(e);
+      const template = hotkey === null ? null : templateForHotkey(hotkey);
+      if (template) {
+        if (!s0.helpOpen) s0.toggleTemplate(template);
+        return;
+      }
       const action = keyAction(e);
       if (!action) return;
+      // The help dialog takes only Esc and its own toggles.
+      if (s0.helpOpen && action !== 'cancel' && action !== 'help') return;
       if (action === 'pause') {
         // Space on a focused button or summary (focused after a click) activates it natively; pausing here
         // too would fire twice, or pause when "Faster" was meant.
@@ -243,7 +269,19 @@ export function App() {
         e.preventDefault();
       }
       const s = simStore.getState();
-      if (action === 'land') {
+      if (action === 'hideUi') {
+        // Tab inside the panels moves the focus as usual; on the scene (or with nothing focused) it hides or
+        // shows the UI. Shift+Tab is always focus navigation.
+        const onScene = !target || target === document.body || target === canvasRef.current;
+        if (!onScene || e.shiftKey) return;
+        e.preventDefault();
+        s.toggleUi();
+        return;
+      }
+      if (action === 'help' || action === 'screenshot') e.preventDefault(); // the browser's help, its menu bar
+      if (action === 'screenshot') {
+        viewRef.current?.requestScreenshot((url) => download(url, screenshotName()));
+      } else if (action === 'land') {
         // While placing, C commits a circular orbit; otherwise it lands on (or takes off from) the selection.
         if (s.placement.mode !== 'idle') placementRef.current?.circular();
         else viewRef.current?.toggleLanding(s.selectedId ?? s.lockedId);
@@ -254,8 +292,9 @@ export function App() {
           clientRef.current?.send({ type: 'removeBody', id: s.selectedId });
         }
       } else if (action === 'cancel') {
-        // Esc: cancel a placement, else deselect, else leave free or landed mode.
-        if (s.placement.mode !== 'idle') s.cancelPlacement();
+        // Esc: close the help, else cancel a placement, else deselect, else leave free or landed mode.
+        if (s.helpOpen) s.setHelp(false);
+        else if (s.placement.mode !== 'idle') s.cancelPlacement();
         else if (s.selectedId !== null) s.select(null);
         else viewRef.current?.returnToLocked();
       } else {
@@ -274,7 +313,7 @@ export function App() {
     <>
       {/* tabIndex -1: focus can be moved here (inspector closed, body deleted) without a Tab stop. */}
       <canvas ref={canvasRef} className="viewport" tabIndex={-1} />
-      <div className="hud">
+      <div className="hud" hidden={uiHidden}>
         <Hud />
         <BodyTree />
         <Inspector onEdit={onEdit} onDelete={onDelete} />
@@ -282,6 +321,7 @@ export function App() {
         <TimeBar />
         <Toast />
       </div>
+      <Help />
       {error && (
         <div className="error-overlay" role="alert">
           {error}

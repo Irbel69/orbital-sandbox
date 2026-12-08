@@ -175,6 +175,8 @@ export class SceneView {
    * count as "the focused body vanished" (the fallback would fly to the star).
    */
   private readonly pendingSince = new Map<number, number>();
+  /** Waiting for the next frame to be read as a PNG (F10). */
+  private screenshotDone: ((dataUrl: string) => void) | null = null;
   private readonly resizeObserver: ResizeObserver;
   /** Matches the current devicePixelRatio; replaced on every change (moving to another monitor, zoom). */
   private dprQuery: MediaQueryList | null = null;
@@ -407,6 +409,14 @@ export class SceneView {
     this.overlays.setOrbits(orbits, this.infos);
   }
 
+  /**
+   * F10: the next rendered frame, post-processing included, as a PNG data URL. It is read right after that
+   * frame is drawn, in the same task: the drawing buffer is not preserved, so it is only valid until then.
+   */
+  requestScreenshot(done: (dataUrl: string) => void): void {
+    this.screenshotDone = done;
+  }
+
   /** Show or hide all body labels. */
   set showLabels(on: boolean) {
     this.labelsOn = on;
@@ -595,6 +605,11 @@ export class SceneView {
       camera: this.camera.position, centerId: this.focusId,
     });
     this.composer.render();
+    if (this.screenshotDone) {
+      const done = this.screenshotDone;
+      this.screenshotDone = null;
+      done(this.canvas.toDataURL('image/png'));
+    }
     this.updateLabels();
     this.labelRenderer.render(this.scene, this.camera);
   }

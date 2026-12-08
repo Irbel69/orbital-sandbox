@@ -1,0 +1,54 @@
+/** Every input binding, for the help overlay (F1 or ?) and the README. Keep it in sync with the handlers. */
+export const BINDINGS: readonly { group: string; items: readonly [keys: string, action: string][] }[] = [
+  {
+    group: 'Mouse',
+    items: [
+      ['Click a body', 'Select it (opens the inspector)'],
+      ['Click empty space', 'Deselect'],
+      ['Double-click a body', 'Lock the camera on it (fly there, then follow)'],
+      ['Left or right drag', 'Locked: orbit the body · free or landed: look around'],
+      ['Middle drag', 'Pan (unlocks the camera)'],
+      ['Wheel or pinch', 'Locked: zoom · free: move forward or back'],
+    ],
+  },
+  {
+    group: 'Camera',
+    items: [
+      ['W / S', 'Move forward / back (unlocks)'],
+      ['A / D', 'Move left / right (unlocks)'],
+      ['R / F', 'Move up / down (unlocks)'],
+      ['Shift', 'Hold to move 4× faster'],
+      ['Q / E', 'Roll left / right'],
+      ['↑ / ↓', 'Locked: zoom · free: move forward or back · landed: look up or down'],
+      ['← / →', 'Locked: orbit · free or landed: turn'],
+      ['C', 'Land on the selected body; again to take off'],
+      ['Esc', 'Close help, cancel placing, deselect, else back to the locked body'],
+    ],
+  },
+  {
+    group: 'Display',
+    items: [
+      ['G', 'Grid'],
+      ['H', 'Habitable zones'],
+      ['O', 'Orbits'],
+      ['I', 'Icons (minimum size) vs real scale'],
+      ['L', 'Labels'],
+      ['T', 'Trails: around the Sun, around the locked body, off'],
+      ['Tab', 'Hide or show the interface'],
+      ['F10', 'Save a screenshot (PNG)'],
+      ['F1 or ?', 'This help'],
+    ],
+  },
+  {
+    group: 'Simulation',
+    items: [
+      ['Space', 'Pause or resume'],
+      [', / . (or < / >)', 'Slower / faster'],
+      ['1–6', 'Place a body: asteroid, moon, rocky planet, gas giant, red dwarf, Sun-like star'],
+      ['While placing', 'Click to place · drag to throw · C circular orbit · Esc cancel'],
+      ['Delete or Backspace', 'Delete the selected body'],
+      ['Ctrl+Z', 'Undo an edit (add, delete, property change)'],
+      ['Ctrl+Shift+Z or Ctrl+Y', 'Redo'],
+    ],
+  },
+];

@@ -2,7 +2,7 @@ import { useEffect, useState, type KeyboardEvent } from 'react';
 import { TEMPLATES } from '../scenarios/templates';
 import { simStore, useSim } from './store';
 
-const { startPlacement, cancelPlacement, setPlacementNotice } = simStore.getState();
+const { toggleTemplate, setPlacementNotice } = simStore.getState();
 
 const HINTS = {
   placing: 'click to place · drag to throw · C circular orbit · Esc cancel',
@@ -14,8 +14,8 @@ const HINTS = {
 const NOTICE_MS = 5000;
 
 /**
- * The template palette: one button per template; pressing one starts placing it (pressing the active one
- * cancels). A toolbar with a roving tab stop: Tab reaches it once, Left/Right/Home/End move between the
+ * The template palette: one button per template, with its hotkey (1–8); pressing one starts placing it
+ * (pressing the active one cancels). A toolbar with a roving tab stop: Tab reaches it once, Left/Right/Home/End move between the
  * buttons. The status line below says what the pointer and keys do while placing, or why a placement ended.
  */
 export function Palette() {
@@ -51,15 +51,16 @@ export function Palette() {
   return (
     <>
       <div
-        className="palette panel" role="toolbar" aria-label="New body" aria-keyshortcuts="N" onKeyDown={onBarKey}
+        className="palette panel" role="toolbar" aria-label="New body" onKeyDown={onBarKey}
       >
         {TEMPLATES.map((t, i) => (
           <button
             key={t.id} type="button" aria-pressed={active === t.id} tabIndex={i === tabStop ? 0 : -1}
             onFocus={() => setRover(i)}
-            onClick={() => (active === t.id ? cancelPlacement() : startPlacement(t.id))}
-            title={active === t.id ? 'Cancel placing (Esc)' : `Place a new ${t.name.toLowerCase()} near the focus (N cycles)`}
+            onClick={() => toggleTemplate(t.id)} aria-keyshortcuts={String(i + 1)}
+            title={active === t.id ? `Cancel placing (Esc or ${i + 1})` : `Place a new ${t.name.toLowerCase()} near the focus (${i + 1})`}
           >
+            <kbd>{i + 1}</kbd>
             <span className={`dot${t.star ? ' is-star' : ''}`} style={{ background: t.color }} aria-hidden="true" />
             {t.name}
           </button>

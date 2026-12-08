@@ -1,7 +1,7 @@
 /** What a keyboard shortcut does. */
 export type KeyAction =
   | 'pause' | 'slower' | 'faster' | 'labels' | 'trails' | 'scale' | 'grid' | 'habitable' | 'orbits' | 'land' | 'cancel'
-  | 'newBody' | 'delete';
+  | 'delete' | 'hideUi' | 'screenshot' | 'help';
 
 /**
  * Discrete shortcuts. The camera's held keys (W/A/S/D, R/F, Q/E, arrows) are read by `CameraController`.
@@ -15,8 +15,10 @@ const ACTIONS: Readonly<Record<string, KeyAction>> = {
   c: 'land',
   // Esc: cancel a placement, else deselect, else leave free or landed camera mode.
   Escape: 'cancel',
-  // Start placing a body, or switch to the next template.
-  n: 'newBody',
+  // Tab hides or shows the whole UI (the caller only takes it when the focus is not in a panel).
+  Tab: 'hideUi',
+  F10: 'screenshot',
+  F1: 'help', '?': 'help',
   // Remove the selected body at once (Ctrl+Z brings it back).
   Backspace: 'delete', Delete: 'delete',
 };
@@ -51,4 +53,16 @@ export function editAction(
   if (k === 'z') return e.shiftKey ? 'redo' : 'undo';
   if (k === 'y' && !e.shiftKey) return 'redo';
   return null;
+}
+
+/**
+ * The template hotkey (1–8) of a key event, by `e.code` (the digit row or the keypad), so it works on
+ * layouts where the digits need Shift (AZERTY). Not with Ctrl, Meta or Alt, nor on auto-repeat.
+ */
+export function templateHotkey(
+  e: Pick<KeyboardEvent, 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'repeat'>,
+): number | null {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return null;
+  const m = /^(?:Digit|Numpad)([1-8])$/.exec(e.code);
+  return m ? Number(m[1]) : null;
 }

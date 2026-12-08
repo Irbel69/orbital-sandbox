@@ -45,8 +45,8 @@ export function Hud() {
       </div>
       {!placing && (
         <div className="hud-hint">
-          click select · double-click lock · drag orbit · scroll zoom · WASD RF fly · C land · Esc back · space pause ·
-          &lt; &gt; speed · N new body · L labels · T trails · I scale
+          click select · double-click lock · drag orbit · scroll zoom · WASD RF fly · C land · 1–6 new body ·
+          Del delete · Ctrl+Z undo · Tab hide UI · F1 help
         </div>
       )}
     </>

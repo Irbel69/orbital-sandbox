@@ -227,15 +227,23 @@ describe('sim store', () => {
     expect(store.getState().placement.mode).toBe('idle');
   });
 
-  it('N cycles: idle starts the first template, placing moves to the next', () => {
+  it('a template hotkey starts placing it, or cancels when it is the one being placed', () => {
     const store = loadedStore();
-    store.getState().cycleTemplate();
-    expect(store.getState().placement).toMatchObject({ mode: 'placing', template: 'asteroid', refId: 2 });
-    store.getState().cycleTemplate();
-    expect(store.getState().placement).toMatchObject({ mode: 'placing', template: 'moon' });
-    store.getState().placementEvent({ type: 'down', point: [0, 0, 0], metresPerPx: 1 });
-    store.getState().cycleTemplate();
-    expect(store.getState().placement).toMatchObject({ mode: 'placing', template: 'rocky-planet' });
+    store.getState().toggleTemplate('moon');
+    expect(store.getState().placement).toMatchObject({ mode: 'placing', template: 'moon', refId: 2 });
+    store.getState().toggleTemplate('asteroid');
+    expect(store.getState().placement).toMatchObject({ mode: 'placing', template: 'asteroid' });
+    store.getState().toggleTemplate('asteroid');
+    expect(store.getState().placement.mode).toBe('idle');
+  });
+
+  it('toggles the hidden UI and the help overlay', () => {
+    const store = createSimStore();
+    expect(store.getState().uiHidden).toBe(false);
+    store.getState().toggleUi();
+    expect(store.getState().uiHidden).toBe(true);
+    store.getState().setHelp(true);
+    expect(store.getState().helpOpen).toBe(true);
   });
 
   it('shows a notice when the placement is cancelled for the user, and clears it on the next start', () => {

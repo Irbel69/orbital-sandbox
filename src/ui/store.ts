@@ -7,7 +7,7 @@ import type { HierarchyEntry, InspectData } from '../sim/inspect';
 import type { BodyInfo } from '../sim/protocol';
 import type { TemplateId } from '../scenarios/templates';
 import { nextWarp } from './format';
-import { IDLE, nextTemplate, placementStep, type Commit, type Placement, type PlacementEvent } from './placement';
+import { IDLE, placementStep, type Commit, type Placement, type PlacementEvent } from './placement';
 import { acceptSample, smoothAchieved, snapWarp } from './warp';
 
 export const INITIAL_WARP = DAY;
@@ -111,8 +111,14 @@ export interface SimState {
   /** Starts placing a body from `template`, relative to the locked body. */
   startPlacement(template: TemplateId): void;
   cancelPlacement(): void;
-  /** N: start placing the first template, or switch to the next one while placing or aiming. */
-  cycleTemplate(): void;
+  /** A template hotkey (1–8) or palette button: start placing it, or cancel if it is the one being placed. */
+  toggleTemplate(template: TemplateId): void;
+  /** Tab: the whole UI (panels, palette, time bar) is hidden. */
+  uiHidden: boolean;
+  toggleUi(): void;
+  /** F1 or ?: the help overlay with every binding. */
+  helpOpen: boolean;
+  setHelp(open: boolean): void;
   /** A short message at the bottom of the screen (deleted, undone, …); null for none. `seq` restarts its timer. */
   toast: { text: string; seq: number } | null;
   showToast(text: string | null): void;
@@ -226,10 +232,15 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
       get().placementEvent({ type: 'start', template, refId: get().lockedId });
     },
     setPlacementNotice: (notice) => set({ placementNotice: notice }),
-    cycleTemplate: () => {
+    toggleTemplate: (template) => {
       const p = get().placement;
-      get().startPlacement(nextTemplate(p.mode === 'idle' ? null : p.template));
+      if (p.mode !== 'idle' && p.template === template) get().cancelPlacement();
+      else get().startPlacement(template);
     },
+    uiHidden: false,
+    toggleUi: () => set((s) => ({ uiHidden: !s.uiHidden })),
+    helpOpen: false,
+    setHelp: (open) => set({ helpOpen: open }),
     cancelPlacement: () => {
       get().placementEvent({ type: 'cancel' });
     },

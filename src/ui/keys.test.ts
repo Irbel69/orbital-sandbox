@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { editAction, keyAction } from './keys';
+import { editAction, keyAction, templateHotkey } from './keys';
 
 const key = (k: string, mods: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; repeat: boolean }> = {}) =>
   keyAction({ key: k, ctrlKey: false, metaKey: false, altKey: false, repeat: false, ...mods });
@@ -21,7 +21,11 @@ describe('keyAction', () => {
     expect(key('r')).toBeNull();
     for (const k of ['c', 'C']) expect(key(k)).toBe('land');
     expect(key('Escape')).toBe('cancel');
-    for (const k of ['n', 'N']) expect(key(k)).toBe('newBody');
+    expect(key('n')).toBeNull(); // N moved to the 1–8 template hotkeys
+    expect(key('Tab')).toBe('hideUi');
+    expect(key('F10')).toBe('screenshot');
+    expect(key('F1')).toBe('help');
+    expect(key('?')).toBe('help');
     expect(key('x')).toBeNull();
     expect(key('Enter')).toBeNull();
     expect(key('Backspace')).toBe('delete');
@@ -58,5 +62,23 @@ describe('editAction', () => {
     expect(ed('z', { ctrlKey: true, altKey: true })).toBeNull();
     expect(ed('x', { ctrlKey: true })).toBeNull();
     expect(ed('z', { ctrlKey: true, repeat: true })).toBeNull();
+  });
+});
+
+describe('templateHotkey', () => {
+  const hk = (code: string, mods: Partial<KeyboardEvent> = {}) =>
+    templateHotkey({ code, ctrlKey: false, metaKey: false, altKey: false, repeat: false, ...mods });
+  it('reads 1–8 from the digit row or the keypad, by code', () => {
+    expect(hk('Digit1')).toBe(1);
+    expect(hk('Digit8')).toBe(8);
+    expect(hk('Numpad3')).toBe(3);
+    expect(hk('Digit9')).toBeNull();
+    expect(hk('Digit0')).toBeNull();
+    expect(hk('KeyA')).toBeNull();
+  });
+  it('ignores modifiers and auto-repeat', () => {
+    expect(hk('Digit1', { ctrlKey: true })).toBeNull();
+    expect(hk('Digit1', { altKey: true })).toBeNull();
+    expect(hk('Digit1', { repeat: true })).toBeNull();
   });
 });

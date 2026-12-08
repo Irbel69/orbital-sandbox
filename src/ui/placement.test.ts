@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { TEMPLATES } from '../scenarios/templates';
 import {
-  IDLE, PX_PER_CIRCULAR, aimVelocity, defaultPlacementOffset, dragVelocity, nextTemplate, placementStep, rayPlaneZ,
+  IDLE, PX_PER_CIRCULAR, aimVelocity, defaultPlacementOffset, dragVelocity, placementStep, rayPlaneZ, templateForHotkey,
   type AimFrame, type Placement, type PlacementEvent,
 } from './placement';
 
@@ -242,10 +242,12 @@ describe('rayPlaneZ', () => {
   });
 });
 
-describe('nextTemplate', () => {
-  it('starts with the first template and cycles through the palette in order', () => {
-    expect(nextTemplate(null)).toBe(TEMPLATES[0].id);
-    for (let i = 0; i + 1 < TEMPLATES.length; i++) expect(nextTemplate(TEMPLATES[i].id)).toBe(TEMPLATES[i + 1].id);
-    expect(nextTemplate(TEMPLATES[TEMPLATES.length - 1].id)).toBe(TEMPLATES[0].id);
+describe('templateForHotkey', () => {
+  it('maps 1… to the palette templates in order, and nothing else', () => {
+    TEMPLATES.forEach((t, k) => expect(templateForHotkey(k + 1)).toBe(t.id));
+    expect(templateForHotkey(0)).toBeNull();
+    expect(templateForHotkey(TEMPLATES.length + 1)).toBeNull();
+    expect(templateForHotkey(9)).toBeNull();
+    expect(templateForHotkey(1.5)).toBeNull();
   });
 });
