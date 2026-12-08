@@ -69,6 +69,13 @@ export type ToWorker =
   /** Deletes a body; an id that no longer exists is ignored. */
   | { type: 'removeBody'; id: number }
   /**
+   * Undo the last user edit (addBody, setBody, removeBody): restores the whole state right before it, its
+   * simulated time included (debris is dropped). Redo restores the state the last undo left. A new edit
+   * clears redo. Answered by `restored`.
+   */
+  | { type: 'undo' }
+  | { type: 'redo' }
+  /**
    * Creates a body from a template at `position` (m). 'circular' puts it on a circular orbit around the
    * dominant body there (see `dominantBodyAt`, `circularVelocity`). Answered by `bodyAdded`.
    * An unknown template or a non-finite value is an error that stops the simulation ("addBody: …").
@@ -107,6 +114,11 @@ export type FromWorker =
   | { type: 'orbits'; orbits: OrbitInfo[] }
   /** A removeBody command deleted this body. */
   | { type: 'bodyRemoved'; id: number }
+  /**
+   * The answer to `undo` or `redo`: the `BodyInfo` of every body that exists now (ids that come back keep
+   * their info), or null if there was nothing to undo or redo (nothing changed).
+   */
+  | { type: 'restored'; action: 'undo' | 'redo'; bodies: BodyInfo[] | null }
   /** An addBody command created this body. */
   | { type: 'bodyAdded'; info: BodyInfo }
   /**

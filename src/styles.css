@@ -74,8 +74,6 @@ canvas.viewport:focus { outline: none; }
 .inspector-actions button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); }
 .inspector-actions button:disabled { opacity: 0.45; cursor: default; }
 .inspector-actions .danger { color: #ff9b9b; border-color: rgba(255, 120, 120, 0.3); }
-.inspector-actions .danger.is-armed { color: #fff; background: rgba(200, 50, 60, 0.75); border-color: rgba(255, 120, 120, 0.8); }
-.inspector-actions .danger.is-armed:hover { background: rgba(220, 60, 70, 0.9); }
 .hud-top { position: absolute; top: 12px; left: 16px; letter-spacing: 0.04em; }
 .hud-top a { color: #8fb3ff; }
 .timebar { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
@@ -137,3 +135,8 @@ canvas.viewport:focus { outline: none; }
   .palette button { padding: 4px 7px; }
   .placement-hint { display: block; bottom: 166px; font-size: 11px; }
 }
+
+.toast { position: absolute; bottom: 128px; left: 50%; transform: translateX(-50%); font-size: 12px; padding: 5px 12px;
+  border-radius: 6px; background: rgba(12, 16, 26, 0.85); border: 1px solid rgba(255, 255, 255, 0.12);
+  opacity: 0; transition: opacity 0.2s; pointer-events: none; width: max-content; max-width: 90vw; }
+.toast.is-shown { opacity: 1; }

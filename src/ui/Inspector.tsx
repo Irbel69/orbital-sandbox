@@ -23,8 +23,6 @@ interface InspectorProps {
 
 const { lock, select } = simStore.getState();
 const UNITS = Object.keys(MASS_UNITS) as MassUnit[];
-/** The second click on Delete must come within this many ms. */
-const CONFIRM_MS = 3000;
 
 interface FieldProps {
   label: string;
@@ -134,27 +132,11 @@ function Row({ label, children, title }: { label: string; children: ReactNode; t
   );
 }
 
-/** Delete with an inline confirmation: the second click within 3 s deletes. */
-function DeleteButton({ onConfirm }: { onConfirm: () => void }) {
-  const [armed, setArmed] = useState(false);
-  useEffect(() => {
-    if (!armed) return;
-    const t = setTimeout(() => setArmed(false), CONFIRM_MS);
-    return () => clearTimeout(t);
-  }, [armed]);
+/** Deletes at once: Ctrl+Z undoes it. */
+function DeleteButton({ onDelete }: { onDelete: () => void }) {
   return (
-    <button
-      type="button" className={`danger${armed ? ' is-armed' : ''}`}
-      onClick={() => {
-        if (armed) {
-          setArmed(false);
-          onConfirm();
-        } else setArmed(true);
-      }}
-      onBlur={() => setArmed(false)}
-      title={armed ? 'Click again to delete this body' : 'Delete this body (asks for confirmation)'}
-    >
-      <span aria-live="polite">{armed ? 'Confirm delete' : 'Delete'}</span>
+    <button type="button" className="danger" onClick={onDelete} title="Delete this body (Delete; Ctrl+Z undoes)">
+      Delete
     </button>
   );
 }
@@ -254,7 +236,7 @@ function BodyPanel({ id, data, onEdit, onDelete, collapsed, onToggle }: BodyPane
         <button type="button" onClick={() => lock(id)} disabled={locked} title={locked ? 'The camera is locked on it' : 'Fly to this body and lock the camera (double click)'}>
           {locked ? 'Locked' : 'Lock camera'}
         </button>
-        <DeleteButton onConfirm={() => onDelete(id)} />
+        <DeleteButton onDelete={() => onDelete(id)} />
       </div>
     </>
   );

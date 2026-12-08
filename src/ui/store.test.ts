@@ -258,4 +258,26 @@ describe('sim store', () => {
     store.getState().setError('b');
     expect(store.getState().error).toBe('a');
   });
+
+  it('after an undo or redo, learns the bodies that came back and keeps the selection only if it exists', () => {
+    const store = loadedStore();
+    const st = () => store.getState();
+    st().select(2);
+    st().restored([info(1, 'Sun'), info(2, 'B'), info(9, 'New')]);
+    expect(st().selectedId).toBe(2);
+    expect(st().bodies.get(9)?.name).toBe('New');
+    st().restored([info(1, 'Sun')]);
+    expect(st().selectedId).toBeNull();
+    expect(st().bodies.has(9)).toBe(true); // known bodies stay listed, like removed ones
+  });
+
+  it('shows toasts with a fresh sequence number each time, and clears them', () => {
+    const store = createSimStore();
+    store.getState().showToast('a');
+    const first = store.getState().toast!;
+    store.getState().showToast('a');
+    expect(store.getState().toast!.seq).toBe(first.seq + 1);
+    store.getState().showToast(null);
+    expect(store.getState().toast).toBeNull();
+  });
 });

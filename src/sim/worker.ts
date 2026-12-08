@@ -12,6 +12,7 @@ import {
 } from './protocol';
 import { LivePublisher } from './publisher';
 import { SimRunner } from './runner';
+import { UndoStack } from './undo';
 
 /** The subset of DedicatedWorkerGlobalScope this file uses (the project's lib is DOM, not WebWorker). */
 interface WorkerScope {
@@ -45,6 +46,10 @@ let orbitsOn = false;
 let orbitsForced = false;
 let orbitsAt = -Infinity;
 let orbitsTime = NaN;
+/** User edits of this scenario, for undo and redo. */
+const undo = new UndoStack();
+/** The info of every body of this scenario, including removed ones (an undo can bring them back). */
+const infos = new Map<number, BodyInfo>();
 /** Every name given in this scenario, including bodies since removed, so new names are never reused. */
 let names: string[] = [];
 
@@ -163,6 +168,9 @@ function handle(msg: ToWorker): void {
       runner.warp = warp;
       runner.paused = paused || hidden;
       publisher.reset();
+      undo.clear();
+      infos.clear();
+      for (const b of bodies) infos.set(b.id, b);
       const focus = bodies.find((b) => b.name === scenario.initialView.focus) ?? bodies[0];
       scope.postMessage({
         type: 'loaded', bodies, initialFocusId: focus.id, initialDistance: scenario.initialView.distance,
@@ -191,7 +199,8 @@ function handle(msg: ToWorker): void {
       // Read sim.state each time: restore() replaces the object.
       const s = runner?.sim.state;
       // The body may be gone already (merged, or deleted while this edit was in flight).
-      if (!s || s.indexOf(msg.id) < 0) break;
+      if (!s || !runner || s.indexOf(msg.id) < 0) break;
+      undo.record(runner.sim);
       // Each setter validates before writing. An invalid value is a UI bug and stops the simulation (fail),
       // so a mass applied before an invalid radius or speed throws does not matter.
       if (msg.mass !== undefined) s.setMass(msg.id, msg.mass);
@@ -206,11 +215,29 @@ function handle(msg: ToWorker): void {
       break;
     }
     case 'removeBody':
-      if (runner?.sim.state.removeById(msg.id)) {
-        scope.postMessage({ type: 'bodyRemoved', id: msg.id });
+      if (!runner || runner.sim.state.indexOf(msg.id) < 0) break;
+      undo.record(runner.sim);
+      runner.sim.state.removeById(msg.id);
+      scope.postMessage({ type: 'bodyRemoved', id: msg.id });
+      publisher.invalidate();
+      break;
+    case 'undo':
+    case 'redo': {
+      if (!runner) break;
+      const done = msg.type === 'undo' ? undo.undo(runner.sim) : undo.redo(runner.sim);
+      let bodies: BodyInfo[] | null = null;
+      if (done) {
+        const s = runner.sim.state;
+        bodies = [];
+        for (let i = 0; i < s.count; i++) {
+          const info = infos.get(s.id[i]);
+          if (info) bodies.push(info);
+        }
         publisher.invalidate();
       }
+      scope.postMessage({ type: 'restored', action: msg.type, bodies });
       break;
+    }
     case 'addBody': {
       let req: CreateRequest;
       try {
@@ -228,12 +255,14 @@ function handle(msg: ToWorker): void {
       const { template: t, position: p } = req;
       const center = dominantBodyAt(s, publisher.parents, p[0], p[1], p[2]);
       const v = resolveVelocity(s, req, center);
+      undo.record(runner.sim);
       const id = s.add({
         x: p[0], y: p[1], z: p[2], vx: v[0], vy: v[1], vz: v[2], mass: t.mass, radius: t.radius, kind: Kind.Massive,
       });
       const name = nextName(t.name, names);
       names.push(name);
       const info: BodyInfo = { id, name, color: t.color, radius: t.radius, star: t.star ?? false, style: t.style };
+      infos.set(id, info);
       scope.postMessage({ type: 'bodyAdded', info });
       // The publish that follows every message recomputes the parents, so the new body can be the dominant
       // body for the very next predict or addBody.

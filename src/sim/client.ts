@@ -30,7 +30,11 @@ export class SimClient {
   onCollisions: ((events: CollisionInfo[]) => void) | null = null;
   /** Masses and orbits of the massive bodies, while `watchOrbits` is on. */
   onOrbits: ((orbits: OrbitInfo[]) => void) | null = null;
+  /** The answer to undo or redo: the bodies that exist now, or null if nothing changed. */
+  onRestored: ((action: 'undo' | 'redo', bodies: BodyInfo[] | null) => void) | null = null;
   latest: FrameSnapshot | null = null;
+  /** The state jumped (undo, redo): the next frame is not blended with the one before. */
+  private jumped = false;
   private prev: FrameSnapshot | null = null;
   /** Body id → parent id from the latest hierarchy: frames are blended relative to the parent. */
   private parents = new Map<number, number | null>();
@@ -56,7 +60,8 @@ export class SimClient {
           this.onLoaded?.(msg);
           break;
         case 'frame':
-          this.prev = this.latest;
+          this.prev = this.jumped ? null : this.latest;
+          this.jumped = false;
           this.prevAt = this.latestAt;
           this.latest = msg.frame;
           this.latestAt = performance.now();
@@ -79,6 +84,10 @@ export class SimClient {
           break;
         case 'collisions':
           this.onCollisions?.(msg.events);
+          break;
+        case 'restored':
+          if (msg.bodies) this.jumped = true;
+          this.onRestored?.(msg.action, msg.bodies);
           break;
         case 'orbits':
           this.onOrbits?.(msg.orbits);
@@ -139,6 +148,7 @@ export class SimClient {
     this.onPrediction = null;
     this.onCollisions = null;
     this.onOrbits = null;
+    this.onRestored = null;
     this.worker.terminate();
   }
 }

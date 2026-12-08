@@ -298,6 +298,18 @@ export class SceneView {
   }
 
   /**
+   * After an undo or redo: `bodies` are the bodies that exist now. Ids not known yet are added (a body the
+   * view never saw); ids that come back reuse their visuals, and bodies that are gone hide as deleted ones
+   * do. Trails, flashes and the prediction start over, since the time jumped.
+   */
+  syncBodies(bodies: readonly BodyInfo[]): void {
+    for (const b of bodies) this.addBody(b);
+    this.clearTrails();
+    this.clearFlashes();
+    this.setPrediction(null);
+  }
+
+  /**
    * One flash per merge, at its impact site, sized by log(energy); it fades over FLASH_MS of wall time
    * (`now`, ms, the clock of `render`). At most FLASH_MAX at once: a new one replaces the oldest.
    * If the focused body was absorbed, the focus moves to its survivor.

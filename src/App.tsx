@@ -6,10 +6,11 @@ import { BodyTree } from './ui/BodyTree';
 import { Hud } from './ui/Hud';
 import { Inspector, type BodyEdit } from './ui/Inspector';
 import { Palette } from './ui/Palette';
-import { keyAction, type KeyAction } from './ui/keys';
+import { editAction, keyAction, type KeyAction } from './ui/keys';
 import { attachPlacement, type PlacementInput } from './ui/placementInput';
 import { simStore, useSim, type Display, type SimState } from './ui/store';
 import { TimeBar } from './ui/TimeBar';
+import { Toast } from './ui/Toast';
 
 const HUD_REFRESH_MS = 250;
 const NO_WEBGL = 'WebGL is not available in this browser.';
@@ -40,7 +41,7 @@ function frameHas(frame: FrameSnapshot | null, id: number): boolean {
   return frame !== null && frame.ids.includes(id);
 }
 
-const KEY_HANDLERS: Record<Exclude<KeyAction, 'land' | 'cancel'>, (s: SimState) => void> = {
+const KEY_HANDLERS: Record<Exclude<KeyAction, 'land' | 'cancel' | 'delete'>, (s: SimState) => void> = {
   pause: (s) => s.togglePause(),
   slower: (s) => s.stepWarp(-1),
   faster: (s) => s.stepWarp(1),
@@ -126,8 +127,25 @@ export function App() {
     placementRef.current = placement;
     client.onBodyRemoved = (id) => {
       if (disposed) return;
+      const name = store.getState().bodies.get(id)?.name ?? 'body';
       store.getState().bodyRemoved(id);
       placement.onBodyRemoved(id);
+      // Only the user deletes bodies (removeBody).
+      store.getState().showToast(`Deleted ${name} · Ctrl+Z to undo`);
+    };
+    client.onRestored = (action, bodies) => {
+      if (disposed) return;
+      const s = store.getState();
+      if (!bodies) {
+        s.showToast(action === 'undo' ? 'Nothing to undo' : 'Nothing to redo');
+        return;
+      }
+      // Bodies that the undo or redo took away: a placement around one of them ends.
+      const now = new Set(bodies.map((b) => b.id));
+      for (const id of s.bodies.keys()) if (!now.has(id) && frameHas(client.latest, id)) placement.onBodyRemoved(id);
+      view.syncBodies(bodies);
+      s.restored(bodies);
+      s.showToast(action === 'undo' ? 'Undone · Ctrl+Shift+Z to redo' : 'Redone · Ctrl+Z to undo');
     };
     client.onPrediction = (msg) => {
       if (!disposed) placement.onPrediction(msg);
@@ -210,6 +228,12 @@ export function App() {
       // A focused form field handles its own keys (the warp slider included).
       const target = e.target instanceof Element ? e.target : null;
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      const edit = editAction(e);
+      if (edit) {
+        e.preventDefault();
+        clientRef.current?.send({ type: edit });
+        return;
+      }
       const action = keyAction(e);
       if (!action) return;
       if (action === 'pause') {
@@ -223,6 +247,12 @@ export function App() {
         // While placing, C commits a circular orbit; otherwise it lands on (or takes off from) the selection.
         if (s.placement.mode !== 'idle') placementRef.current?.circular();
         else viewRef.current?.toggleLanding(s.selectedId ?? s.lockedId);
+      } else if (action === 'delete') {
+        // Backspace or Delete removes the selected body at once; Ctrl+Z brings it back.
+        if (s.selectedId !== null && s.placement.mode === 'idle') {
+          e.preventDefault();
+          clientRef.current?.send({ type: 'removeBody', id: s.selectedId });
+        }
       } else if (action === 'cancel') {
         // Esc: cancel a placement, else deselect, else leave free or landed mode.
         if (s.placement.mode !== 'idle') s.cancelPlacement();
@@ -250,6 +280,7 @@ export function App() {
         <Inspector onEdit={onEdit} onDelete={onDelete} />
         <Palette />
         <TimeBar />
+        <Toast />
       </div>
       {error && (
         <div className="error-overlay" role="alert">

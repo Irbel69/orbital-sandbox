@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { keyAction } from './keys';
+import { editAction, keyAction } from './keys';
 
 const key = (k: string, mods: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; repeat: boolean }> = {}) =>
   keyAction({ key: k, ctrlKey: false, metaKey: false, altKey: false, repeat: false, ...mods });
@@ -24,6 +24,9 @@ describe('keyAction', () => {
     for (const k of ['n', 'N']) expect(key(k)).toBe('newBody');
     expect(key('x')).toBeNull();
     expect(key('Enter')).toBeNull();
+    expect(key('Backspace')).toBe('delete');
+    expect(key('Delete')).toBe('delete');
+    expect(key('Delete', { repeat: true })).toBeNull();
   });
 
   it('ignores every shortcut, Space included, when Ctrl, Meta or Alt is held', () => {
@@ -38,5 +41,22 @@ describe('keyAction', () => {
     expect(key('.', { repeat: true })).toBe('faster');
     expect(key(',', { repeat: true })).toBe('slower');
     for (const k of [' ', 'l', 't', 'i', 'c', 'g', 'h', 'o']) expect(key(k, { repeat: true })).toBeNull();
+  });
+});
+
+describe('editAction', () => {
+  const ed = (k: string, mods: Partial<KeyboardEvent> = {}) =>
+    editAction({ key: k, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, repeat: false, ...mods });
+  it('maps Ctrl/Cmd+Z to undo, Ctrl+Shift+Z and Ctrl+Y to redo', () => {
+    expect(ed('z', { ctrlKey: true })).toBe('undo');
+    expect(ed('z', { metaKey: true })).toBe('undo');
+    expect(ed('Z', { ctrlKey: true, shiftKey: true })).toBe('redo');
+    expect(ed('y', { ctrlKey: true })).toBe('redo');
+  });
+  it('ignores plain letters, Alt, other letters and auto-repeat', () => {
+    expect(ed('z')).toBeNull();
+    expect(ed('z', { ctrlKey: true, altKey: true })).toBeNull();
+    expect(ed('x', { ctrlKey: true })).toBeNull();
+    expect(ed('z', { ctrlKey: true, repeat: true })).toBeNull();
   });
 });

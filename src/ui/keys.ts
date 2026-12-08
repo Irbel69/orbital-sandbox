@@ -1,7 +1,7 @@
 /** What a keyboard shortcut does. */
 export type KeyAction =
   | 'pause' | 'slower' | 'faster' | 'labels' | 'trails' | 'scale' | 'grid' | 'habitable' | 'orbits' | 'land' | 'cancel'
-  | 'newBody';
+  | 'newBody' | 'delete';
 
 /**
  * Discrete shortcuts. The camera's held keys (W/A/S/D, R/F, Q/E, arrows) are read by `CameraController`.
@@ -17,6 +17,8 @@ const ACTIONS: Readonly<Record<string, KeyAction>> = {
   Escape: 'cancel',
   // Start placing a body, or switch to the next template.
   n: 'newBody',
+  // Remove the selected body at once (Ctrl+Z brings it back).
+  Backspace: 'delete', Delete: 'delete',
 };
 /** Held down, these step again; the toggles would flicker. */
 const REPEATS: ReadonlySet<KeyAction> = new Set(['slower', 'faster']);
@@ -33,4 +35,20 @@ export function keyAction(
   const action = ACTIONS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
   if (!action || (e.repeat && !REPEATS.has(action))) return null;
   return action;
+}
+
+export type EditAction = 'undo' | 'redo';
+
+/**
+ * Undo and redo: Ctrl+Z (Cmd+Z), Ctrl+Shift+Z and Ctrl+Y, by the printed letter. Not with Alt, and not
+ * on auto-repeat. The caller skips events aimed at form fields, which undo their own text.
+ */
+export function editAction(
+  e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat'>,
+): EditAction | null {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.repeat) return null;
+  const k = e.key.toLowerCase();
+  if (k === 'z') return e.shiftKey ? 'redo' : 'undo';
+  if (k === 'y' && !e.shiftKey) return 'redo';
+  return null;
 }

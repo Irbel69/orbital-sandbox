@@ -113,6 +113,14 @@ export interface SimState {
   cancelPlacement(): void;
   /** N: start placing the first template, or switch to the next one while placing or aiming. */
   cycleTemplate(): void;
+  /** A short message at the bottom of the screen (deleted, undone, …); null for none. `seq` restarts its timer. */
+  toast: { text: string; seq: number } | null;
+  showToast(text: string | null): void;
+  /**
+   * After an undo or redo: `bodies` exist now. Their infos join the known ones; the selection is kept if its
+   * body still exists, else cleared.
+   */
+  restored(bodies: readonly BodyInfo[]): void;
   /** Keeps the first error: later ones are usually consequences. */
   setError(message: string): void;
 }
@@ -143,6 +151,7 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     error: null,
     placement: IDLE,
     placementNotice: null,
+    toast: null,
 
     setWarp: (warp) => {
       const w = snapWarp(warp);
@@ -224,6 +233,14 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     cancelPlacement: () => {
       get().placementEvent({ type: 'cancel' });
     },
+    showToast: (text) => set((s) => ({ toast: text === null ? null : { text, seq: (s.toast?.seq ?? 0) + 1 } })),
+    restored: (bodies) =>
+      set((s) => {
+        const known = new Map(s.bodies);
+        for (const b of bodies) known.set(b.id, b);
+        const keep = s.selectedId !== null && bodies.some((b) => b.id === s.selectedId);
+        return { bodies: known, ...(keep ? {} : { selectedId: null, inspect: null }) };
+      }),
     bodyAdded: (info) => set((s) => ({ bodies: new Map(s.bodies).set(info.id, info) })),
     setError: (message) => {
       if (get().error === null) set({ error: message });

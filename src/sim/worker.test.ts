@@ -417,4 +417,48 @@ describe('worker commands', () => {
     vi.advanceTimersByTime(2000);
     expect(ofType(take(), 'orbits')).toHaveLength(0);
   });
+
+  it('undoes and redoes deletes, additions and edits, answering with the bodies that exist', async () => {
+    const { send, take } = await startWorker();
+    send({ type: 'setPaused', paused: true });
+    send({ type: 'load', scenario: 'solar-system' });
+    const loaded = ofType(take(), 'loaded')[0];
+    const id = (name: string) => loaded.bodies.find((b) => b.name === name)!.id;
+    const restored = () => ofType(take(), 'restored');
+
+    send({ type: 'undo' });
+    expect(restored()).toEqual([{ type: 'restored', action: 'undo', bodies: null }]);
+
+    send({ type: 'removeBody', id: id('Jupiter') });
+    take();
+    send({ type: 'undo' });
+    const [back] = restored();
+    expect(back.bodies!.find((b) => b.id === id('Jupiter'))).toEqual(loaded.bodies.find((b) => b.name === 'Jupiter'));
+    expect(back.bodies).toHaveLength(loaded.bodies.length);
+    vi.advanceTimersByTime(20);
+    expect([...ofType(take(), 'frame')[0].frame.ids]).toContain(id('Jupiter'));
+
+    send({ type: 'redo' });
+    expect(restored()[0].bodies!.some((b) => b.id === id('Jupiter'))).toBe(false);
+    send({ type: 'redo' });
+    expect(restored()[0].bodies).toBeNull();
+
+    // An addition, then an edit: undone in reverse order; a new edit clears redo.
+    send({ type: 'addBody', template: 'moon', position: [1e9, 0, 0], velocity: 'circular', relativeTo: id('Earth') });
+    const added = ofType(take(), 'bodyAdded')[0].info;
+    send({ type: 'setBody', id: id('Mars'), mass: 1e25 });
+    take();
+    send({ type: 'select', id: id('Mars') });
+    take();
+    send({ type: 'undo' });
+    const afterEdit = take();
+    expect(ofType(afterEdit, 'restored')[0].bodies!.some((b) => b.id === added.id)).toBe(true);
+    expect(ofType(afterEdit, 'inspect')[0].data!.mass).not.toBe(1e25);
+    send({ type: 'undo' });
+    expect(restored()[0].bodies!.some((b) => b.id === added.id)).toBe(false);
+    send({ type: 'removeBody', id: id('Venus') });
+    take();
+    send({ type: 'redo' });
+    expect(restored()[0].bodies).toBeNull();
+  });
 });
