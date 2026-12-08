@@ -65,6 +65,8 @@ Add each scenario as a pure builder with physics tests, and register it in `inde
 
    **Test:** it is unbound at the start (positive energy relative to the Sun).
 
+   **Implemented as:** `roguePlanet.ts`, the simple geometry: relative to the Sun, a hyperbola with perihelion q = 2 AU (just outside Mars's orbit), i = 30°, Ω = 0 and ω = 0 (the perihelion is at the ascending node: it comes up from below the ecliptic and crosses it at perihelion), starting inbound at 40 AU with 15 km/s (a = −4.94 AU, e = 1.405, v∞ ≈ 13.4 km/s). 5 M♃ (Jupiter's planet-only GM), radius 1 R♃, dt and the other bodies as in the Solar System, initial view the Sun at 60 AU. The Solar System keeps its barycentric frame, so the whole system drifts at ~70 m/s. Measured with all bodies (daily samples): perihelion 2.03 AU after 11.2 years; closest approaches Mars 0.76 AU, Venus 1.60, Mercury 1.69, Jupiter 2.89, Earth 3.00 AU. **The encounter is 11 years in**, so Task 7's `defaultWarp` for this scenario should be about 1 yr/s. Tests: start distance, speed, inbound; unbound; osculating q and i; the N-body perihelion (1.8–2.3 AU, 10.5–12 years).
+
 4. **`small-galaxy`:**
    - **Stars:** N = 1000 point-mass stars, each 1 M☉ with radius R☉, scaled up for visibility through a render hint (not the physics radius).
    - **Core:** around a 1e6 M☉ core, marked `star: true` and *not* a point.
