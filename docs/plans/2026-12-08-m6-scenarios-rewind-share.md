@@ -93,7 +93,7 @@ Add each scenario as a pure builder with physics tests, and register it in `inde
 
    **Test:** the planets are on the x axis and their speeds match the original formula.
 
-   **Implemented as:** `legacy2022.ts`. Everything is the original's: its AU (149.6e9 m, not the IAU 1.495978707e11), its G (6.67428e-11) in the speed formula, the masses (`globalMasses`), the radii, the colours (rgba → hex) and the body order. vy = −(2π/T)·x with T from Kepler's third law with 1.968e30 (bit-identical to the original formula, tested), vx = 0; the Sun at rest at the origin. Because the Sun's mass is 1.98892e30, the planets are ~0.5% slower than circular around it (as in the original), and the system's momentum is not zero (it drifts at ~12 m/s, also as in the original). dt 3600 s, initial view the Sun at 40 AU. Bodies are named like the Solar System's, so they get the same textures (`BodyInfo.style` falls back to the name); flat colours would need a style override (Task 6/7 decision).
+   **Implemented as:** `legacy2022.ts`. Everything is the original's: its AU (149.6e9 m, not the IAU 1.495978707e11), its G (6.67428e-11) in the speed formula, the masses (`globalMasses`), the radii, the colours (rgba → hex) and the body order. vy = −(2π/T)·x with T from Kepler's third law with 1.968e30 (bit-identical to the original formula, tested), vx = 0; the Sun at rest at the origin. Because the Sun's mass is 1.98892e30, the planets are ~0.5% slower than circular around it (as in the original), and the system's momentum is not zero (its barycentre drifts at 15.7 m/s, also as in the original). dt 3600 s, initial view the Sun at 40 AU. Bodies are named like the Solar System's, so they get the same textures (`BodyInfo.style` falls back to the name); flat colours would need a style override (Task 6/7 decision).
 
 **Commit:** one commit per scenario, `feat(scenarios): <name>`.
 
@@ -119,6 +119,14 @@ Debris is excluded.
 - the round trip is exact: float64 survives JSON, because `JSON.stringify` keeps 17 significant digits;
 - each invalid field is rejected with the field name in the message;
 - the encoded size of the Solar System is under 4 KB.
+
+**Implemented as:** `src/sim/sceneDoc.ts`.
+- `docFromState(state, infos: ReadonlyMap<id, BodyInfo>, scenario, time, view?)` skips `Kind.Test`, throws for a massive body without a `BodyInfo`, writes `style`/`star`/`point` only when set, and turns −0 into 0 (JSON would, so the round trip is exact with `toEqual`).
+- `validateDoc` returns a clean copy with only the known fields (no extra keys survive into the worker or storage). Errors read `invalid scene: <field> <rule>, got <value>` with the field path (`bodies[3].mass`, `view.distance`). Beyond the plan: 1 to 5000 bodies (an empty scene is rejected); `color` must be `#rrggbb` (it reaches the DOM); `name` 1–100 characters, `style` ≤ 64, `view.focus` ≤ 100; `radius` ≥ 0 (as `BodyState` allows).
+- `decodeDoc` rejects strings over 2,000,000 characters before decompressing, and anything that does not decompress to JSON ("the link does not contain a scene").
+- The scenario id list is now a run-time constant, `SCENARIO_IDS` in `scenarios/types.ts` (`ScenarioId` is derived from it). `BodyInfo` gained `point?` (set by the worker in Task 5).
+- `lz-string` 1.5.0 (ships its own types).
+- Measured encoded sizes (characters): Solar System 1854 (JSON 2366; the test bound is the plan's 4 KB), earth-moon 494, binary-star 575, rogue-planet 1957, legacy-2022 957, **small-galaxy 41,655** (N = 400; under Task 7's 60 KB share limit, N = 1000 would not have been).
 
 **Commit:** `feat(sim): versioned scene documents with URL-safe encoding`
 

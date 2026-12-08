@@ -12,6 +12,8 @@ export interface BodyInfo {
   star: boolean;
   /** Key into BODY_STYLES (texture, pole, spin) for a body created from a template; else the name is the key. */
   style?: string;
+  /** Render hint: drawn as a point sprite, without label, trail or tree row (galaxy stars). */
+  point?: boolean;
 }
 
 export type Vec3 = [number, number, number];

@@ -1,7 +1,11 @@
 import type { BodyInit } from '../physics/state';
 
-export type ScenarioId = 'solar-system' | 'earth-moon' | 'binary-star' | 'rogue-planet' | 'small-galaxy'
-  | 'legacy-2022';
+/** Every scenario id, at run time (for validating documents). */
+export const SCENARIO_IDS = [
+  'solar-system', 'earth-moon', 'binary-star', 'rogue-planet', 'small-galaxy', 'legacy-2022',
+] as const;
+
+export type ScenarioId = (typeof SCENARIO_IDS)[number];
 
 export interface ScenarioBody extends BodyInit {
   name: string;
