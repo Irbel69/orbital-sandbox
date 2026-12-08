@@ -5,6 +5,7 @@ import { Kind, type BodyState } from '../physics/state';
 import { loadScenario } from '../scenarios';
 import { nextName, templateById, type BodyTemplate } from '../scenarios/templates';
 import { circularVelocity, dominantBodyAt, velocityForSpeed } from './inspect';
+import { computeOrbits } from './orbits';
 import { orbitPeriod, predictionSettings } from './prediction';
 import {
   frameTransferables, packFrame, type BodyInfo, type FromWorker, type ToWorker, type Vec3,
@@ -37,6 +38,13 @@ let lastPostedTime = NaN;
 const publisher = new LivePublisher();
 /** The scenario's step (s), used for predictions. */
 let baseDt = 3600;
+/** Wall-clock ms between `orbits` messages while time moves. */
+const ORBITS_MS = 500;
+let orbitsOn = false;
+/** Post `orbits` on the next publish (turned on, or a command changed the bodies). */
+let orbitsForced = false;
+let orbitsAt = -Infinity;
+let orbitsTime = NaN;
 /** Every name given in this scenario, including bodies since removed, so new names are never reused. */
 let names: string[] = [];
 
@@ -176,6 +184,9 @@ function handle(msg: ToWorker): void {
     case 'select':
       publisher.select(msg.id);
       break;
+    case 'watchOrbits':
+      orbitsOn = msg.on;
+      break;
     case 'setBody': {
       // Read sim.state each time: restore() replaces the object.
       const s = runner?.sim.state;
@@ -288,12 +299,22 @@ function handle(msg: ToWorker): void {
 /** Posts the hierarchy and inspection messages that are due (or forced by an edit). */
 function publish(): void {
   if (!runner) return;
-  for (const msg of publisher.publish(runner.sim.state, runner.sim.time, performance.now())) scope.postMessage(msg);
+  const now = performance.now();
+  const { state, time } = runner.sim;
+  for (const msg of publisher.publish(state, time, now)) scope.postMessage(msg);
+  if (orbitsOn && (orbitsForced || (now - orbitsAt >= ORBITS_MS && time !== orbitsTime))) {
+    // The parents of the publish just above: at most ORBITS_MS old.
+    scope.postMessage({ type: 'orbits', orbits: computeOrbits(state, publisher.parents) });
+    orbitsAt = now;
+    orbitsTime = time;
+  }
+  orbitsForced = false;
 }
 
 scope.onmessage = (event) => {
   // A prediction changes nothing in the simulation, so it does not force a frame.
   if (event.data.type !== 'predict') dirty = true;
+  if (event.data.type !== 'predict' && event.data.type !== 'select') orbitsForced = true;
   try {
     handle(event.data);
     publish();

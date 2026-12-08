@@ -2,6 +2,7 @@ import type { BodyState } from '../physics/state';
 import type { TemplateId } from '../scenarios/templates';
 import type { ScenarioId } from '../scenarios/types';
 import type { HierarchyEntry, InspectData } from './inspect';
+import type { OrbitInfo } from './orbits';
 
 /** Static, per-body data sent once when a scenario loads. */
 export interface BodyInfo {
@@ -56,6 +57,8 @@ export type ToWorker =
   | { type: 'setPaused'; paused: boolean }
   /** The page is hidden: stop stepping without touching the user's paused setting. */
   | { type: 'setHidden'; hidden: boolean }
+  /** Stream `orbits` messages (about 2 Hz while time moves, and after every change) or stop them. */
+  | { type: 'watchOrbits'; on: boolean }
   /** The body to stream `inspect` messages for, or null for none. */
   | { type: 'select'; id: number | null }
   /**
@@ -97,6 +100,11 @@ export type FromWorker =
   | { type: 'hierarchy'; entries: HierarchyEntry[] }
   /** The selected body, about every 250 ms while time moves and at once after a change; null once it is gone. */
   | { type: 'inspect'; data: InspectData | null }
+  /**
+   * Every massive body's mass and osculating orbit around its Hill parent, while `watchOrbits` is on: about
+   * every 500 ms while time moves, and at once after a command that may change them.
+   */
+  | { type: 'orbits'; orbits: OrbitInfo[] }
   /** A removeBody command deleted this body. */
   | { type: 'bodyRemoved'; id: number }
   /** An addBody command created this body. */

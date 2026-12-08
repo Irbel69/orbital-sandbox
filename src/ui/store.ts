@@ -16,9 +16,17 @@ export interface Display {
   labels: boolean;
   trails: TrailFrame;
   scale: ScaleMode;
+  /** G: polar grid around the locked body. */
+  grid: boolean;
+  /** H: habitable zones. */
+  habitable: boolean;
+  /** O: osculating orbits. */
+  orbits: boolean;
 }
 
-const INITIAL_DISPLAY: Display = { labels: true, trails: 'star', scale: 'visual' };
+const INITIAL_DISPLAY: Display = {
+  labels: true, trails: 'star', scale: 'visual', grid: false, habitable: false, orbits: false,
+};
 const NEXT_TRAILS: Record<TrailFrame, TrailFrame> = { off: 'star', star: 'focus', focus: 'off' };
 
 /**
@@ -70,6 +78,8 @@ export interface SimState {
   toggleLabels(): void;
   cycleTrails(): void;
   toggleScale(): void;
+  /** Flips one of the boolean overlays (grid, habitable zones, orbits). */
+  toggleOverlay(key: 'grid' | 'habitable' | 'orbits'): void;
   /** A scenario loaded: new bodies, lock and selection on the initial body, no hierarchy or inspection yet. */
   loaded(bodies: readonly BodyInfo[], lockedId: number): void;
   /**
@@ -155,6 +165,7 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     toggleLabels: () => get().setDisplay({ labels: !get().display.labels }),
     cycleTrails: () => get().setDisplay({ trails: NEXT_TRAILS[get().display.trails] }),
     toggleScale: () => get().setDisplay({ scale: get().display.scale === 'real' ? 'visual' : 'real' }),
+    toggleOverlay: (key) => get().setDisplay({ [key]: !get().display[key] }),
     loaded: (bodies, lockedId) =>
       set({
         bodies: new Map(bodies.map((b) => [b.id, b])),

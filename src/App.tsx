@@ -27,7 +27,13 @@ function applyDisplay(view: SceneView, d: Display): void {
   view.showLabels = d.labels;
   view.trailFrame = d.trails;
   view.scaleMode = d.scale;
+  view.showGrid = d.grid;
+  view.showHabitable = d.habitable;
+  view.showOrbits = d.orbits;
 }
+
+/** The orbits stream feeds the orbit paths and the stars' masses for the habitable zones. */
+const wantsOrbits = (d: Display) => d.orbits || d.habitable;
 
 /** True if the frame contains body `id` (O(n), called at most a few times per second). */
 function frameHas(frame: FrameSnapshot | null, id: number): boolean {
@@ -41,6 +47,9 @@ const KEY_HANDLERS: Record<Exclude<KeyAction, 'land' | 'cancel'>, (s: SimState) 
   labels: (s) => s.toggleLabels(),
   trails: (s) => s.cycleTrails(),
   scale: (s) => s.toggleScale(),
+  grid: (s) => s.toggleOverlay('grid'),
+  habitable: (s) => s.toggleOverlay('habitable'),
+  orbits: (s) => s.toggleOverlay('orbits'),
   newBody: (s) => s.cycleTemplate(),
 };
 
@@ -130,6 +139,9 @@ export function App() {
       // Only the placement creates bodies: select the new one and fly to it.
       store.getState().lock(info.id);
     };
+    client.onOrbits = (orbits) => {
+      if (!disposed) view.setOrbits(orbits);
+    };
     client.onCollisions = (events) => {
       if (disposed) return;
       view.addCollisions(events, performance.now());
@@ -143,6 +155,7 @@ export function App() {
       if (s.warp !== prev.warp) client.send({ type: 'setWarp', warp: s.warp });
       if (s.paused !== prev.paused) client.send({ type: 'setPaused', paused: s.paused });
       if (s.display !== prev.display) applyDisplay(view, s.display);
+      if (wantsOrbits(s.display) !== wantsOrbits(prev.display)) client.send({ type: 'watchOrbits', on: wantsOrbits(s.display) });
       if (s.selectedId !== prev.selectedId) client.send({ type: 'select', id: s.selectedId });
       if (s.lockRequest !== prev.lockRequest && s.lockedId !== null) view.focusOn(s.lockedId);
     });
@@ -152,6 +165,7 @@ export function App() {
     client.send({ type: 'setWarp', warp: initial.warp });
     client.send({ type: 'setPaused', paused: initial.paused });
     client.send({ type: 'setHidden', hidden: document.hidden });
+    client.send({ type: 'watchOrbits', on: wantsOrbits(initial.display) });
 
     let raf = 0;
     const loop = () => {

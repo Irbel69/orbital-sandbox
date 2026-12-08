@@ -14,6 +14,9 @@ describe('keyAction', () => {
     for (const k of ['l', 'L']) expect(key(k)).toBe('labels');
     for (const k of ['t', 'T']) expect(key(k)).toBe('trails');
     for (const k of ['i', 'I']) expect(key(k)).toBe('scale');
+    for (const k of ['g', 'G']) expect(key(k)).toBe('grid');
+    for (const k of ['h', 'H']) expect(key(k)).toBe('habitable');
+    for (const k of ['o', 'O']) expect(key(k)).toBe('orbits');
     // R is the camera's up key now (CameraController), not a shortcut.
     expect(key('r')).toBeNull();
     for (const k of ['c', 'C']) expect(key(k)).toBe('land');
@@ -34,6 +37,6 @@ describe('keyAction', () => {
   it('repeats warp steps but not toggles', () => {
     expect(key('.', { repeat: true })).toBe('faster');
     expect(key(',', { repeat: true })).toBe('slower');
-    for (const k of [' ', 'l', 't', 'i', 'c']) expect(key(k, { repeat: true })).toBeNull();
+    for (const k of [' ', 'l', 't', 'i', 'c', 'g', 'h', 'o']) expect(key(k, { repeat: true })).toBeNull();
   });
 });

@@ -22,7 +22,9 @@ describe('sim store', () => {
     expect(INITIAL_WARP).toBe(DAY);
     expect(s.paused).toBe(false);
     expect(s.achievedWarp).toBeNull();
-    expect(s.display).toEqual({ labels: true, trails: 'star', scale: 'visual' });
+    expect(s.display).toEqual({
+      labels: true, trails: 'star', scale: 'visual', grid: false, habitable: false, orbits: false,
+    });
     expect(s.lockedId).toBeNull();
     expect(s.selectedId).toBeNull();
   });
@@ -87,6 +89,12 @@ describe('sim store', () => {
     expect(st().display.trails).toBe('off');
     st().toggleScale();
     expect(st().display.scale).toBe('real');
+    for (const k of ['grid', 'habitable', 'orbits'] as const) {
+      st().toggleOverlay(k);
+      expect(st().display[k]).toBe(true);
+      st().toggleOverlay(k);
+      expect(st().display[k]).toBe(false);
+    }
   });
 
   it('loads bodies, locking and selecting the initial body and clearing old data', () => {

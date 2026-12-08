@@ -5,6 +5,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { RenderFrame } from '../sim/interpolate';
+import type { OrbitInfo } from '../sim/orbits';
 import type { BodyInfo, CollisionInfo } from '../sim/protocol';
 import { defaultPlacementOffset, rayPlaneZ } from '../ui/placement';
 import { createBodyVisual, type BodyVisual } from './bodyVisual';
@@ -17,6 +18,7 @@ import {
 } from './effects';
 import { fallbackFocus } from './focus';
 import { labelOffsetPx } from './labels';
+import { Overlays } from './overlayObjects';
 import { pickBody, type PickCandidate } from './picking';
 import { skyRotation } from './sky';
 import { TextureCache } from './textures';
@@ -135,6 +137,8 @@ export class SceneView {
   private readonly visuals = new Map<number, BodyVisual>();
   private readonly labelRenderer = new CSS2DRenderer();
   private readonly labels = new Map<number, Label>();
+  /** Grid (G), habitable zones (H) and orbits (O). */
+  private readonly overlays = new Overlays();
   private labelsOn = true;
   /** One per non-star body. */
   private readonly trails = new Map<number, TrailLine>();
@@ -241,7 +245,7 @@ export class SceneView {
       transparent: true, opacity: GHOST_OPACITY, depthWrite: false,
     }));
     this.ghost.visible = false;
-    this.scene.add(this.debris, this.predictionLine, this.impactMarker, this.ghost);
+    this.scene.add(this.debris, this.predictionLine, this.impactMarker, this.ghost, this.overlays.root);
     // Overlay above the canvas. Its root lets the pointer through (styles.css); only the labels catch it.
     this.labelRenderer.domElement.className = 'label-layer';
     canvas.after(this.labelRenderer.domElement);
@@ -267,6 +271,7 @@ export class SceneView {
     this.clearFlashes();
     this.setPrediction(null);
     this.setGhost(null);
+    this.overlays.clear();
     this.lastFrame = null;
     for (const b of bodies) this.addBody(b);
     this.pendingSince.clear(); // a scenario's bodies are in its first frame
@@ -368,6 +373,26 @@ export class SceneView {
 
   get scaleMode(): ScaleMode {
     return this.scale;
+  }
+
+  /** G: the polar grid around the locked body. */
+  set showGrid(on: boolean) {
+    this.overlays.showGrid = on;
+  }
+
+  /** H: habitable zones around the stars (needs `setOrbits` for the masses). */
+  set showHabitable(on: boolean) {
+    this.overlays.showHabitable = on;
+  }
+
+  /** O: osculating orbits (from `setOrbits`). */
+  set showOrbits(on: boolean) {
+    this.overlays.showOrbits = on;
+  }
+
+  /** The worker's latest `orbits` message. */
+  setOrbits(orbits: readonly OrbitInfo[]): void {
+    this.overlays.setOrbits(orbits, this.infos);
   }
 
   /** Show or hide all body labels. */
@@ -553,6 +578,10 @@ export class SceneView {
     this.updateFlashes(origin, now, fovY, heightPx);
     this.updatePrediction(frame, origin, fovY, heightPx);
     this.updateGhost(origin, fovY, heightPx);
+    this.overlays.update({
+      position: (id) => this.refPosition(id), infos: this.infos, ids: index.keys(), origin,
+      camera: this.camera.position, centerId: this.focusId,
+    });
     this.composer.render();
     this.updateLabels();
     this.labelRenderer.render(this.scene, this.camera);
@@ -582,6 +611,7 @@ export class SceneView {
     this.controller.dispose();
     this.clearBodies();
     this.clearFlashes();
+    this.overlays.dispose();
     this.debris.geometry.dispose();
     this.debris.material.dispose();
     this.predictionLine.geometry.dispose();

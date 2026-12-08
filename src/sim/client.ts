@@ -1,5 +1,6 @@
 import { alphaFor, interpolateFrames, type RenderFrame } from './interpolate';
 import type { HierarchyEntry, InspectData } from './inspect';
+import type { OrbitInfo } from './orbits';
 import { PredictionThrottle } from './prediction';
 import type { TemplateId } from '../scenarios/templates';
 import type { BodyInfo, CollisionInfo, FrameSnapshot, FromWorker, LoadedMessage, ToWorker, Vec3 } from './protocol';
@@ -27,6 +28,8 @@ export class SimClient {
   onPrediction: ((msg: PredictionMessage) => void) | null = null;
   /** Merges since the last worker tick. */
   onCollisions: ((events: CollisionInfo[]) => void) | null = null;
+  /** Masses and orbits of the massive bodies, while `watchOrbits` is on. */
+  onOrbits: ((orbits: OrbitInfo[]) => void) | null = null;
   latest: FrameSnapshot | null = null;
   private prev: FrameSnapshot | null = null;
   /** Body id → parent id from the latest hierarchy: frames are blended relative to the parent. */
@@ -76,6 +79,9 @@ export class SimClient {
           break;
         case 'collisions':
           this.onCollisions?.(msg.events);
+          break;
+        case 'orbits':
+          this.onOrbits?.(msg.orbits);
           break;
         case 'error':
           // The simulation stopped; a prediction in flight may never be answered.
@@ -132,6 +138,7 @@ export class SimClient {
     this.onBodyAdded = null;
     this.onPrediction = null;
     this.onCollisions = null;
+    this.onOrbits = null;
     this.worker.terminate();
   }
 }

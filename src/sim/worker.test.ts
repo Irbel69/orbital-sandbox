@@ -381,4 +381,40 @@ describe('worker commands', () => {
       }
     }
   });
+
+  it('streams orbits for every massive body at about 2 Hz while watched', async () => {
+    const { send, take } = await startWorker();
+    send({ type: 'load', scenario: 'solar-system' });
+    const loaded = ofType(take(), 'loaded')[0];
+    const id = (name: string) => loaded.bodies.find((b) => b.name === name)!.id;
+    vi.advanceTimersByTime(1000);
+    expect(ofType(take(), 'orbits')).toHaveLength(0); // not watched
+
+    send({ type: 'watchOrbits', on: true });
+    const [first] = ofType(take(), 'orbits'); // at once
+    expect(first.orbits).toHaveLength(loaded.bodies.length);
+    const moon = first.orbits.find((o) => o.id === id('Moon'))!;
+    expect(moon.parentId).toBe(id('Earth'));
+    expect(moon.orbit!.p).toBeGreaterThan(3.5e8);
+    expect(moon.orbit!.p).toBeLessThan(4.1e8);
+    const sun = first.orbits.find((o) => o.id === id('Sun'))!;
+    expect(sun.orbit).toBeNull();
+    expect(sun.mass).toBeGreaterThan(1.9e30);
+
+    vi.advanceTimersByTime(2000);
+    const n = ofType(take(), 'orbits').length;
+    expect(n).toBeGreaterThanOrEqual(3);
+    expect(n).toBeLessThanOrEqual(5);
+
+    // Paused: nothing moves, so nothing is sent until a command changes something.
+    send({ type: 'setPaused', paused: true });
+    take();
+    vi.advanceTimersByTime(2000);
+    expect(ofType(take(), 'orbits')).toHaveLength(0);
+
+    send({ type: 'watchOrbits', on: false });
+    send({ type: 'setPaused', paused: false });
+    vi.advanceTimersByTime(2000);
+    expect(ofType(take(), 'orbits')).toHaveLength(0);
+  });
 });
