@@ -55,4 +55,6 @@ Only items that are clearly safe and small; update `review-followups.md`.
 
 `CHANGELOG.md` with `v2.0.0` (unreleased, the 3D rewrite by milestone) and `v1.0.0-legacy` (the 2022–2023 original, tag `v1-legacy`). `package.json` version to 2.0.0. No tag, no release, no merge.
 
+**Implemented as:** `CHANGELOG.md` with v2.0.0 (unreleased, by milestone) and v1-legacy; `package.json` (and the lock file) at 2.0.0. The tag, the GitHub release and the merge to `master` are the owner's call.
+
 **Commit:** `docs: CHANGELOG for v2.0.0`
