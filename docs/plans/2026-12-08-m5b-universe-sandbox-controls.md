@@ -82,6 +82,8 @@ The pure math lives in `src/render/cameraModes.ts` with tests:
    **Commit:** `feat(ui): single click selects, double click locks the camera`
 
    **Implemented as:** the store's `focusId` became `lockedId`. `lock(id)` is the user's request: it selects the body and bumps `lockRequest`, which `App` turns into `view.focusOn`, so a double-click on the anchor body re-locks from free mode. `locked(id, auto)` is the view's report, with the old fallback selection rule. `cameraMode` mirrors the view (the tree's ◎ and the inspector's "Lock camera" button show the lock only while locked). `SceneView.onBodyClick(id, double)` serves both the canvas (the controller detects a double click: two clicks within 400 ms and 8 px) and the labels (`click`/`dblclick`). Tree rows and the inspector button lock; Enter or Space on a row activates its button, so it locks too. A new body is locked on. Esc cancels the placement, else deselects, else returns to the last locked body. While placing, C still commits a circular orbit.
+
+   **Review fixes** (`fix(render): camera review fixes`): free flight is braked by `limitApproach` (one frame closes at most half the distance to the nearest surface and never ends below 1.002 R; the velocity becomes what was travelled), and the minimum fly speed is 0.5 m/s; the wheel and pinch dolly is clamped by `clampDolly` with the dolly still pending (decaying with τ); `reanchor(absorbed, survivor)` for every merge keeps a free camera in place anchored on the survivor and takes a landed one off into free mode; a lock on a body missing from the frames waits up to 2 s for it without moving the camera. A drag clears the last click (no false double clicks); held keys use `e.code`, and Meta clears them; the wheel returns early when landed; free pans scale by min(anchor distance, nearest surface); a click on empty space deselects; the landed body is drawn with a 256 × 128 sphere.
 3. **Display overlays:**
    - **G grid:** a polar grid on the plane parallel to the ecliptic through the locked body. Rings are spaced at 1-2-5 × 10ⁿ m, chosen by camera distance, and fade with distance.
    - **H habitable zone:** for every star, an annulus from 0.95 to 1.67 AU × √(L/L☉), with L/L☉ = (M/M☉)^3.5 for main-sequence stars. Show it as a translucent green ring in the star's equatorial plane (or the ecliptic). The pure L and HZ helpers get tests.
@@ -89,6 +91,8 @@ The pure math lives in `src/render/cameraModes.ts` with tests:
    - **I icons:** the existing visual/real scale toggle, now on I.
 
    **Commit:** one per overlay.
+
+   **Implemented as:** one commit for the three overlays, since they share the worker message and the overlay module. `overlays.ts` (pure, tested): `gridStep` (the 1-2-5 step ≥ a quarter of the camera distance), `luminosity`, `habitableZone`, `orbitPoints` (ellipse: 257 points from a given true anomaly, closed; parabola and hyperbola: 256 points between r = 3 q on both sides, always inside the asymptotes) and `trueAnomalyOf`. The worker's `orbits` message (`watchOrbits` on while O or H is on; ~2 Hz while time moves, at once after any command but select/predict) carries every massive body's mass and `p = h²/μ, e, i, node, argPeri` around its Hill parent (`sim/orbits.ts`, tested). `overlayObjects.ts` draws: a 10-ring, 12-spoke grid with per-vertex alpha fading outwards; one shared annulus geometry (0.95–1.67) scaled by AU·√L per star, translucent green in the ecliptic plane; one line per orbit in the body's colour at 0.4 alpha, at parent − origin, resampled so that a point sits on the body (a chord of a 256-point 1 AU circle cuts ~11 000 km inside, which visibly missed Earth). The HUD toggles show the key and state of G, H, O, I (Icons = visual scale), L and T.
 4. **Undo/redo:** the worker keeps an undo stack of up to 30 packed snapshots, reusing the M6 `RewindBuffer` packing.
    - Push before each user mutation (`addBody`, `setBody`, `removeBody`).
    - `undo` restores the top entry and pushes the current state onto a redo stack. Any new mutation clears redo.
@@ -97,12 +101,18 @@ The pure math lives in `src/render/cameraModes.ts` with tests:
    - Toast messages: "Deleted Jupiter · Ctrl+Z to undo".
 
    **Commit:** `feat: undo/redo for edits; immediate delete`
+
+   **Implemented as:** `packState`/`restoreState` were extracted from `RewindBuffer` (which drops entries at or after a new entry's time, so it cannot hold several edits made while paused); `undo.ts` `UndoStack` (≤ 30, tested) uses them. The worker records before a mutation only when it will happen (the id exists, the reference body exists), keeps every body's `BodyInfo`, and answers `undo`/`redo` with `restored` (the bodies that exist now, or null). The client does not blend the next frame with the one before; `SceneView.syncBodies` adds unknown bodies (ids that come back reuse their hidden visuals) and restarts trails, flashes and the prediction; the store learns the infos and drops a selection that is gone; a placement around a body that vanished ends. Toasts: "Deleted Jupiter · Ctrl+Z to undo", "Undone · Ctrl+Shift+Z to redo", "Nothing to undo".
 5. **Keys and UI:** 1–8 template hotkeys (shown on the palette buttons), Tab hides the UI, F10 screenshot, F1/? help overlay, Esc cascade. Keep all existing guards: modifiers, form fields, auto-repeat. Remove N, and move R to camera-up.
 
    **Commit:** `feat(ui): Universe Sandbox key bindings, hide UI, screenshot, help overlay`
+
+   **Implemented as:** `templateHotkey` reads 1–8 by `e.code` (digit row or keypad, so AZERTY works) and `templateForHotkey` maps it to the palette (6 templates today); the same key again cancels (`toggleTemplate`, as the palette button). `nextTemplate` and N are gone. Tab (`hideUi`) toggles `uiHidden` only when the focus is on the body or the canvas and Shift is not held; `.hud[hidden]` hides every panel (the labels stay, they are L's). F10: `SceneView.requestScreenshot` reads `toDataURL` right after the next `composer.render()`, in the same task, so `preserveDrawingBuffer` stays off. F1 or ? toggles `Help` (outside the HUD, from `bindings.ts`, which the README table mirrors); while it is open only Esc and F1/? act. Esc: help → placement → selection → back to the locked body.
 6. **Docs:** a README controls table and `CLAUDE.md`.
 
    **Commit:** `docs: controls`
+
+   **Implemented as:** a README controls table and CLAUDE.md (CameraController, cameraModes, overlays, undo, lockedId/cameraMode, keys).
 
 **Rules:**
 - TDD for the pure parts. Never loosen tolerances.
