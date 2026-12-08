@@ -93,6 +93,8 @@ Add each scenario as a pure builder with physics tests, and register it in `inde
 
    **Test:** the planets are on the x axis and their speeds match the original formula.
 
+   **Implemented as:** `legacy2022.ts`. Everything is the original's: its AU (149.6e9 m, not the IAU 1.495978707e11), its G (6.67428e-11) in the speed formula, the masses (`globalMasses`), the radii, the colours (rgba → hex) and the body order. vy = −(2π/T)·x with T from Kepler's third law with 1.968e30 (bit-identical to the original formula, tested), vx = 0; the Sun at rest at the origin. Because the Sun's mass is 1.98892e30, the planets are ~0.5% slower than circular around it (as in the original), and the system's momentum is not zero (it drifts at ~12 m/s, also as in the original). dt 3600 s, initial view the Sun at 40 AU. Bodies are named like the Solar System's, so they get the same textures (`BodyInfo.style` falls back to the name); flat colours would need a style override (Task 6/7 decision).
+
 **Commit:** one commit per scenario, `feat(scenarios): <name>`.
 
 ## Task 3: Scene document (`src/sim/sceneDoc.ts`, pure)
