@@ -15,7 +15,7 @@ export function Hud({ menus, onUndo, onRedo }: { menus?: ReactNode; onUndo: () =
     <header className="hud-header">
       <div className="hud-top">
         <span className="hud-title">
-          ORBITAL SANDBOX · <a href="./legacy/" title="Play the 2022 original"><span className="hud-title-long">play the </span>2022 original</a>
+          ORBITAL SANDBOX · <a href="./legacy/" title="Play the 2022 original school project"><span className="hud-title-long">play the </span>2022 original<span className="hud-title-long"> school project</span></a>
         </span>
         {menus}
       </div>
