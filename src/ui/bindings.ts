@@ -19,7 +19,7 @@ export const BINDINGS: readonly { group: string; items: readonly [keys: string, 
       ['Drag', 'Orbit the locked body, or look around'],
       ['Pinch', 'Zoom'],
       ['↶ ↷ ? ⤢ (top bar)', 'Undo, redo, this help, hide the interface'],
-      ['Inspector buttons', 'Lock camera, land or take off, delete'],
+      ['Inspector buttons', 'Lock the camera, land or take off, delete'],
     ],
   },
   {

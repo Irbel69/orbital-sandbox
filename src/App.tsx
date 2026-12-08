@@ -13,6 +13,7 @@ import { ScenarioMenu } from './ui/ScenarioMenu';
 import { SceneMenu, type SceneActions } from './ui/SceneMenu';
 import { previousRewindEntry, rewindFrom, sceneFromHash, type PendingRewind } from './ui/sceneIO';
 import { Help } from './ui/Help';
+import { Loading } from './ui/Loading';
 import { editAction, fieldOwnsKey, keyAction, templateHotkey, type KeyAction } from './ui/keys';
 import { templateForHotkey } from './ui/placement';
 import { attachPlacement, type PlacementInput } from './ui/placementInput';
@@ -142,6 +143,10 @@ export function App() {
     view.onCameraModeChange = (mode) => {
       if (!disposed) store.getState().setCameraMode(mode);
     };
+    view.onTexturesPending = (n) => {
+      if (!disposed) store.getState().setTexturesPending(n);
+    };
+    store.getState().setTexturesPending(view.texturesPending);
     client.onLoaded = (msg) => {
       if (disposed) return;
       view.setBodies(msg.bodies);
@@ -420,6 +425,7 @@ export function App() {
         </div>
       </div>
       <ShowUiButton />
+      {!error && !linkError && <Loading />}
       <Help />
       {error && (
         <div className="error-overlay" role="alert">

@@ -26,8 +26,22 @@ export class TextureCache {
   /** Files whose failure was already reported: a retry that fails again stays quiet. */
   private readonly warned = new Set<string>();
   private disposed = false;
+  /** Loads in flight (for a loading indicator). */
+  private inFlight = 0;
+  /** Called whenever the number of loads in flight changes. */
+  onPendingChange: ((pending: number) => void) | null = null;
 
   constructor(private readonly anisotropy: number, private readonly baseUrl = './textures/') {}
+
+  /** The number of loads in flight. */
+  get pending(): number {
+    return this.inFlight;
+  }
+
+  private settle(): void {
+    this.inFlight--;
+    if (!this.disposed) this.onPendingChange?.(this.inFlight);
+  }
 
   request(file: string, onLoad: Listener, options: TextureOptions = {}): void {
     const { srgb = true, flipY = true, mapping } = options;
@@ -43,9 +57,12 @@ export class TextureCache {
     }
     const created: Entry = { texture: null, listeners: [onLoad] };
     this.entries.set(key, created);
+    this.inFlight++;
+    this.onPendingChange?.(this.inFlight);
     this.loader.load(
       this.baseUrl + file,
       (texture) => {
+        this.settle();
         if (this.disposed) {
           texture.dispose();
           return;
@@ -62,6 +79,7 @@ export class TextureCache {
       },
       undefined,
       (err) => {
+        this.settle();
         // The plain colour stays: a missing texture must not leave the scene black.
         if (!this.warned.has(file)) {
           this.warned.add(file);
@@ -75,6 +93,7 @@ export class TextureCache {
 
   dispose(): void {
     this.disposed = true;
+    this.onPendingChange = null;
     for (const e of this.entries.values()) e.texture?.dispose();
     this.entries.clear();
   }

@@ -128,6 +128,9 @@ export interface SimState {
   /** Tab: the whole UI (panels, palette, time bar) is hidden. */
   uiHidden: boolean;
   toggleUi(): void;
+  /** Texture loads in flight (the loading indicator shows while there are any, or before the first load). */
+  texturesPending: number;
+  setTexturesPending(n: number): void;
   /** F1 or ?: the help overlay with every binding. */
   helpOpen: boolean;
   setHelp(open: boolean): void;
@@ -270,6 +273,8 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     },
     uiHidden: false,
     toggleUi: () => set((s) => ({ uiHidden: !s.uiHidden })),
+    texturesPending: 0,
+    setTexturesPending: (n) => set({ texturesPending: n }),
     helpOpen: false,
     setHelp: (open) => set({ helpOpen: open }),
     cancelPlacement: () => {

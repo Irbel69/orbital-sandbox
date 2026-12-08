@@ -237,7 +237,7 @@ function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: 
       )}
       <div className="inspector-actions">
         <button type="button" onClick={() => lock(id)} disabled={locked} title={locked ? 'The camera is locked on it' : 'Fly to this body and lock the camera (double click)'}>
-          {locked ? 'Locked' : 'Lock camera'}
+          {locked ? 'Locked' : 'Lock'}
         </button>
         <button type="button" onClick={() => onLand(id)} title={landed ? 'Take off (C)' : 'Land on this body (C)'}>
           {landed ? 'Take off' : 'Land'}

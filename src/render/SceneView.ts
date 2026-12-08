@@ -209,6 +209,13 @@ export class SceneView {
   /** A single click on the canvas that hit no body. */
   onEmptyClick: (() => void) | null = null;
   onCameraModeChange: ((mode: CameraMode) => void) | null = null;
+  /** The number of texture loads in flight changed (for a loading indicator). */
+  onTexturesPending: ((pending: number) => void) | null = null;
+
+  /** Texture loads in flight now (the sky starts loading in the constructor, before a listener is set). */
+  get texturesPending(): number {
+    return this.textures.pending;
+  }
   /** The bodies of the last frame, for the camera. Debris (no BodyInfo) is not a surface to fly by. */
   private readonly world: CameraWorld = {
     position: (id) => this.refPosition(id),
@@ -237,6 +244,7 @@ export class SceneView {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.textures = new TextureCache(this.renderer.capabilities.getMaxAnisotropy());
+    this.textures.onPendingChange = (n) => this.onTexturesPending?.(n);
     this.camera.up.set(0, 0, 1);
     this.scene.add(new THREE.AmbientLight(0xffffff, 0.05), this.light);
     // RenderPass draws into a half-float target, so the Sun's colour above 1 survives until the bloom
@@ -666,6 +674,7 @@ export class SceneView {
     this.onBodyClick = null;
     this.onEmptyClick = null;
     this.onCameraModeChange = null;
+    this.onTexturesPending = null;
     this.resizeObserver.disconnect();
     this.dprQuery?.removeEventListener('change', this.onPixelRatioChange);
     this.dprQuery = null;

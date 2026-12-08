@@ -234,3 +234,10 @@ canvas.viewport:focus { outline: none; }
 .error-detail { font-size: 12px; opacity: 0.75; }
 .error-overlay button { font: inherit; color: inherit; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+.loading { position: fixed; left: 50%; top: 50%; transform: translate(-50%, 60px); display: flex; align-items: center; gap: 8px;
+  padding: 6px 12px; border-radius: 6px; background: rgba(12, 16, 26, 0.72); color: #9aa6bd; pointer-events: none;
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.loading-spinner { width: 10px; height: 10px; border: 2px solid rgba(143, 179, 255, 0.3); border-top-color: #8fb3ff;
+  border-radius: 50%; animation: loading-spin 0.8s linear infinite; }
+@keyframes loading-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .loading-spinner { animation: none; } }
