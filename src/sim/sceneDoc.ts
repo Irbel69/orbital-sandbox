@@ -98,7 +98,7 @@ function fail(field: string, rule: string, value: unknown): never {
 /**
  * Bounds for untrusted documents. Finite but extreme values overflow the gravity sums to NaN, or stop the
  * clock (1e300 + dt === 1e300). Each is far beyond any scenario: the galaxy reaches ~1.2e20 m and its core
- * is 2e36 kg.
+ * is 8e39 kg.
  */
 export const LIMITS = {
   position: 1e22, // m

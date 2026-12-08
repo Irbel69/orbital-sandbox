@@ -29,7 +29,7 @@ describe('starColor', () => {
 });
 
 describe('smallGalaxyScenario', () => {
-  it('has a 1e6 M☉ core star and N one-solar-mass point stars inside 4 kpc', () => {
+  it('has a 4e9 M☉ core star and N point masses of 5e6 M☉ inside 4 kpc, half the mass of the core', () => {
     const sc = smallGalaxyScenario();
     expect(sc.id).toBe('small-galaxy');
     expect(sc.collisions).toBe(false);
@@ -37,17 +37,19 @@ describe('smallGalaxyScenario', () => {
     expect(sc.dt).toBe(1e5 * 365.25 * 86_400);
     expect(sc.initialView.focus).toBe('Core');
     const [core, ...stars] = sc.bodies;
-    expect(core).toMatchObject({ name: 'Core', star: true, mass: 1e6 * M_SUN });
+    expect(core).toMatchObject({ name: 'Core', star: true, style: 'Sun', mass: 4e9 * M_SUN });
     expect(core.point ?? false).toBe(false);
     expect(stars).toHaveLength(GALAXY.stars);
     for (const s of stars) {
       expect(s.point).toBe(true);
-      expect(s.mass).toBe(M_SUN);
+      expect(s.mass).toBe(5e6 * M_SUN);
       expect(s.radius).toBe(R_SUN);
       expect(s.color).toMatch(/^#[0-9a-f]{6}$/);
       expect(Math.hypot(s.x - core.x, s.y - core.y)).toBeLessThanOrEqual(4 * KPC);
     }
     expect(loadScenario('small-galaxy').bodies).toHaveLength(GALAXY.stars + 1);
+    // Self-gravity matters: the disk is half the core.
+    expect(stars.reduce((m, s) => m + s.mass, 0) / core.mass).toBeCloseTo(0.5, 12);
   });
 
   it('follows an exponential disk with a 1 kpc scale length', () => {
@@ -107,6 +109,8 @@ describe('smallGalaxyScenario', () => {
 const MEAN_R = (2 - 26 * Math.exp(-4)) / (1 - 5 * Math.exp(-4));
 // |Σ m·v| / Σ |m·v|, measured 4.8e-16 (seed 1) and at most 1.3e-15 over seeds 1, 2, 3, 7, 8: rounding.
 const MAX_REL_MOMENTUM = 1e-13;
-// Relative energy drift over 20 steps (2 Myr, against orbits of ~0.1–25 Gyr), measured 1.4e-14 (seed 1) and
-// at most 2.5e-12 over seeds 1, 2, 3, 7, 8. The plan's 1% is far looser; 1e-10 is 40× the worst seed.
-const MAX_DRIFT = 1e-10;
+// Relative energy drift over 20 steps (2 Myr, against orbits of ~1.5 Myr at 0.1 kpc to ~250 Myr at the
+// edge), measured with 5e6 M☉ points and a 4e9 M☉ core: 5.33e-5 (seed 1), 6.50e-5, 7.48e-5, 1.45e-4, 4.51e-5
+// (seeds 2, 3, 7, 8). The plan's 1% is far looser; 5e-4 is 3.4× the worst seed. It stays bounded: over 2000
+// steps (200 Myr) at most 6.3e-4 for these seeds.
+const MAX_DRIFT = 5e-4;
