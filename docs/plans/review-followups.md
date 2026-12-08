@@ -26,7 +26,7 @@ From the final M2 review:
 - **Minimum on-screen radius:** done in M3: 3 px radius (`MIN_RADIUS_PX`), a 6 px diameter; design §4 now says "diameter".
 - **Resize and DPR:** done in M4: `SceneView` observes its canvas with a `ResizeObserver` (App's `window.resize` listener is gone) and re-arms a `(resolution: Xdppx)` `matchMedia` listener on every change; `resize()` re-reads the pixel ratio (capped at 2).
 - **HUD accessibility:** partly done in M3: `title`s (with keys) on every button, `aria-pressed` on the display toggles, and a clearer hint line ("< > speed"). Done in M4: `aria-pressed` on Pause, a `:focus-visible` style, and a narrow-screen layout (below 720 px, `src/ui/layout.ts` + an `@media` block: the tree and the inspector start collapsed, the toggles go below the title, the time bar spans the width and wraps, the key hint is hidden).
-- **Touch:** done in M4: `OrbitController` tracks up to two pointers; two pinch to zoom (`pinchDistance` in `cameraMath.ts`, relative to the gesture's start), and lifting one hands rotation to the other without a click.
+- **Touch:** done in M4 (M7 adds on-screen buttons for the keyboard-only actions and a 390 px layout pass): `OrbitController` tracks up to two pointers; two pinch to zoom (`pinchDistance` in `cameraMath.ts`, relative to the gesture's start), and lifting one hands rotation to the other without a click.
 
 ## M4 (inspector)
 
@@ -41,7 +41,7 @@ From the final M2 review:
 
 - **Component tests:** the React components (`TimeBar`, `BodyTree`, `Inspector`) are verified by lint, typecheck, build and browser checks only. They read the singleton `simStore`; to test them, let them take a store from context (`createSimStore()` per test) and add a DOM test environment.
 - **Disabled-input tooltips:** the explanation on a disabled field (mass of a test particle, speed without a parent) is a `title` on the disabled `<input>`, which many browsers do not show and screen readers may skip. Show it as visible helper text, or on a wrapper.
-- **Time bar width:** with "achieved X" and a long focus name the bar grows and shifts the centred slider; give the readouts fixed widths or truncate the focus name.
+- **Time bar width:** done in M7: the bar wraps instead of overflowing (below 1100 px its separators are hidden), and the focus name is cut at 16 em with an ellipsis (full name in its `title`).
 
 ## M5 and M6 (collisions, scenarios)
 
@@ -76,7 +76,7 @@ These went to M4 (performance and polish); all but the trail mode label are done
 - **Sky texture retry:** done in M4: `SceneView.requestSky()` runs in the constructor and again in every `setBodies` while the sky has no texture (`TextureCache` forgets failed loads, so the next scenario retries).
 - **Keys:** done in M4 (`src/ui/keys.ts`): the modifier check covers Space, and every key is matched by `e.key`.
 - **Label declutter:** done in M4: `declutter` takes optional per-label `width`/`height` and tests box overlap with a 2 px gap (anchor distance stays the fallback for labels without a box). `SceneView` places each box at its offset corner (`labelOffsetPx`), estimates its size from the name (7.6 px per character, 15 px tall) and measures it once (`offsetWidth`/`offsetHeight`) after it is first shown.
-- **Trail mode label:** the "Sun" name for the star trail frame should become "Star" once multi-star scenarios exist.
+- **Trail mode label:** done (checked in M7): the toggle reads "Trails: star".
 
 ## M6 batch 1–4 review (2026-12-08), for Tasks 5–7
 
@@ -92,5 +92,5 @@ These went to M4 (performance and polish); all but the trail mode label are done
 - **Rewind memory:** each entry is 256 + 68·n bytes; at the galaxy (401 bodies) 600 entries are ~16 MB. Snapshots are taken per second of wall time, so at 10 Myr/s they are 10 Myr apart.
 - **Trails in multi-star systems:** trails follow the largest star (Star A in the binary), so the planet's trail curls with the binary's motion; a barycentre frame would read better.
 - **Share link size:** the galaxy encodes to ~42 K characters (limit 60 K). More bodies need Export.
-- **Save slots in two tabs:** each save or delete reads, changes and writes the whole localStorage entry without locking, so two tabs writing at the same moment can lose one change (last write wins). Documented on `SaveSlots`; a `storage` event listener could refresh the list.
+- **Save slots in two tabs:** each save or delete reads, changes and writes the whole localStorage entry without locking, so two tabs writing at the same moment can lose one change (last write wins). Documented on `SaveSlots`. M7: an open Scene menu now refreshes its list on the `storage` event, so a change made in another tab shows up; the lost-write race itself remains.
 - **Component tests:** `ScenarioMenu`, `SceneMenu` and the scrubber are verified by browser checks only.

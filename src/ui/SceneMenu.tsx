@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { encodeDoc, type SceneDoc } from '../sim/sceneDoc';
 import { formatDate } from './format';
 import { Menu } from './Menu';
@@ -38,15 +38,27 @@ export function SceneMenu({ actions }: { actions: SceneActions }) {
   );
 }
 
+/** The saved slots, newest first; none if the storage cannot be read (saving reports its own error). */
+function readSlots(slots: SaveSlots | null): SlotInfo[] {
+  try {
+    return slots?.list() ?? [];
+  } catch {
+    return [];
+  }
+}
+
 function SceneMenuBody({ actions, close }: { actions: SceneActions; close: () => void }) {
   const [slots] = useState(openSlots);
-  const [list, setList] = useState<SlotInfo[]>(() => {
-    try {
-      return slots?.list() ?? [];
-    } catch {
-      return []; // Unreadable storage: no slots to show (saving reports its own error).
-    }
-  });
+  const [list, setList] = useState<SlotInfo[]>(() => readSlots(slots));
+  // A save or delete in another tab of this site: show the new list (the event never fires in the writing tab).
+  useEffect(() => {
+    if (!slots) return;
+    const onStorage = (e: StorageEvent) => {
+      if (e.storageArea === window.localStorage) setList(readSlots(slots));
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [slots]);
   const [name, setName] = useState('');
   /** A name that exists: the overwrite question is shown. */
   const [confirm, setConfirm] = useState<string | null>(null);

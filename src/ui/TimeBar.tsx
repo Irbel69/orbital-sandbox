@@ -121,7 +121,7 @@ export function TimeBar({ onRewind }: { onRewind: (index: number) => void }) {
       <RewindScrubber onRewind={onRewind} onPreview={setPreview} />
       <span className="timebar-sep" aria-hidden="true" />
       <span className={`timebar-date${preview === null ? '' : ' is-preview'}`}>{formatDate(preview ?? time)}</span>
-      {focusName && <span className="timebar-focus">focus: {focusName}</span>}
+      {focusName && <span className="timebar-focus" title={`Camera focus: ${focusName}`}>focus: {focusName}</span>}
     </div>
   );
 }
