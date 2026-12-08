@@ -4,7 +4,7 @@ import { Kind } from '../physics/state';
 import { loadScenario } from '../scenarios';
 import type { ScenarioId } from '../scenarios/types';
 import type { BodyInfo } from './protocol';
-import { decodeDoc, docFromState, encodeDoc, MAX_BODIES, validateDoc, type SceneDoc } from './sceneDoc';
+import { decodeDoc, docFromState, encodeDoc, MAX_BODIES, MAX_ENCODED, validateDoc, type SceneDoc } from './sceneDoc';
 
 /** A scenario loaded into a simulation, with the BodyInfo map the worker would keep. */
 function loaded(id: ScenarioId) {
@@ -102,7 +102,7 @@ describe('encodeDoc / decodeDoc', () => {
   it('rejects strings that are not a scene', () => {
     expect(() => decodeDoc('')).toThrow(/scene/);
     expect(() => decodeDoc('not-lz-at-all!')).toThrow(/scene/);
-    expect(() => decodeDoc('x'.repeat(3_000_000))).toThrow(/too long/);
+    expect(() => decodeDoc('x'.repeat(MAX_ENCODED + 1))).toThrow(/too long/);
   });
 
   it('validates what it decodes', () => {
@@ -148,6 +148,14 @@ describe('validateDoc', () => {
     ['view', (d) => { d.view = 'top'; }, /view/],
     ['view.focus', (d) => { d.view = { focus: 3 }; }, /view\.focus/],
     ['view.distance', (d) => { d.view = { distance: 0 }; }, /view\.distance/],
+    ['mass (Infinity from JSON)', (d) => { d.bodies[3].mass = JSON.parse('1e999'); }, /bodies\[3\]\.mass/],
+    ['mass (too large)', (d) => { d.bodies[3].mass = 1e43; }, /bodies\[3\]\.mass/],
+    ['radius (too large)', (d) => { d.bodies[4].radius = 1e22; }, /bodies\[4\]\.radius/],
+    ['p (too far)', (d) => { d.bodies[4].p = [1e300, 0, 0]; }, /bodies\[4\]\.p/],
+    ['v (faster than light)', (d) => { d.bodies[5].v = [0, 4e8, 0]; }, /bodies\[5\]\.v/],
+    ['time (too large)', (d) => { d.time = 1e300; }, /time/],
+    ['view.distance (too large)', (d) => { d.view = { distance: 1e24 }; }, /view\.distance/],
+    ['bodies (sparse)', (d) => { d.bodies = new Array(3) as never; }, /bodies\[0\]/],
   ];
 
   it.each(cases)('rejects an invalid %s, naming the field', (_, spoil, message) => {

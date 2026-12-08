@@ -103,6 +103,12 @@ describe('bodyStyles', () => {
     expect(s.map).toBeUndefined();
     expect(s.rotationPeriodHours).toBeGreaterThan(0);
   });
+
+  it('ignores Object.prototype keys (names come from shared links)', () => {
+    for (const n of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(styleFor(n)).toBe(styleFor('Planet X'));
+    }
+  });
 });
 
 describe('styleOfBody', () => {

@@ -77,3 +77,10 @@ These went to M4 (performance and polish); all but the trail mode label are done
 - **Keys:** done in M4 (`src/ui/keys.ts`): the modifier check covers Space, and every key is matched by `e.key`.
 - **Label declutter:** done in M4: `declutter` takes optional per-label `width`/`height` and tests box overlap with a 2 px gap (anchor distance stays the fallback for labels without a box). `SceneView` places each box at its offset corner (`labelOffsetPx`), estimates its size from the name (7.6 px per character, 15 px tall) and measures it once (`offsetWidth`/`offsetHeight`) after it is first shown.
 - **Trail mode label:** the "Sun" name for the star trail frame should become "Star" once multi-star scenarios exist.
+
+## M6 batch 1–4 review (2026-12-08), for Tasks 5–7
+
+- Rewind: a push at exactly the restored time (pause right after a rewind) re-adds the restored entry under a new id, so a `rewindTo` from the old list does nothing. Skip a push whose time and step count equal the last entry's, or handle it in Task 5.
+- Rewind restore clones the state twice (`RewindBuffer.restore` and `Simulation.restore`). Negligible at 401 bodies.
+- small-galaxy is a Keplerian disk around the core (400 M☉ of stars vs 1e6 M☉). Either give each point ~1e3–1e4 M☉ so self-gravity matters (re-measure drift) or describe it as a Keplerian disk.
+- Duplicate body names make `view.focus` ambiguous: resolve to the first match and document it.

@@ -55,6 +55,8 @@ export class RewindBuffer {
     const s = sim.state;
     let massive = 0;
     for (let i = 0; i < s.count; i++) if (s.kind[i] === Kind.Massive) massive++;
+    // Too big to keep: leave the history alone rather than evicting all of it first.
+    if (RewindBuffer.entryBytes(massive) > this.byteBudget) return;
     const data = new Float64Array(massive * F64_PER_BODY);
     const ids = new Uint32Array(massive);
     for (let i = 0, k = 0; i < s.count; i++) {

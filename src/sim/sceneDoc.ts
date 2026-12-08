@@ -44,8 +44,11 @@ export interface SceneDoc {
 export const MAX_BODIES = 5000;
 const MAX_NAME = 100;
 const MAX_STYLE = 64;
-/** Longest encoded string decodeDoc accepts (chars), so a hostile link cannot make it decompress forever. */
-const MAX_ENCODED = 2_000_000;
+/**
+ * Longest encoded string decodeDoc accepts (chars). LZW output can grow with the square of its input, so
+ * this stays near the 60 KB share limit (small-galaxy encodes to 41.7 K) instead of allowing megabytes.
+ */
+export const MAX_ENCODED = 65_536;
 
 /** −0 → 0: JSON writes −0 as 0, so this keeps the round trip exact. */
 const z = (n: number) => n + 0;
@@ -92,8 +95,23 @@ function fail(field: string, rule: string, value: unknown): never {
   throw new Error(`invalid scene: ${field} ${rule}, got ${shown}`);
 }
 
-function vec3(v: unknown, field: string): Vec3 {
+/**
+ * Bounds for untrusted documents. Finite but extreme values overflow the gravity sums to NaN, or stop the
+ * clock (1e300 + dt === 1e300). Each is far beyond any scenario: the galaxy reaches ~1.2e20 m and its core
+ * is 2e36 kg.
+ */
+export const LIMITS = {
+  position: 1e22, // m
+  speed: 3e8, // m/s, the speed of light
+  mass: 1e42, // kg
+  radius: 1e21, // m
+  time: 1e18, // s, ~30 Gyr
+  distance: 1e23, // m, view distance
+} as const;
+
+function vec3(v: unknown, field: string, limit: number): Vec3 {
   if (!(Array.isArray(v) && v.length === 3 && v.every(isFiniteNumber))) fail(field, 'must be 3 finite numbers', v);
+  if (!v.every((x) => Math.abs(x) <= limit)) fail(field, `must have components of at most ${limit} in size`, v);
   return [v[0], v[1], v[2]];
 }
 
@@ -116,9 +134,15 @@ function body(raw: unknown, k: number): SceneBody {
     fail(`${f}.style`, `must be a string of at most ${MAX_STYLE} characters`, style);
   }
   if (kind !== 'massive') fail(`${f}.kind`, "must be 'massive'", kind);
-  if (!(isFiniteNumber(mass) && mass > 0)) fail(`${f}.mass`, 'must be a finite number > 0', mass);
-  if (!(isFiniteNumber(radius) && radius >= 0)) fail(`${f}.radius`, 'must be a finite number >= 0', radius);
-  const b: SceneBody = { name, color, kind, mass, radius, p: vec3(raw.p, `${f}.p`), v: vec3(raw.v, `${f}.v`) };
+  if (!(isFiniteNumber(mass) && mass > 0 && mass <= LIMITS.mass)) {
+    fail(`${f}.mass`, `must be a number > 0 and <= ${LIMITS.mass}`, mass);
+  }
+  if (!(isFiniteNumber(radius) && radius >= 0 && radius <= LIMITS.radius)) {
+    fail(`${f}.radius`, `must be a number >= 0 and <= ${LIMITS.radius}`, radius);
+  }
+  const p = vec3(raw.p, `${f}.p`, LIMITS.position);
+  const v = vec3(raw.v, `${f}.v`, LIMITS.speed);
+  const b: SceneBody = { name, color, kind, mass, radius, p, v };
   if (style !== undefined) b.style = style;
   const star = optionalBoolean(raw, 'star', f);
   if (star !== undefined) b.star = star;
@@ -138,12 +162,14 @@ export function validateDoc(raw: unknown): SceneDoc {
   if (!(typeof scenario === 'string' && (SCENARIO_IDS as readonly string[]).includes(scenario))) {
     fail('scenario', 'must be a known scenario id', scenario);
   }
-  if (!isFiniteNumber(time)) fail('time', 'must be a finite number', time);
+  if (!(isFiniteNumber(time) && Math.abs(time) <= LIMITS.time)) {
+    fail('time', `must be a number of at most ${LIMITS.time} in size`, time);
+  }
   if (!Array.isArray(bodies)) fail('bodies', 'must be an array', bodies);
   if (bodies.length === 0 || bodies.length > MAX_BODIES) {
     fail('bodies', `must hold 1 to ${MAX_BODIES} bodies`, `${bodies.length} bodies`);
   }
-  const doc: SceneDoc = { v: 1, scenario: scenario as ScenarioId, time, bodies: bodies.map(body) };
+  const doc: SceneDoc = { v: 1, scenario: scenario as ScenarioId, time, bodies: Array.from(bodies, body) };
   if (view !== undefined) {
     if (!isObject(view)) fail('view', 'must be an object', view);
     const out: SceneView = {};
@@ -154,8 +180,8 @@ export function validateDoc(raw: unknown): SceneDoc {
       out.focus = view.focus;
     }
     if (view.distance !== undefined) {
-      if (!(isFiniteNumber(view.distance) && view.distance > 0)) {
-        fail('view.distance', 'must be a finite number > 0', view.distance);
+      if (!(isFiniteNumber(view.distance) && view.distance > 0 && view.distance <= LIMITS.distance)) {
+        fail('view.distance', `must be a number > 0 and <= ${LIMITS.distance}`, view.distance);
       }
       out.distance = view.distance;
     }

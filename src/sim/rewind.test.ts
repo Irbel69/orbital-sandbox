@@ -168,6 +168,18 @@ describe('RewindBuffer', () => {
     expect(buf.bytes).toBe(0);
   });
 
+  it('an oversized entry leaves the existing history alone', () => {
+    const small = impact(); // 3 massive bodies
+    const big = solar();
+    const buf = new RewindBuffer(RewindBuffer.entryBytes(small.state.count));
+    buf.push(small);
+    const before = buf.list();
+    big.advance(HOUR); // later than the kept entry, so no same-time drop applies
+    buf.push(big);
+    expect(buf.list()).toEqual(before);
+    expect(buf.bytes).toBe(RewindBuffer.entryBytes(small.state.count));
+  });
+
   it('has the documented defaults, and clear empties it', () => {
     const buf = new RewindBuffer();
     expect(buf.byteBudget).toBe(64 * 2 ** 20);

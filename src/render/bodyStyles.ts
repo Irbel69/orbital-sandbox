@@ -75,7 +75,8 @@ export const BODY_STYLES: Record<string, BodyStyle> = {
 const DEFAULT_STYLE: BodyStyle = { pole: { raDeg: 0, decDeg: 90 }, primeMeridianDeg: 0, rotationPeriodHours: 24 };
 
 export function styleFor(name: string): BodyStyle {
-  return BODY_STYLES[name] ?? DEFAULT_STYLE;
+  // Names come from shared links: `constructor` or `__proto__` must not reach Object.prototype.
+  return Object.hasOwn(BODY_STYLES, name) ? BODY_STYLES[name] : DEFAULT_STYLE;
 }
 
 /** The style of a body: its `style` key if it has one (created from a template), else its name. */
