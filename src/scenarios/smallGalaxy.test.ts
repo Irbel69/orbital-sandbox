@@ -1,0 +1,112 @@
+import { describe, expect, it } from 'vitest';
+import { totalEnergy } from '../physics/diagnostics';
+import { GM_SUN, R_SUN } from '../physics/ephemeris';
+import { G } from '../physics/constants';
+import { Simulation } from '../physics/simulation';
+import { loadScenario } from './index';
+import { GALAXY, KPC, smallGalaxyScenario, starColor } from './smallGalaxy';
+
+const M_SUN = GM_SUN / G;
+
+function simulate(sc = smallGalaxyScenario()) {
+  const sim = new Simulation({ dt: sc.dt, softening: sc.softening, collisions: sc.collisions });
+  for (const b of sc.bodies) sim.state.add(b);
+  return sim;
+}
+
+describe('starColor', () => {
+  it('is red when cool, white near 6500 K and blue when hot', () => {
+    const rgb = (hex: string) => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16));
+    for (const t of [2500, 3000, 4500, 6500, 8000, 12000]) expect(starColor(t)).toMatch(/^#[0-9a-f]{6}$/);
+    const [r3, , b3] = rgb(starColor(3000));
+    expect(r3).toBeGreaterThan(b3 + 100);
+    const [r12, , b12] = rgb(starColor(12000));
+    expect(b12).toBeGreaterThan(r12);
+    const white = rgb(starColor(6500));
+    for (const c of white) expect(c).toBeGreaterThan(235);
+    expect(starColor(5000)).toBe(starColor(5000));
+  });
+});
+
+describe('smallGalaxyScenario', () => {
+  it('has a 1e6 M☉ core star and N one-solar-mass point stars inside 4 kpc', () => {
+    const sc = smallGalaxyScenario();
+    expect(sc.id).toBe('small-galaxy');
+    expect(sc.collisions).toBe(false);
+    expect(sc.softening).toBeCloseTo(50e-3 * KPC, 0);
+    expect(sc.dt).toBe(1e5 * 365.25 * 86_400);
+    expect(sc.initialView.focus).toBe('Core');
+    const [core, ...stars] = sc.bodies;
+    expect(core).toMatchObject({ name: 'Core', star: true, mass: 1e6 * M_SUN });
+    expect(core.point ?? false).toBe(false);
+    expect(stars).toHaveLength(GALAXY.stars);
+    for (const s of stars) {
+      expect(s.point).toBe(true);
+      expect(s.mass).toBe(M_SUN);
+      expect(s.radius).toBe(R_SUN);
+      expect(s.color).toMatch(/^#[0-9a-f]{6}$/);
+      expect(Math.hypot(s.x - core.x, s.y - core.y)).toBeLessThanOrEqual(4 * KPC);
+    }
+    expect(loadScenario('small-galaxy').bodies).toHaveLength(GALAXY.stars + 1);
+  });
+
+  it('follows an exponential disk with a 1 kpc scale length', () => {
+    const [core, ...stars] = smallGalaxyScenario().bodies;
+    const R = stars.map((s) => Math.hypot(s.x - core.x, s.y - core.y) / KPC);
+    // p(R) ∝ R·e^(−R) cut at 4: mean = (2 − 26e^(−4)) / (1 − 5e^(−4)) ≈ 1.678 kpc, sd ≈ 0.96 kpc, so the
+    // standard error of the mean of N samples is 0.96/√N kpc (0.048 at N = 400); allow 5 of them.
+    // Measured (seeds 1, 2, 3, 7, 8): 1.677, 1.703, 1.714, 1.676, 1.659 kpc.
+    const mean = R.reduce((a, b) => a + b, 0) / R.length;
+    expect(Math.abs(mean - MEAN_R)).toBeLessThan((5 * 0.96) / Math.sqrt(stars.length));
+  });
+
+  it('starts on near-circular orbits around the core, in its plane', () => {
+    const [core, ...stars] = smallGalaxyScenario().bodies;
+    let prograde = 0;
+    for (const s of stars) {
+      const x = s.x - core.x, y = s.y - core.y, vx = s.vx - core.vx, vy = s.vy - core.vy;
+      if (x * vy - y * vx > 0) prograde++;
+    }
+    expect(prograde).toBe(stars.length);
+  });
+
+  it('has total momentum zero to rounding', () => {
+    const sim = simulate();
+    const s = sim.state;
+    let px = 0, py = 0, pz = 0, scale = 0;
+    for (let i = 0; i < s.count; i++) {
+      px += s.mass[i] * s.vx[i];
+      py += s.mass[i] * s.vy[i];
+      pz += s.mass[i] * s.vz[i];
+      scale += s.mass[i] * Math.hypot(s.vx[i], s.vy[i], s.vz[i]);
+    }
+    expect(Math.hypot(px, py, pz) / scale).toBeLessThan(MAX_REL_MOMENTUM);
+  });
+
+  it('is deterministic for a seed, and differs between seeds', () => {
+    expect(smallGalaxyScenario(7)).toEqual(smallGalaxyScenario(7));
+    expect(smallGalaxyScenario(7).bodies[5].x).not.toBe(smallGalaxyScenario(8).bodies[5].x);
+  });
+
+  it('runs 20 steps without NaNs and with energy drift below 1%', () => {
+    const sc = smallGalaxyScenario();
+    const sim = simulate(sc);
+    const e0 = totalEnergy(sim.state, sc.softening);
+    for (let k = 0; k < 20; k++) sim.step();
+    const s = sim.state;
+    for (let i = 0; i < s.count; i++) {
+      expect(Number.isFinite(s.x[i] + s.y[i] + s.z[i] + s.vx[i] + s.vy[i] + s.vz[i])).toBe(true);
+    }
+    expect(s.count).toBe(sc.bodies.length);
+    const drift = Math.abs((totalEnergy(s, sc.softening) - e0) / e0);
+    expect(drift).toBeLessThan(0.01);
+    expect(drift).toBeLessThan(MAX_DRIFT);
+  }, 30_000);
+});
+
+const MEAN_R = (2 - 26 * Math.exp(-4)) / (1 - 5 * Math.exp(-4));
+// |Σ m·v| / Σ |m·v|, measured 4.8e-16 (seed 1) and at most 1.3e-15 over seeds 1, 2, 3, 7, 8: rounding.
+const MAX_REL_MOMENTUM = 1e-13;
+// Relative energy drift over 20 steps (2 Myr, against orbits of ~0.1–25 Gyr), measured 1.4e-14 (seed 1) and
+// at most 2.5e-12 over seeds 1, 2, 3, 7, 8. The plan's 1% is far looser; 1e-10 is 40× the worst seed.
+const MAX_DRIFT = 1e-10;

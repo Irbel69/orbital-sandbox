@@ -1,6 +1,6 @@
 import type { BodyInit } from '../physics/state';
 
-export type ScenarioId = 'solar-system' | 'earth-moon' | 'binary-star' | 'rogue-planet';
+export type ScenarioId = 'solar-system' | 'earth-moon' | 'binary-star' | 'rogue-planet' | 'small-galaxy';
 
 export interface ScenarioBody extends BodyInit {
   name: string;
@@ -8,6 +8,8 @@ export interface ScenarioBody extends BodyInit {
   color: string;
   /** Emits light and is drawn unlit. */
   star?: boolean;
+  /** Render hint: drawn as a point sprite (no label, trail or tree row); the physics is unchanged. */
+  point?: boolean;
 }
 
 export interface Scenario {
@@ -16,6 +18,8 @@ export interface Scenario {
   /** Fixed integration step (s). */
   dt: number;
   softening?: number;
+  /** Merge bodies on contact (default true). */
+  collisions?: boolean;
   /** Simulated time at load (s since J2000); defaults to 0. */
   startTime?: number;
   bodies: ScenarioBody[];

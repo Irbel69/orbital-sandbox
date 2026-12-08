@@ -355,4 +355,30 @@ describe('worker commands', () => {
       vi.doUnmock('../scenarios');
     }
   });
+
+  it('applies the scenario collisions setting', async () => {
+    const overlapping = (collisions?: boolean) => ({
+      id: 'solar-system', name: 'Overlap', dt: 60, collisions,
+      bodies: [
+        { name: 'A', color: '#ffffff', x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 6e24, radius: 6.4e6 },
+        { name: 'B', color: '#ffffff', x: 1e6, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 7e22, radius: 1.7e6 },
+      ],
+      initialView: { focus: 'A', distance: 1e8 },
+    });
+    for (const [collisions, count] of [[false, 2], [undefined, 1]] as const) {
+      vi.doMock('../scenarios', () => ({ loadScenario: () => overlapping(collisions) }));
+      try {
+        const { send, take } = await startWorker();
+        send({ type: 'load', scenario: 'solar-system' });
+        vi.advanceTimersByTime(100);
+        const frames = ofType(take(), 'frame');
+        const last = frames[frames.length - 1].frame;
+        expect(last.time).toBeGreaterThan(0);
+        // Massive bodies only: a merge also spawns debris.
+        expect(last.kinds.filter((k) => k === 0).length).toBe(count);
+      } finally {
+        vi.doUnmock('../scenarios');
+      }
+    }
+  });
 });

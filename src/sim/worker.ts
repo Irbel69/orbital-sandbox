@@ -138,7 +138,7 @@ function handle(msg: ToWorker): void {
   switch (msg.type) {
     case 'load': {
       const scenario = loadScenario(msg.scenario);
-      const sim = new Simulation({ dt: scenario.dt, softening: scenario.softening });
+      const sim = new Simulation({ dt: scenario.dt, softening: scenario.softening, collisions: scenario.collisions });
       sim.setTime(scenario.startTime ?? 0);
       baseDt = scenario.dt;
       names = scenario.bodies.map((b) => b.name);

@@ -82,6 +82,13 @@ Add each scenario as a pure builder with physics tests, and register it in `inde
 
    **Measure** one step and record the time. If a step takes more than 8 ms, lower N and document the reason.
 
+   **Implemented as:** `smallGalaxy.ts`, `smallGalaxyScenario(seed = 1, starCount = GALAXY.stars)`. **N = 400, not 1000.** Measured one `Simulation.step()` in Node/Vitest on the dev machine (median of 41 steps after 10 warm-up steps; collisions off): N = 1000: 36 ms (24–43); 500: 7.5 ms (p90 9.9); **400: 5.6 ms (p90 7.3)**; 350: 4.1; 300: 3.2. 400 is the largest N whose p90 stays under 8 ms.
+   - Radii from p(R) ∝ R·e^(−R/1 kpc) on [0, 4 kpc] by rejection; z Gaussian with σ = 5% of R (the thickness that a 5% vertical dispersion supports around a point mass); temperatures log-uniform 3000–10000 K, colour `starColor(T)` (Helland's black-body fit, tested: red / white near 6500 K / blue).
+   - Circular speeds use the softened attraction of the enclosed mass (core + stars at smaller spherical radius): v² = G·M(<r)·r² / (r² + ε²)^(3/2), so the inner stars are circular in the potential actually integrated. Then a Gaussian 5% of v per component. The whole system is re-centred (position and velocity).
+   - Core: "Core", 1e6 M☉, radius R☉, `star: true`, no `point`. Stars "Star 1"…, 1 M☉, radius R☉, `point: true`. `Scenario` gained `collisions?` and `ScenarioBody` gained `point?`; the worker's `load` now passes `collisions` (worker test with a mocked scenario). `point` is not yet in `BodyInfo` (Task 5).
+   - Measured: |Σp| / Σ|p| = 4.8e-16 (≤ 1.3e-15 over 5 seeds; tested < 1e-13); energy drift over 20 steps 1.4e-14 (≤ 2.5e-12 over 5 seeds; tested < 1e-10 besides the plan's 1%); mean R 1.677 kpc vs 1.678 expected.
+   - **Note:** with 400 M☉ of stars around a 1e6 M☉ core, the disk is dynamically negligible: the stars are on nearly Keplerian orbits about the core (v ≈ 1–6 km/s; periods ~0.1 Gyr inside 0.1 kpc to ~25 Gyr at 4 kpc), so no spiral structure or self-gravity will show. At the plan's 1e14 s/s (≈ 3 Myr/s) the inner stars orbit in tens of seconds and the outer ones in hours.
+
 5. **`legacy-2022`:** a tribute to the original. The Sun and 8 planets on the +x/−x axis, at the original distances (0.387, 0.723, 1, 1.524, 5.2, 9.538, 19.8, 30 AU, with the original's signs) and with the original masses (`legacy/app.js` `globalMasses`). Velocities are circular, from Kepler's third law with M☉ = 1.968e30, the original's own constant. No Moon. All bodies lie in the ecliptic plane.
 
    **Test:** the planets are on the x axis and their speeds match the original formula.
