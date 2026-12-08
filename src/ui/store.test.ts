@@ -279,6 +279,46 @@ describe('sim store', () => {
     expect(st().bodies.has(9)).toBe(true); // known bodies stay listed, like removed ones
   });
 
+  it('an undo that brings back the selected body that was removed selects it again', () => {
+    const store = loadedStore();
+    const st = () => store.getState();
+    st().select(3);
+    st().bodyRemoved(3);
+    expect(st().selectedId).toBeNull();
+    st().restored([info(1, 'Sun'), info(2, 'Earth')]); // another undo: the Moon is still gone
+    expect(st().selectedId).toBeNull();
+    st().restored([info(1, 'Sun'), info(2, 'Earth'), info(3, 'Moon')]);
+    expect(st().selectedId).toBe(3);
+    // A selection lost to an undo (the body did not exist yet) comes back with the redo.
+    st().restored([info(1, 'Sun'), info(2, 'Earth')]);
+    expect(st().selectedId).toBeNull();
+    st().restored([info(1, 'Sun'), info(2, 'Earth'), info(3, 'Moon')]);
+    expect(st().selectedId).toBe(3);
+    // Selecting something else forgets it.
+    st().bodyRemoved(3);
+    st().select(1);
+    st().restored([info(1, 'Sun'), info(2, 'Earth'), info(3, 'Moon')]);
+    expect(st().selectedId).toBe(1);
+    st().bodyRemoved(1);
+    st().loaded([info(1, 'Sun'), info(2, 'Earth')], 2);
+    st().select(null);
+    st().restored([info(1, 'Sun'), info(2, 'Earth')]);
+    expect(st().selectedId).toBeNull();
+  });
+
+  it('sets the pause directly and keeps the rewind entries', () => {
+    const store = createSimStore();
+    store.getState().setPaused(true);
+    expect(store.getState().paused).toBe(true);
+    store.getState().setPaused(true);
+    expect(store.getState().paused).toBe(true);
+    store.getState().setPaused(false);
+    expect(store.getState().paused).toBe(false);
+    expect(store.getState().rewind).toEqual([]);
+    store.getState().setRewind([{ index: 1, time: 0 }, { index: 2, time: 5 }]);
+    expect(store.getState().rewind).toEqual([{ index: 1, time: 0 }, { index: 2, time: 5 }]);
+  });
+
   it('shows toasts with a fresh sequence number each time, and clears them', () => {
     const store = createSimStore();
     store.getState().showToast('a');

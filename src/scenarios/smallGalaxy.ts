@@ -92,7 +92,7 @@ export function smallGalaxyScenario(seed = 1, starCount: number = GALAXY.stars):
     enclosed += s.mass;
   }
   const core: ScenarioBody = {
-    name: 'Core', color: '#fff4e0', star: true,
+    name: 'Core', color: '#fff4e0', star: true, style: 'Sun',
     x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: GALAXY.coreMass, radius: R_SUN,
   };
   const bodies = [core, ...stars];

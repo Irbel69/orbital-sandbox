@@ -3,7 +3,11 @@ import type { HierarchyEntry, InspectData } from './inspect';
 import type { OrbitInfo } from './orbits';
 import { PredictionThrottle } from './prediction';
 import type { TemplateId } from '../scenarios/templates';
-import type { BodyInfo, CollisionInfo, FrameSnapshot, FromWorker, LoadedMessage, ToWorker, Vec3 } from './protocol';
+import type {
+  BodyInfo, CollisionInfo, FrameSnapshot, FromWorker, LoadedMessage, RestoreAction, ToWorker, Vec3,
+} from './protocol';
+import type { RewindEntryInfo } from './rewind';
+import type { SceneDoc, SceneView } from './sceneDoc';
 
 type PredictRequest = Extract<ToWorker, { type: 'predict' }>;
 export type PredictionMessage = Extract<FromWorker, { type: 'prediction' }>;
@@ -30,8 +34,13 @@ export class SimClient {
   onCollisions: ((events: CollisionInfo[]) => void) | null = null;
   /** Masses and orbits of the massive bodies, while `watchOrbits` is on. */
   onOrbits: ((orbits: OrbitInfo[]) => void) | null = null;
-  /** The answer to undo or redo: the bodies that exist now, or null if nothing changed. */
-  onRestored: ((action: 'undo' | 'redo', bodies: BodyInfo[] | null) => void) | null = null;
+  /**
+   * The answer to undo, redo or a rewind (after which the worker is paused): the bodies that exist now, or
+   * null if nothing changed.
+   */
+  onRestored: ((action: RestoreAction, bodies: BodyInfo[] | null) => void) | null = null;
+  /** The rewind entries, oldest first (after a load, a rewind, and each snapshot). */
+  onRewindList: ((entries: RewindEntryInfo[]) => void) | null = null;
   latest: FrameSnapshot | null = null;
   /** The state jumped (undo, redo): the next frame is not blended with the one before. */
   private jumped = false;
@@ -47,6 +56,9 @@ export class SimClient {
   private readonly worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
   /** At most one prediction in flight; the latest request waits for it. */
   private readonly predictions = new PredictionThrottle<PredictRequest>((req) => this.send(req));
+  /** `requestDoc` answers awaited, by request id. */
+  private readonly docRequests = new Map<number, { resolve: (d: SceneDoc) => void; reject: (e: Error) => void }>();
+  private nextDocRequest = 1;
 
   constructor() {
     this.worker.onmessage = (event: MessageEvent<FromWorker>) => {
@@ -92,9 +104,20 @@ export class SimClient {
         case 'orbits':
           this.onOrbits?.(msg.orbits);
           break;
+        case 'rewindList':
+          this.onRewindList?.(msg.entries);
+          break;
+        case 'doc': {
+          const pending = this.docRequests.get(msg.requestId);
+          this.docRequests.delete(msg.requestId);
+          if (msg.doc) pending?.resolve(msg.doc);
+          else pending?.reject(new Error('No scene is loaded.'));
+          break;
+        }
         case 'error':
-          // The simulation stopped; a prediction in flight may never be answered.
+          // The simulation stopped; a prediction or document request in flight may never be answered.
           this.predictions.reset();
+          this.rejectDocRequests(msg.message);
           this.onError?.(msg.message);
           break;
       }
@@ -123,6 +146,20 @@ export class SimClient {
     }));
   }
 
+  /** The current scene as a document (massive bodies, no debris), with `view`. */
+  requestDoc(view?: SceneView): Promise<SceneDoc> {
+    const requestId = this.nextDocRequest++;
+    return new Promise((resolve, reject) => {
+      this.docRequests.set(requestId, { resolve, reject });
+      this.send({ type: 'requestDoc', requestId, ...(view ? { view } : {}) });
+    });
+  }
+
+  private rejectDocRequests(message: string): void {
+    for (const r of this.docRequests.values()) r.reject(new Error(message));
+    this.docRequests.clear();
+  }
+
   /** Aiming ended: drop the held request and ignore answers to the requests made so far. */
   cancelPrediction(): void {
     this.predictions.cancel();
@@ -149,6 +186,8 @@ export class SimClient {
     this.onCollisions = null;
     this.onOrbits = null;
     this.onRestored = null;
+    this.onRewindList = null;
+    this.rejectDocRequests('The simulation was closed.');
     this.worker.terminate();
   }
 }

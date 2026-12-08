@@ -112,6 +112,22 @@ describe('RewindBuffer', () => {
     expect(buf.list().map((e) => e.time)).toEqual([0, 0.5 * HOUR]);
   });
 
+  it('a push at the time and step of the last entry keeps it (and its index), so a list stays valid', () => {
+    const sim = solar();
+    const buf = new RewindBuffer();
+    buf.push(sim);
+    sim.advance(HOUR);
+    expect(buf.push(sim)).toBe(true);
+    const before = buf.list();
+    expect(buf.restore(sim, before[0].index)).toBe(true);
+    // Paused right after a rewind: the next push is at the restored time and step.
+    expect(buf.push(sim)).toBe(false);
+    expect(buf.list()).toEqual(before.slice(0, 1));
+    sim.advance(HOUR);
+    expect(buf.push(sim)).toBe(true);
+    expect(buf.restore(sim, before[0].index)).toBe(true);
+  });
+
   it('restoring discards the newer entries and keeps the restored one', () => {
     const sim = solar();
     const buf = new RewindBuffer();
@@ -134,6 +150,8 @@ describe('RewindBuffer', () => {
     buf.push(sim);
     const t = sim.time;
     sim.advance(HOUR);
+    expect(buf.has(12345)).toBe(false);
+    expect(buf.has(buf.list()[0].index)).toBe(true);
     expect(buf.restore(sim, 12345)).toBe(false);
     expect(sim.time).toBe(t + HOUR);
   });

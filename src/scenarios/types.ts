@@ -13,6 +13,8 @@ export interface ScenarioBody extends BodyInit {
   color: string;
   /** Emits light and is drawn unlit. */
   star?: boolean;
+  /** Key into BODY_STYLES (texture, pole, spin); defaults to the name. */
+  style?: string;
   /** Render hint: drawn as a point sprite (no label, trail or tree row); the physics is unchanged. */
   point?: boolean;
 }

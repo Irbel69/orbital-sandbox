@@ -3,6 +3,8 @@ import type { TemplateId } from '../scenarios/templates';
 import type { ScenarioId } from '../scenarios/types';
 import type { HierarchyEntry, InspectData } from './inspect';
 import type { OrbitInfo } from './orbits';
+import type { RewindEntryInfo } from './rewind';
+import type { SceneDoc, SceneView } from './sceneDoc';
 
 /** Static, per-body data sent once when a scenario loads. */
 export interface BodyInfo {
@@ -18,6 +20,9 @@ export interface BodyInfo {
 }
 
 export type Vec3 = [number, number, number];
+
+/** What restored a whole state: an undo, a redo, or a rewind. */
+export type RestoreAction = 'undo' | 'redo' | 'rewind';
 
 /** A merge, as published to the main thread. */
 export interface CollisionInfo {
@@ -53,6 +58,18 @@ export interface FrameSnapshot {
 
 export type ToWorker =
   | { type: 'load'; scenario: ScenarioId }
+  /**
+   * Loads a scene document (validated again in the worker; an invalid one is an error). dt, softening and
+   * collisions come from its base scenario. The focus is the first body with `view.focus` as its name.
+   */
+  | { type: 'loadDoc'; doc: SceneDoc }
+  /**
+   * Restores rewind entry `index` (from `rewindList`) and pauses. Newer entries are discarded. Undoable
+   * like an edit. Answered by `restored` (action 'rewind'); an index that is gone is ignored.
+   */
+  | { type: 'rewindTo'; index: number }
+  /** Serializes the current scene (massive bodies; no debris) with `view`. Answered by `doc`. */
+  | { type: 'requestDoc'; requestId: number; view?: SceneView }
   | { type: 'setWarp'; warp: number }
   | { type: 'setPaused'; paused: boolean }
   /** The page is hidden: stop stepping without touching the user's paused setting. */
@@ -95,6 +112,8 @@ export type ToWorker =
 
 export interface LoadedMessage {
   type: 'loaded';
+  /** The scenario, or the base scenario of a loaded document. */
+  scenario: ScenarioId;
   bodies: BodyInfo[];
   initialFocusId: number;
   initialDistance: number;
@@ -115,10 +134,17 @@ export type FromWorker =
   /** A removeBody command deleted this body. */
   | { type: 'bodyRemoved'; id: number }
   /**
-   * The answer to `undo` or `redo`: the `BodyInfo` of every body that exists now (ids that come back keep
+   * The answer to `undo`, `redo` or `rewindTo` (the worker is then paused): the `BodyInfo` of every body that exists now (ids that come back keep
    * their info), or null if there was nothing to undo or redo (nothing changed).
    */
-  | { type: 'restored'; action: 'undo' | 'redo'; bodies: BodyInfo[] | null }
+  | { type: 'restored'; action: RestoreAction; bodies: BodyInfo[] | null }
+  /**
+   * The rewind entries, oldest first: after a load, a rewind, and whenever a snapshot is taken (every
+   * second of wall time while time runs).
+   */
+  | { type: 'rewindList'; entries: RewindEntryInfo[] }
+  /** The answer to `requestDoc`; null before a scenario is loaded. */
+  | { type: 'doc'; requestId: number; doc: SceneDoc | null }
   /** An addBody command created this body. */
   | { type: 'bodyAdded'; info: BodyInfo }
   /**

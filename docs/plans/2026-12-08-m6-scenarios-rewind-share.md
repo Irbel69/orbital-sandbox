@@ -172,6 +172,15 @@ Debris is excluded.
 
 **Tests:** worker tests with fake timers for snapshot cadence, rewind and loadDoc.
 
+**Implemented as:**
+- Protocol: `loadDoc {doc}`, `rewindTo {index}`, `requestDoc {requestId, view?}`; `rewindList {entries}` and `doc {requestId, doc | null}`. **No separate `reset` message:** a rewind answers with the existing `restored` message (`action: 'rewind'`, every live body's `BodyInfo`), which already makes the client skip the blend and `SceneView.syncBodies` rebuild. `loaded` gained `scenario` (the base scenario id). `BodyInfo.point` and `style` are filled from the scenario or document body (`ScenarioBody.style` is new).
+- Worker: `load` and `loadDoc` share `start()`, which clears the undo stack and the rewind buffer and pushes one entry at the start time (so the scrubber reaches the start). Then one push per 1 s of wall time while the runner is not paused (paused, or the tab hidden); `rewindList` is posted only when a push stored an entry, plus after a load and a rewind. `loadDoc` validates again (a bad document is an `error`), and takes dt, softening and collisions from `loadScenario(doc.scenario)`. **Duplicate names:** the focus is the first body whose name is `view.focus` (then the base scenario's focus, then the first body).
+- Review items: `RewindBuffer.push` now returns whether it stored an entry, and **skips a push whose time and step count equal the last entry's** (pausing right after a rewind no longer replaces the restored entry with a new index). `has(index)` was added. The double clone on restore (`restoreState` builds a state, `Simulation.restore` clones it) was left: ~30 KB at 401 bodies.
+- **Undo and rewind:** a rewind is recorded on the undo stack like an edit, so Ctrl+Z after a rewind returns to the moment it was made (and redo goes back). Undo does not touch the rewind buffer (its next push drops entries at or after the undone time). The store mirrors the pause (`setPaused`), keeps the list (`rewind`), and the toast says "Rewound · Ctrl+Z to undo".
+- Also: the store re-selects a selected body that a delete (or an undo) took away when an undo or redo brings it back, until the user selects something else.
+- `SimClient`: `onRewindList`, `requestDoc(view?)` → `Promise<SceneDoc>` (rejected on a worker error or dispose).
+- Tests: snapshot cadence (load, 1 s, none paused or hidden), rewind (restored bodies, truncated list, pause, gone index, undo of a rewind), requestDoc/loadDoc round trip (time, focus on the first of two same-named bodies, distance, undo cleared), hints, invalid doc; rewind same-time push; store re-selection, `setPaused`, `rewind`.
+
 **Commit:** `feat(sim): rewind and scene documents in the worker`
 
 ## Task 6: Rendering point bodies

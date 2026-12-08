@@ -1,8 +1,9 @@
 import { G } from '../physics/constants';
 import { predictTrajectory } from '../physics/predict';
 import { Simulation } from '../physics/simulation';
-import { Kind, type BodyState } from '../physics/state';
+import { Kind, type BodyInit, type BodyState } from '../physics/state';
 import { loadScenario } from '../scenarios';
+import type { Scenario, ScenarioId } from '../scenarios/types';
 import { nextName, templateById, type BodyTemplate } from '../scenarios/templates';
 import { circularVelocity, dominantBodyAt, velocityForSpeed } from './inspect';
 import { computeOrbits } from './orbits';
@@ -11,7 +12,9 @@ import {
   frameTransferables, packFrame, type BodyInfo, type FromWorker, type ToWorker, type Vec3,
 } from './protocol';
 import { LivePublisher } from './publisher';
+import { RewindBuffer } from './rewind';
 import { SimRunner } from './runner';
+import { docFromState, validateDoc, type SceneView } from './sceneDoc';
 import { UndoStack } from './undo';
 
 /** The subset of DedicatedWorkerGlobalScope this file uses (the project's lib is DOM, not WebWorker). */
@@ -52,6 +55,21 @@ const undo = new UndoStack();
 const infos = new Map<number, BodyInfo>();
 /** Every name given in this scenario, including bodies since removed, so new names are never reused. */
 let names: string[] = [];
+/** The loaded scenario, or the base scenario of a loaded document (for `requestDoc`). */
+let scenarioId: ScenarioId = 'solar-system';
+/** Snapshots for rewinding: one at load, then one per REWIND_MS of wall time while time runs. */
+const rewind = new RewindBuffer();
+const REWIND_MS = 1000;
+let rewindAt = -Infinity;
+
+/** A body to start a scenario with: its initial state and its info (without the id). */
+interface StartBody extends BodyInit {
+  name: string;
+  color: string;
+  style?: string;
+  star?: boolean;
+  point?: boolean;
+}
 
 /** A checked addBody/predict request. */
 interface CreateRequest {
@@ -147,34 +165,99 @@ function fail(err: unknown): void {
   scope.postMessage({ type: 'error', message });
 }
 
+function postRewindList(): void {
+  scope.postMessage({ type: 'rewindList', entries: rewind.list() });
+}
+
+/** The info of every body that exists now (for `restored`). */
+function liveInfos(s: BodyState): BodyInfo[] {
+  const bodies: BodyInfo[] = [];
+  for (let i = 0; i < s.count; i++) {
+    const info = infos.get(s.id[i]);
+    if (info) bodies.push(info);
+  }
+  return bodies;
+}
+
+/**
+ * Starts a new simulation with the settings of `base` (dt, softening, collisions), `bodies` and the clock at
+ * `time`, and posts `loaded` and the (one-entry) rewind list. The focus is the first body named
+ * `view.focus` (names need not be unique), else the base scenario's focus, else the first body.
+ */
+function start(base: Scenario, bodies: StartBody[], time: number, view: SceneView): void {
+  const sim = new Simulation({ dt: base.dt, softening: base.softening, collisions: base.collisions });
+  sim.setTime(time);
+  baseDt = base.dt;
+  scenarioId = base.id;
+  names = bodies.map((b) => b.name);
+  const added: BodyInfo[] = bodies.map((b) => {
+    const info: BodyInfo = {
+      id: sim.state.add({ x: b.x, y: b.y, z: b.z, vx: b.vx, vy: b.vy, vz: b.vz, mass: b.mass, radius: b.radius }),
+      name: b.name,
+      color: b.color,
+      radius: b.radius,
+      star: b.star ?? false,
+    };
+    if (b.style !== undefined) info.style = b.style;
+    if (b.point) info.point = true;
+    return info;
+  });
+  runner = new SimRunner(sim, {
+    budgetMs: STEP_BUDGET_MS, now: () => performance.now(), baseDt: base.dt, nominalTickS: TICK_MS / 1000,
+  });
+  runner.warp = warp;
+  runner.paused = paused || hidden;
+  publisher.reset();
+  undo.clear();
+  infos.clear();
+  for (const b of added) infos.set(b.id, b);
+  const focus = added.find((b) => b.name === view.focus)
+    ?? added.find((b) => b.name === base.initialView.focus) ?? added[0];
+  scope.postMessage({
+    type: 'loaded', scenario: base.id, bodies: added, initialFocusId: focus.id,
+    initialDistance: view.distance ?? base.initialView.distance,
+  });
+  rewind.clear();
+  rewind.push(sim);
+  rewindAt = performance.now();
+  postRewindList();
+}
+
 function handle(msg: ToWorker): void {
   switch (msg.type) {
     case 'load': {
       const scenario = loadScenario(msg.scenario);
-      const sim = new Simulation({ dt: scenario.dt, softening: scenario.softening, collisions: scenario.collisions });
-      sim.setTime(scenario.startTime ?? 0);
-      baseDt = scenario.dt;
-      names = scenario.bodies.map((b) => b.name);
-      const bodies: BodyInfo[] = scenario.bodies.map((b) => ({
-        id: sim.state.add(b),
-        name: b.name,
-        color: b.color,
-        radius: b.radius,
-        star: b.star ?? false,
+      start(scenario, scenario.bodies, scenario.startTime ?? 0, scenario.initialView);
+      break;
+    }
+    case 'loadDoc': {
+      // The UI validates first; this guards the worker against a document that skipped it.
+      const doc = validateDoc(msg.doc);
+      const bodies: StartBody[] = doc.bodies.map((b) => ({
+        name: b.name, color: b.color, style: b.style, star: b.star, point: b.point,
+        x: b.p[0], y: b.p[1], z: b.p[2], vx: b.v[0], vy: b.v[1], vz: b.v[2], mass: b.mass, radius: b.radius,
       }));
-      runner = new SimRunner(sim, {
-        budgetMs: STEP_BUDGET_MS, now: () => performance.now(), baseDt: scenario.dt, nominalTickS: TICK_MS / 1000,
-      });
-      runner.warp = warp;
-      runner.paused = paused || hidden;
-      publisher.reset();
-      undo.clear();
-      infos.clear();
-      for (const b of bodies) infos.set(b.id, b);
-      const focus = bodies.find((b) => b.name === scenario.initialView.focus) ?? bodies[0];
-      scope.postMessage({
-        type: 'loaded', bodies, initialFocusId: focus.id, initialDistance: scenario.initialView.distance,
-      });
+      start(loadScenario(doc.scenario), bodies, doc.time, doc.view ?? {});
+      break;
+    }
+    case 'requestDoc': {
+      const doc = runner
+        ? docFromState(runner.sim.state, infos, scenarioId, runner.sim.time, msg.view)
+        : null;
+      scope.postMessage({ type: 'doc', requestId: msg.requestId, doc });
+      break;
+    }
+    case 'rewindTo': {
+      if (!runner || !rewind.has(msg.index)) break;
+      // A rewind is undoable like an edit: Ctrl+Z returns to the moment it was made.
+      undo.record(runner.sim);
+      rewind.restore(runner.sim, msg.index);
+      paused = true;
+      runner.paused = true;
+      rewindAt = performance.now();
+      publisher.invalidate();
+      scope.postMessage({ type: 'restored', action: 'rewind', bodies: liveInfos(runner.sim.state) });
+      postRewindList();
       break;
     }
     case 'setWarp':
@@ -227,12 +310,7 @@ function handle(msg: ToWorker): void {
       const done = msg.type === 'undo' ? undo.undo(runner.sim) : undo.redo(runner.sim);
       let bodies: BodyInfo[] | null = null;
       if (done) {
-        const s = runner.sim.state;
-        bodies = [];
-        for (let i = 0; i < s.count; i++) {
-          const info = infos.get(s.id[i]);
-          if (info) bodies.push(info);
-        }
+        bodies = liveInfos(runner.sim.state);
         publisher.invalidate();
       }
       scope.postMessage({ type: 'restored', action: msg.type, bodies });
@@ -359,6 +437,11 @@ setInterval(() => {
   if (!runner) return;
   try {
     runner.tick(realDt);
+    // A snapshot per second of wall time while time runs (not paused or hidden); none at the same instant.
+    if (!runner.paused && now - rewindAt >= REWIND_MS) {
+      rewindAt = now;
+      if (rewind.push(runner.sim)) postRewindList();
+    }
     const events = runner.sim.drainEvents();
     if (events.length > 0) {
       scope.postMessage({

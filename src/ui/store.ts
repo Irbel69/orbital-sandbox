@@ -5,6 +5,7 @@ import type { CameraMode } from '../render/CameraController';
 import type { ScaleMode, TrailFrame } from '../render/SceneView';
 import type { HierarchyEntry, InspectData } from '../sim/inspect';
 import type { BodyInfo } from '../sim/protocol';
+import type { RewindEntryInfo } from '../sim/rewind';
 import type { TemplateId } from '../scenarios/templates';
 import { nextWarp } from './format';
 import { IDLE, placementStep, type Commit, type Placement, type PlacementEvent } from './placement';
@@ -65,9 +66,13 @@ export interface SimState {
   /** Why a placement ended without the user asking (e.g. its reference body was deleted); null if none. */
   placementNotice: string | null;
 
+  /** The worker's rewind snapshots, oldest first. */
+  rewind: readonly RewindEntryInfo[];
+  setRewind(entries: readonly RewindEntryInfo[]): void;
   setWarp(warp: number): void;
   stepWarp(dir: 1 | -1): void;
   togglePause(): void;
+  setPaused(paused: boolean): void;
   /**
    * A 4 Hz sample of the latest frame, received at `receivedAt` (ms, the store's clock). The time is always
    * taken. The achieved warp counts only from a new frame received SAMPLE_SETTLE_MS after the last warp or
@@ -123,8 +128,9 @@ export interface SimState {
   toast: { text: string; seq: number } | null;
   showToast(text: string | null): void;
   /**
-   * After an undo or redo: `bodies` exist now. Their infos join the known ones; the selection is kept if its
-   * body still exists, else cleared.
+   * After an undo, redo or rewind: `bodies` exist now. Their infos join the known ones; the selection is
+   * kept if its body still exists, else cleared. With nothing selected, a selected body that a delete or an
+   * earlier restore took away is selected again when it comes back (until the user selects another one).
    */
   restored(bodies: readonly BodyInfo[]): void;
   /** Keeps the first error: later ones are usually consequences. */
@@ -141,6 +147,8 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
   /** When the warp or pause last changed, and the receive time of the last frame sampled. */
   let changedAt = -Infinity;
   let sampledAt: number | null = null;
+  /** The selected body that a delete or restore took away, to select again if an undo brings it back. */
+  let lostSelection: number | null = null;
   return createStore<SimState>()((set, get) => ({
     warp: INITIAL_WARP,
     paused: false,
@@ -158,7 +166,9 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     placement: IDLE,
     placementNotice: null,
     toast: null,
+    rewind: [],
 
+    setRewind: (entries) => set({ rewind: entries }),
     setWarp: (warp) => {
       const w = snapWarp(warp);
       if (w === get().warp) return;
@@ -169,6 +179,9 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     togglePause: () => {
       changedAt = now();
       set((s) => ({ paused: !s.paused, achievedWarp: null }));
+    },
+    setPaused: (paused) => {
+      if (paused !== get().paused) get().togglePause();
     },
     setStats: (time, achieved, receivedAt) => {
       const s = get();
@@ -181,7 +194,8 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     cycleTrails: () => get().setDisplay({ trails: NEXT_TRAILS[get().display.trails] }),
     toggleScale: () => get().setDisplay({ scale: get().display.scale === 'real' ? 'visual' : 'real' }),
     toggleOverlay: (key) => get().setDisplay({ [key]: !get().display[key] }),
-    loaded: (bodies, lockedId) =>
+    loaded: (bodies, lockedId) => {
+      lostSelection = null;
       set({
         bodies: new Map(bodies.map((b) => [b.id, b])),
         lockedId,
@@ -189,9 +203,11 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
         hierarchy: [],
         inspect: null,
         placement: IDLE,
-      }),
+      });
+    },
     lock: (id) => {
       const s = get();
+      lostSelection = null;
       set({
         lockedId: id, selectedId: id, lockRequest: s.lockRequest + 1,
         inspect: id === s.selectedId ? s.inspect : null,
@@ -205,6 +221,7 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     },
     setCameraMode: (mode) => set({ cameraMode: mode }),
     select: (id) => {
+      if (id !== null) lostSelection = null;
       if (id !== get().selectedId) set({ selectedId: id, inspect: null });
     },
     receiveHierarchy: (entries) => set({ hierarchy: entries }),
@@ -217,10 +234,13 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
       }
     },
     bodyRemoved: (id) =>
-      set((s) => ({
-        hierarchy: s.hierarchy.filter(([b]) => b !== id),
-        ...(s.selectedId === id ? { selectedId: null, inspect: null } : {}),
-      })),
+      set((s) => {
+        if (s.selectedId === id) lostSelection = id;
+        return {
+          hierarchy: s.hierarchy.filter(([b]) => b !== id),
+          ...(s.selectedId === id ? { selectedId: null, inspect: null } : {}),
+        };
+      }),
     placementEvent: (ev) => {
       const { state, commit, notice } = placementStep(get().placement, ev);
       if (state !== get().placement) set({ placement: state });
@@ -249,8 +269,18 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
       set((s) => {
         const known = new Map(s.bodies);
         for (const b of bodies) known.set(b.id, b);
-        const keep = s.selectedId !== null && bodies.some((b) => b.id === s.selectedId);
-        return { bodies: known, ...(keep ? {} : { selectedId: null, inspect: null }) };
+        const exists = (id: number | null) => id !== null && bodies.some((b) => b.id === id);
+        if (s.selectedId !== null) {
+          if (exists(s.selectedId)) return { bodies: known };
+          lostSelection = s.selectedId;
+          return { bodies: known, selectedId: null, inspect: null };
+        }
+        if (exists(lostSelection)) {
+          const selectedId = lostSelection;
+          lostSelection = null;
+          return { bodies: known, selectedId, inspect: null };
+        }
+        return { bodies: known };
       }),
     bodyAdded: (info) => set((s) => ({ bodies: new Map(s.bodies).set(info.id, info) })),
     setError: (message) => {

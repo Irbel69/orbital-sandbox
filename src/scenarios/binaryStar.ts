@@ -31,8 +31,8 @@ export function binaryStarScenario(): Scenario {
   const vInner = Math.sqrt((G * mBinary) / SEPARATION) / 2;
   const half = SEPARATION / 2;
   const bodies: ScenarioBody[] = [
-    { name: 'Star A', color: '#ffc66e', star: true, x: bx, y: half, z: 0, vx: -vInner, vy: bvy, vz: 0, mass: M_STAR, radius: R_STAR },
-    { name: 'Star B', color: '#ffb35c', star: true, x: bx, y: -half, z: 0, vx: vInner, vy: bvy, vz: 0, mass: M_STAR, radius: R_STAR },
+    { name: 'Star A', color: '#ffc66e', star: true, style: 'Sun', x: bx, y: half, z: 0, vx: -vInner, vy: bvy, vz: 0, mass: M_STAR, radius: R_STAR },
+    { name: 'Star B', color: '#ffb35c', star: true, style: 'Sun', x: bx, y: -half, z: 0, vx: vInner, vy: bvy, vz: 0, mass: M_STAR, radius: R_STAR },
     { name: 'Planet', color: '#b07a52', x: px, y: 0, z: 0, vx: 0, vy: pvy, vz: 0, mass: M_PLANET, radius: R_PLANET },
   ];
   return {

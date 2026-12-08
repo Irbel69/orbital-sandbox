@@ -461,4 +461,134 @@ describe('worker commands', () => {
     send({ type: 'redo' });
     expect(restored()[0].bodies).toBeNull();
   });
+
+  it('takes a rewind snapshot at load and every second of wall time while time runs', async () => {
+    const { send, take } = await startWorker();
+    send({ type: 'load', scenario: 'solar-system' });
+    const lists = () => ofType(take(), 'rewindList');
+    const [first] = lists();
+    expect(first.entries).toHaveLength(1);
+    expect(first.entries[0].time).toBe(0);
+
+    vi.advanceTimersByTime(3050);
+    const running = lists();
+    expect(running).toHaveLength(3);
+    const last = running[running.length - 1].entries;
+    expect(last).toHaveLength(4);
+    for (let k = 1; k < last.length; k++) expect(last[k].time).toBeGreaterThan(last[k - 1].time);
+
+    // Paused or hidden: no snapshots.
+    send({ type: 'setPaused', paused: true });
+    take();
+    vi.advanceTimersByTime(3000);
+    expect(lists()).toHaveLength(0);
+    send({ type: 'setPaused', paused: false });
+    send({ type: 'setHidden', hidden: true });
+    take();
+    vi.advanceTimersByTime(3000);
+    expect(lists()).toHaveLength(0);
+  });
+
+  it('rewinds to an entry, pauses, brings back removed bodies, and can undo the rewind', async () => {
+    const { send, take } = await startWorker();
+    send({ type: 'load', scenario: 'solar-system' });
+    const loaded = ofType(take(), 'loaded')[0];
+    const id = (name: string) => loaded.bodies.find((b) => b.name === name)!.id;
+    vi.advanceTimersByTime(2050);
+    send({ type: 'removeBody', id: id('Jupiter') });
+    vi.advanceTimersByTime(1000);
+    const msgs = take();
+    const entries = ofType(msgs, 'rewindList').at(-1)!.entries;
+    expect(entries).toHaveLength(4);
+    const frames = ofType(msgs, 'frame');
+    const timeBefore = frames[frames.length - 1].frame.time;
+
+    send({ type: 'rewindTo', index: entries[1].index });
+    const after = take();
+    const [restored] = ofType(after, 'restored');
+    expect(restored.action).toBe('rewind');
+    expect(restored.bodies).toHaveLength(loaded.bodies.length);
+    expect(restored.bodies!.find((b) => b.id === id('Jupiter'))).toEqual(loaded.bodies.find((b) => b.name === 'Jupiter'));
+    expect(ofType(after, 'rewindList')[0].entries).toEqual(entries.slice(0, 2));
+    vi.advanceTimersByTime(20);
+    expect(ofType(take(), 'frame')[0].frame.time).toBe(entries[1].time);
+    // Paused: time stands still and no snapshot is taken, so the list stays valid.
+    vi.advanceTimersByTime(2000);
+    const still = take();
+    expect(ofType(still, 'frame')).toHaveLength(0);
+    expect(ofType(still, 'rewindList')).toHaveLength(0);
+
+    // A gone index is ignored.
+    send({ type: 'rewindTo', index: entries[3].index });
+    expect(ofType(take(), 'restored')).toHaveLength(0);
+
+    // Undo returns to the moment of the rewind.
+    send({ type: 'undo' });
+    const [undone] = ofType(take(), 'restored');
+    expect(undone.bodies!.some((b) => b.id === id('Jupiter'))).toBe(false);
+    vi.advanceTimersByTime(20);
+    expect(ofType(take(), 'frame')[0].frame.time).toBe(timeBefore);
+  });
+
+  it('serializes the scene (requestDoc) and loads it back (loadDoc)', async () => {
+    const { send, take } = await startWorker();
+    send({ type: 'setPaused', paused: true });
+    send({ type: 'load', scenario: 'earth-moon' });
+    const loaded = ofType(take(), 'loaded')[0];
+    expect(loaded.scenario).toBe('earth-moon');
+
+    send({ type: 'requestDoc', requestId: 7, view: { focus: 'Moon', distance: 5e8 } });
+    const [answer] = ofType(take(), 'doc');
+    expect(answer.requestId).toBe(7);
+    const doc = answer.doc!;
+    expect(doc).toMatchObject({ v: 1, scenario: 'earth-moon', time: 0, view: { focus: 'Moon', distance: 5e8 } });
+    expect(doc.bodies.map((b) => b.name)).toEqual(['Earth', 'Moon']);
+
+    // Two bodies named Moon: the first is the focus. The time and the base scenario's dt carry over.
+    const moon2 = { ...doc.bodies[1], name: 'Moon', p: [-4e8, 0, 0] as [number, number, number] };
+    send({ type: 'loadDoc', doc: { ...doc, time: 1e8, bodies: [...doc.bodies, moon2] } });
+    const msgs = take();
+    const again = ofType(msgs, 'loaded')[0];
+    expect(again.scenario).toBe('earth-moon');
+    expect(again.bodies.map((b) => b.name)).toEqual(['Earth', 'Moon', 'Moon']);
+    expect(again.initialFocusId).toBe(again.bodies[1].id);
+    expect(again.initialDistance).toBe(5e8);
+    expect(ofType(msgs, 'rewindList')[0].entries).toEqual([{ index: expect.any(Number), time: 1e8 }]);
+    vi.advanceTimersByTime(20);
+    const frame = ofType(take(), 'frame')[0].frame;
+    expect(frame.time).toBe(1e8);
+    expect(frame.count).toBe(3);
+
+    // Undo history does not survive a load.
+    send({ type: 'undo' });
+    expect(ofType(take(), 'restored')[0].bodies).toBeNull();
+
+    // Round trip of the loaded scene: exact.
+    send({ type: 'requestDoc', requestId: 8 });
+    const back = ofType(take(), 'doc')[0].doc!;
+    expect(back.bodies).toEqual([...doc.bodies, moon2]);
+    expect(back.view).toBeUndefined();
+  });
+
+  it('passes star, style and point hints from scenarios and documents into the body infos', async () => {
+    const { send, take } = await startWorker();
+    send({ type: 'setPaused', paused: true });
+    send({ type: 'load', scenario: 'binary-star' });
+    const loaded = ofType(take(), 'loaded')[0];
+    expect(loaded.bodies[0]).toMatchObject({ name: 'Star A', star: true, style: 'Sun' });
+    send({ type: 'requestDoc', requestId: 1 });
+    const doc = ofType(take(), 'doc')[0].doc!;
+    doc.bodies[2].point = true;
+    send({ type: 'loadDoc', doc });
+    const again = ofType(take(), 'loaded')[0];
+    expect(again.bodies[0]).toMatchObject({ star: true, style: 'Sun' });
+    expect(again.bodies[2].point).toBe(true);
+    expect(again.bodies[0].point).toBeUndefined();
+  });
+
+  it('stops with an error on an invalid document', async () => {
+    const { send, take } = await startWorker();
+    send({ type: 'loadDoc', doc: { v: 1, scenario: 'solar-system', time: 0, bodies: [] } });
+    expect(ofType(take(), 'error')[0].message).toMatch(/bodies/);
+  });
 });

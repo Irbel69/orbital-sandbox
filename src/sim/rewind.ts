@@ -106,14 +106,18 @@ export class RewindBuffer {
   }
 
   /**
-   * Stores the current state. Entries at or after its time are dropped first (time went back, or a
-   * second push at the same time), so the list stays strictly increasing; then the oldest entries go
-   * until both limits hold. An entry larger than the whole budget is not kept.
+   * Stores the current state and returns true, or returns false and changes nothing when the last entry
+   * has the same time and step count (for example a push right after restoring it: replacing it would
+   * give it a new index, and a `restore` from a list read before would miss). Otherwise entries at or
+   * after its time are dropped first (time went back), so the list stays strictly increasing; then the
+   * oldest entries go until both limits hold. An entry larger than the whole budget is not kept (false).
    */
-  push(sim: Simulation): void {
+  push(sim: Simulation): boolean {
+    const last = this.entries[this.entries.length - 1];
+    if (last && last.time === sim.time && last.steps === sim.clock().steps) return false;
     const massive = massiveCount(sim);
     // Too big to keep: leave the history alone rather than evicting all of it first.
-    if (RewindBuffer.entryBytes(massive) > this.byteBudget) return;
+    if (RewindBuffer.entryBytes(massive) > this.byteBudget) return false;
     const packed = packState(sim);
     while (this.entries.length > 0 && this.entries[this.entries.length - 1].time >= packed.time) this.dropLast();
     const entry: Entry = { ...packed, index: this.nextIndex++, bytes: RewindBuffer.entryBytes(massive) };
@@ -122,6 +126,12 @@ export class RewindBuffer {
     while (this.entries.length > 0 && (this.total > this.byteBudget || this.entries.length > this.maxEntries)) {
       this.total -= this.entries.shift()!.bytes;
     }
+    return true;
+  }
+
+  /** Whether entry `index` is still held. */
+  has(index: number): boolean {
+    return this.entries.some((e) => e.index === index);
   }
 
   /** The entries, oldest first (strictly increasing time). */

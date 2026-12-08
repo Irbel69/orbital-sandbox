@@ -157,12 +157,21 @@ export function App() {
         s.showToast(action === 'undo' ? 'Nothing to undo' : 'Nothing to redo');
         return;
       }
+      // The worker paused itself after a rewind.
+      if (action === 'rewind') s.setPaused(true);
       // Bodies that the undo or redo took away: a placement around one of them ends.
       const now = new Set(bodies.map((b) => b.id));
       for (const id of s.bodies.keys()) if (!now.has(id) && frameHas(client.latest, id)) placement.onBodyRemoved(id);
       view.syncBodies(bodies);
       s.restored(bodies);
-      s.showToast(action === 'undo' ? 'Undone · Ctrl+Shift+Z to redo' : 'Redone · Ctrl+Z to undo');
+      s.showToast(
+        action === 'undo' ? 'Undone · Ctrl+Shift+Z to redo'
+          : action === 'redo' ? 'Redone · Ctrl+Z to undo'
+            : 'Rewound · Ctrl+Z to undo',
+      );
+    };
+    client.onRewindList = (entries) => {
+      if (!disposed) store.getState().setRewind(entries);
     };
     client.onPrediction = (msg) => {
       if (!disposed) placement.onPrediction(msg);
