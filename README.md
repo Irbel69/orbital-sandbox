@@ -1,20 +1,52 @@
 # Orbital Sandbox
 
-A 3D Newtonian gravity sandbox for the browser, in the spirit of Universe Sandbox. **Work in progress.**
+![A Moon-sized body hits Earth and throws a ring of debris](docs/media/collision.gif)
 
-## Origin
+Orbital Sandbox is a 3D Newtonian gravity sandbox that runs in the browser, in the spirit of Universe Sandbox. It opens on the real Solar System on 1 January 2000, with positions checked against NASA JPL Horizons. From there you can throw planets, drop a second star into the system, smash a moon into Earth and watch the debris spread, land on any body, rewind time, and send the whole scene to a friend as a link. The physics runs in a Web Worker with a fourth-order symplectic integrator, so orbits stay closed for thousands of years of simulated time while the page stays smooth.
 
-This project started in 2022 as a 2D Solar System simulator I wrote in high school, before AI coding tools existed. That original is kept, untouched, in [`legacy/`](legacy/) and is playable at `/legacy/` on the live site. The design for the 3D rewrite is in [`docs/plans/`](docs/plans/).
+**Live demo:** <https://irbel69.github.io/orbital-sandbox/>
+(This address works once the repository is renamed to `orbital-sandbox` and `master` is deployed to GitHub Pages.)
 
-## Scenes
+| | |
+|---|---|
+| ![The Solar System with Earth selected in the inspector](docs/media/solar-system.png) | ![Orbits and the habitable zone drawn around the Sun](docs/media/orbits.png) |
+| ![Debris after an impact on Earth](docs/media/collision.png) | ![The small galaxy scenario: 400 star clouds around a bright core](docs/media/small-galaxy.png) |
 
-- **Scenarios** (top left): the Solar System at J2000, Earth and Moon, a binary star with a circumbinary planet, a rogue planet passing through the Solar System, a small galaxy of 400 star clouds, and the 2022 original's layout.
-- **Rewind**: a snapshot is kept every second of play. Drag the ⟲ slider in the time bar and release to go back, or press **B** to step back one snapshot. Rewinding pauses; **Ctrl+Z** returns to where you were.
-- **Scene** (top left): share the scene as a link, save it under a name in this browser, or export and import it as a JSON file.
+![Standing on Earth: the horizon under a blue sky](docs/media/earth-landed.png)
+
+## Features
+
+- **The real Solar System:** the Sun, the eight planets and the Moon at J2000. The ephemeris comes from JPL's approximate orbital elements and is checked against Horizons (see "How it works").
+- **Create and throw:** pick a template (asteroid, moon, rocky planet, gas giant, red dwarf, Sun-like star), click to place it, or drag to throw it. A dashed line predicts its path and marks where it will hit something.
+- **Collisions:** bodies merge, keeping mass and momentum. Energetic impacts flash and throw out a cone of debris particles.
+- **Camera:** orbit a body, fly freely with WASD, or land on a surface and look around. The camera follows the body it is locked on.
+- **Overlays:** orbits (osculating conics), habitable zones, a polar grid, labels, trails, and icon or true scale.
+- **Inspector:** live orbital elements for the selected body. Edit its mass (kg, Earth, Jupiter or Sun masses), radius and speed.
+- **Time:** from 1 second per second up to 10 million years per second. A rewind scrubber holds one snapshot per second of play.
+- **Undo and redo** for every edit, delete and rewind.
+- **Share and save:** share a scene as a link, save it in the browser, or export and import it as a JSON file.
+- **Touch screens:** drag, pinch and double-tap gestures, plus on-screen buttons for undo, redo, help, hiding the interface, landing and circular orbits.
+
+## Scenarios
+
+Open them from **Scenarios** at the top left.
+
+| Scenario | What happens |
+|---|---|
+| Solar System (J2000) | The Sun, the eight planets and the Moon on 1 January 2000 (JPL Horizons). |
+| Earth and Moon | Just Earth and the Moon, around their common barycentre. |
+| Binary star | Two 0.8 M☉ stars 0.2 AU apart, and a planet that circles both at 1.2 AU. |
+| Rogue planet | A 5 M♃ planet falls into the Solar System and passes 2 AU from the Sun, 11 years in. |
+| Small galaxy | 400 star clouds in a disk around a 4·10⁹ M☉ core; the disk turns in about 100 Myr. |
+| Legacy (2022) | The layout of the 2022 original: the Sun and eight planets lined up on one axis. |
+
+**Rewind:** a snapshot is kept every second of play. Drag the ⟲ slider in the time bar and release to go back, or press **B** to step back one snapshot. Rewinding pauses; **Ctrl+Z** returns to where you were.
+
+**Scene** (top left): share the scene as a link, save it under a name in this browser, or export and import it as a JSON file.
 
 ## Controls
 
-The bindings follow the modern Universe Sandbox. Press **F1** or **?** in the app for the same list.
+The bindings follow the modern Universe Sandbox. Press **F1** or **?** in the app (or the **?** button) for the same list.
 
 | Input | Action |
 |---|---|
@@ -41,17 +73,72 @@ The bindings follow the modern Universe Sandbox. Press **F1** or **?** in the ap
 | ⟲ slider (time bar) | Drag to a snapshot, release to rewind there |
 | Tab | Hide or show the interface |
 | F10 | Save a screenshot (PNG) |
+| F1 or ? | Show the controls |
 | Esc | Close help, cancel placing, deselect, or return to the locked body |
+
+On a touch screen:
+
+| Gesture or button | Action |
+|---|---|
+| Tap a body | Select it |
+| Double-tap a body | Lock the camera on it |
+| Drag | Orbit the locked body, or look around |
+| Pinch | Zoom |
+| ↶ ↷ ? ⤢ (top bar) | Undo, redo, help, hide the interface (a ⤢ button in the corner brings it back) |
+| Inspector buttons | Lock the camera, land or take off, delete |
+| Circular orbit / Cancel | Shown while placing a body |
+
+## How it works
+
+### Physics (`src/physics/`)
+
+The engine is plain TypeScript with no DOM or Three.js imports, in SI units, in the ecliptic J2000 frame.
+
+- **Integrator:** Yoshida's fourth-order symplectic scheme, built from leapfrog steps. Symplectic methods do not let energy drift away, so orbits stay closed over long runs. Over 1,000 eccentric orbits the energy error stays below 1e-8. The step size adapts to the fastest orbit in the scene, and each frame runs as many steps as its time budget allows.
+- **Hierarchy:** every body gets a parent: the heavier body with the smallest Hill sphere that contains it. The Moon's parent is Earth and Earth's is the Sun. The inspector's orbital elements, the orbit overlay and the smooth motion between frames all use this tree.
+- **Collisions and debris:** a sort-and-sweep broadphase finds overlaps along each step's swept path. Merges conserve mass and momentum. An impact above 10²⁴ J ejects massless debris particles in a cone around the impact normal, at 0.8–1.2 times the escape speed. The count grows with the logarithm of the energy, up to 5,000 particles alive at once.
+- **Ephemeris:** the Solar System scenario starts from JPL's approximate Keplerian elements. A test checks it against a JPL Horizons fixture: the Earth–Moon barycentre is within 1.3·10⁻⁵ AU at J2000, and Earth is within 4.6·10⁻⁵ AU after one simulated year.
+- **Tests:** 574 Vitest tests. They assert physical invariants (energy, momentum, Kepler's laws, the Horizons fixture), and every tolerance comes from a measurement noted next to it.
+
+### Worker architecture (`src/sim/`)
+
+The simulation lives in a Web Worker, so the main thread only draws. The worker streams packed `Float64Array` frames as transferable buffers, plus slower messages: the hierarchy, inspector data, orbits, collisions and trajectory predictions. The main thread interpolates between the last two frames, moving each body along an arc around its parent, so a moon at high time warp does not cut corners. Undo and rewind store packed snapshots of the state. A scene document (versioned and validated) is compressed with lz-string for share links.
+
+### Rendering (`src/render/`)
+
+- **Three.js** with a floating origin and a logarithmic depth buffer, so one scene can hold a landed camera 13 km above Earth and a galaxy 10²⁰ m across.
+- **Body visuals:** textured spheres oriented by their IAU pole and spin. Earth has clouds and night lights, atmospheres have a glow shell, and Saturn has its rings.
+- **Effects:** bloom on the Sun and impact flashes; a Milky Way sky in galactic orientation; trails stored in float64 relative to a reference body.
+- **Interface:** a React HUD backed by a zustand store. It never touches the scene during a frame.
+
+## The 2022 original
+
+This project started in 2022 as a 2D Solar System simulator that I wrote in high school, before AI coding tools existed. It ran Newtonian gravity for the Sun and the eight planets. You could edit masses and speeds, change the time speed, pan, zoom, and turn on collisions and real-size radii.
+
+That original is kept untouched in [`legacy/`](legacy/). The tag [`v1-legacy`](../../tree/v1-legacy) marks its last commit, and it is still playable at [`/legacy/`](https://irbel69.github.io/orbital-sandbox/legacy/) on the live site, or from the title bar of the app. Its layout returns as the "Legacy (2022)" scenario. The design of the 3D rewrite and one plan per milestone are in [`docs/plans/`](docs/plans/).
 
 ## Development
 
 ```bash
 npm install
-npm run dev     # http://localhost:5173
-npm test
-npm run build
+npm run dev         # Vite dev server at http://localhost:5173 (/legacy/index.html works too)
+npm test            # Vitest, run once
+npm run test:watch
+npm run lint
+npm run typecheck
+npm run build       # type check and production build to dist/, with legacy/ copied to dist/legacy/
+npm run preview     # serve the production build
 ```
+
+CI (GitHub Actions) runs lint, typecheck, tests and the build on every pull request. On `master` it also deploys `dist/` to GitHub Pages. Architecture notes for contributors are in [`CLAUDE.md`](CLAUDE.md).
 
 ## Credits
 
-Textures: [Solar System Scope](https://www.solarsystemscope.com/textures/), CC BY 4.0. Ephemeris check data: NASA/JPL Horizons.
+- Planet, Moon, Sun, ring and Milky Way textures: [Solar System Scope](https://www.solarsystemscope.com/textures/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), based on NASA imagery. Details and changes are in [`public/textures/ATTRIBUTION.md`](public/textures/ATTRIBUTION.md).
+- Ephemeris check data: [NASA/JPL Horizons](https://ssd.jpl.nasa.gov/horizons/). Approximate orbital elements: E. M. Standish, JPL.
+- Built with [three.js](https://threejs.org/), [React](https://react.dev/), [zustand](https://github.com/pmndrs/zustand), [lz-string](https://github.com/pieroxy/lz-string), [Vite](https://vite.dev/), [Vitest](https://vitest.dev/) and TypeScript.
+- Integrator: H. Yoshida, "Construction of higher order symplectic integrators", Physics Letters A 150 (1990).
+
+## License
+
+This repository has no license file yet. Until one is added, the code is all rights reserved by its author. The textures stay under CC BY 4.0 whatever license the code gets.
