@@ -6,7 +6,7 @@ import { SimClient } from './sim/client';
 import type { FrameSnapshot } from './sim/protocol';
 import type { SceneDoc } from './sim/sceneDoc';
 import { BodyTree } from './ui/BodyTree';
-import { Hud } from './ui/Hud';
+import { Hud, KeyHint, ShowUiButton } from './ui/Hud';
 import { Inspector, type BodyEdit } from './ui/Inspector';
 import { Palette } from './ui/Palette';
 import { ScenarioMenu } from './ui/ScenarioMenu';
@@ -375,6 +375,11 @@ export function App() {
   const onEdit = useCallback((id: number, edit: BodyEdit) => clientRef.current?.send({ type: 'setBody', id, ...edit }), []);
   const onDelete = useCallback((id: number) => clientRef.current?.send({ type: 'removeBody', id }), []);
   const onRewind = useCallback((index: number) => clientRef.current?.send({ type: 'rewindTo', index }), []);
+  // On-screen twins of keyboard shortcuts (touch screens have none): Ctrl+Z, Ctrl+Shift+Z, C.
+  const onUndo = useCallback(() => clientRef.current?.send({ type: 'undo' }), []);
+  const onRedo = useCallback(() => clientRef.current?.send({ type: 'redo' }), []);
+  const onLand = useCallback((id: number) => viewRef.current?.toggleLanding(id), []);
+  const onCircular = useCallback(() => placementRef.current?.circular(), []);
   /** Loads a scenario with its default warp. */
   const onLoadScenario = useCallback((id: ScenarioId) => {
     simStore.getState().setWarp(catalogEntry(id).defaultWarp);
@@ -400,13 +405,21 @@ export function App() {
       {/* tabIndex -1: focus can be moved here (inspector closed, body deleted) without a Tab stop. */}
       <canvas ref={canvasRef} className="viewport" tabIndex={-1} />
       <div className="hud" hidden={uiHidden}>
-        <Hud menus={<><ScenarioMenu onLoad={onLoadScenario} /><SceneMenu actions={sceneActions} /></>} />
+        <Hud
+          menus={<><ScenarioMenu onLoad={onLoadScenario} /><SceneMenu actions={sceneActions} /></>}
+          onUndo={onUndo} onRedo={onRedo}
+        />
         <BodyTree />
-        <Inspector onEdit={onEdit} onDelete={onDelete} />
-        <Palette />
-        <TimeBar onRewind={onRewind} />
-        <Toast />
+        <Inspector onEdit={onEdit} onDelete={onDelete} onLand={onLand} />
+        {/* Bottom to top: time bar, palette, then the hints (and the toast above them). */}
+        <div className="hud-bottom">
+          <Toast />
+          <KeyHint />
+          <Palette onCircular={onCircular} />
+          <TimeBar onRewind={onRewind} />
+        </div>
       </div>
+      <ShowUiButton />
       <Help />
       {error && (
         <div className="error-overlay" role="alert">

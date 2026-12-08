@@ -12,6 +12,17 @@ export const BINDINGS: readonly { group: string; items: readonly [keys: string, 
     ],
   },
   {
+    group: 'Touch',
+    items: [
+      ['Tap a body', 'Select it (opens the inspector)'],
+      ['Double-tap a body', 'Lock the camera on it'],
+      ['Drag', 'Orbit the locked body, or look around'],
+      ['Pinch', 'Zoom'],
+      ['↶ ↷ ? ⤢ (top bar)', 'Undo, redo, this help, hide the interface'],
+      ['Inspector buttons', 'Lock camera, land or take off, delete'],
+    ],
+  },
+  {
     group: 'Camera',
     items: [
       ['W / S', 'Move forward / back (unlocks)'],

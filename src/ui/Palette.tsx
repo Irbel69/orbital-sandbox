@@ -2,7 +2,7 @@ import { useEffect, useState, type KeyboardEvent } from 'react';
 import { TEMPLATES } from '../scenarios/templates';
 import { simStore, useSim } from './store';
 
-const { toggleTemplate, setPlacementNotice } = simStore.getState();
+const { toggleTemplate, setPlacementNotice, cancelPlacement } = simStore.getState();
 
 const HINTS = {
   placing: 'click to place · drag to throw · C circular orbit · Esc cancel',
@@ -18,7 +18,7 @@ const NOTICE_MS = 5000;
  * (pressing the active one cancels). A toolbar with a roving tab stop: Tab reaches it once, Left/Right/Home/End move between the
  * buttons. The status line below says what the pointer and keys do while placing, or why a placement ended.
  */
-export function Palette() {
+export function Palette({ onCircular }: { onCircular: () => void }) {
   const mode = useSim((s) => (s.placement.mode === 'placing' && s.placement.missed ? 'missed' : s.placement.mode));
   const active = useSim((s) => (s.placement.mode === 'idle' ? null : s.placement.template));
   const notice = useSim((s) => s.placementNotice);
@@ -50,6 +50,20 @@ export function Palette() {
   const status = mode !== 'idle' ? HINTS[mode] : (notice ?? '');
   return (
     <>
+      {/* Always mounted, so screen readers announce changes; empty (and taking no space) when idle. */}
+      <div
+        className={`hud-hint placement-hint${mode === 'missed' || (mode === 'idle' && notice) ? ' is-warning' : ''}`}
+        role="status"
+      >
+        {status}
+      </div>
+      {mode !== 'idle' && (
+        // The keys' on-screen twins, for touch screens.
+        <div className="placement-actions" role="group" aria-label="Placing">
+          <button type="button" onClick={onCircular} title="Place it now on a circular orbit (C)">Circular orbit</button>
+          <button type="button" onClick={cancelPlacement} title="Cancel (Esc)">Cancel</button>
+        </div>
+      )}
       <div
         className="palette panel" role="toolbar" aria-label="New body" onKeyDown={onBarKey}
       >
@@ -65,13 +79,6 @@ export function Palette() {
             {t.name}
           </button>
         ))}
-      </div>
-      {/* Always mounted, so screen readers announce changes; empty (and taking no space) when idle. */}
-      <div
-        className={`hud-hint placement-hint${mode === 'missed' || (mode === 'idle' && notice) ? ' is-warning' : ''}`}
-        role="status"
-      >
-        {status}
       </div>
     </>
   );

@@ -1,5 +1,5 @@
 html, body, #root { margin: 0; height: 100%; background: #000; overflow: hidden; }
-canvas.viewport { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: grab; }
+canvas.viewport { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 canvas.viewport:active { cursor: grabbing; }
 canvas.viewport:focus { outline: none; }
 .is-placing canvas.viewport, .is-placing canvas.viewport:active { cursor: crosshair; }
@@ -9,7 +9,12 @@ canvas.viewport:focus { outline: none; }
 .is-placing .tree, .is-placing .tree *, .is-placing .inspector, .is-placing .inspector *,
 .is-placing .body-label { pointer-events: none; }
 .hud { position: fixed; inset: 0; pointer-events: none; color: #dfe6f3; user-select: none; -webkit-user-select: none;
-  font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* Three rows: the header, the side panels (tree left, inspector right, in one cell so a wide pair overlaps
+     instead of overflowing) and the bottom stack. Padded by the safe-area insets (notches, home bar). */
+  box-sizing: border-box; display: grid; grid-template: "header" auto "main" minmax(0, 1fr) "bottom" auto / minmax(0, 1fr);
+  row-gap: 8px; padding: max(10px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
 .hud a, .hud button, .hud input, .hud select, .hud summary { pointer-events: auto; }
 /* No HUD text is selected by a drag (camera or placement) that crosses it; the fields and the inspector's
    values (name, parent, readouts) stay selectable, so they can be copied. */
@@ -25,7 +30,8 @@ canvas.viewport:focus { outline: none; }
 .panel summary:hover { color: #dfe6f3; }
 .panel-count { margin-left: 4px; opacity: 0.6; letter-spacing: 0; }
 .panel-empty { margin: 0; padding: 0 12px 10px; opacity: 0.55; font-size: 12px; }
-.tree { position: absolute; top: 40px; left: 16px; width: 210px; max-height: calc(100vh - 160px); overflow: auto; }
+.tree { grid-area: main; justify-self: start; align-self: start; width: 210px; max-height: 100%; box-sizing: border-box;
+  overflow: auto; }
 .tree-list, .tree-list ul { list-style: none; margin: 0; padding: 0; }
 .tree-list { padding: 0 6px 8px; }
 .tree-list ul { margin-left: 9px; padding-left: 8px; border-left: 1px solid rgba(255, 255, 255, 0.08); }
@@ -37,7 +43,7 @@ canvas.viewport:focus { outline: none; }
 .tree-focus { color: #8fb3ff; font-size: 11px; }
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5); }
 .dot.is-star { box-shadow: 0 0 6px 1px rgba(255, 207, 107, 0.7); }
-.inspector { position: absolute; top: 46px; right: 16px; width: 272px; max-height: calc(100vh - 150px);
+.inspector { grid-area: main; justify-self: end; align-self: start; width: 272px; max-height: 100%; box-sizing: border-box;
   overflow: auto; padding: 10px 14px 12px; }
 .inspector-head { display: flex; align-items: center; gap: 9px; }
 .inspector-head h2 { flex: 1; margin: 0; font-size: 15px; font-weight: 600; letter-spacing: 0.03em;
@@ -74,11 +80,21 @@ canvas.viewport:focus { outline: none; }
 .inspector-actions button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); }
 .inspector-actions button:disabled { opacity: 0.45; cursor: default; }
 .inspector-actions .danger { color: #ff9b9b; border-color: rgba(255, 120, 120, 0.3); }
-.hud-top { position: absolute; top: 12px; left: 16px; letter-spacing: 0.04em; }
+.hud-header { grid-area: header; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+.hud-top { letter-spacing: 0.04em; margin-right: auto; }
+.hud-actions { display: flex; gap: 4px; }
+.hud-actions button, .show-ui { min-width: 2.2em; background: rgba(12, 16, 26, 0.72); font-size: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 2px 6px; }
+.hud-actions button:hover { background: rgba(255, 255, 255, 0.14); }
+.show-ui { position: fixed; top: max(10px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right));
+  z-index: 5; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #dfe6f3; cursor: pointer;
+  opacity: 0.45; }
+.show-ui:hover, .show-ui:focus-visible { opacity: 1; }
+.hud-bottom { grid-area: bottom; position: relative; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  min-width: 0; }
 .hud-top a { color: #8fb3ff; }
-.timebar { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
-  display: flex; gap: 10px; align-items: center; padding: 8px 14px; white-space: nowrap;
-  font-variant-numeric: tabular-nums; }
+.timebar { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 10px; align-items: center; padding: 8px 14px;
+  white-space: nowrap; max-width: 100%; box-sizing: border-box; font-variant-numeric: tabular-nums; }
 .timebar button { background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 6px; padding: 4px 10px; }
 .timebar button:hover, .hud-toggles button:hover { background: rgba(255, 255, 255, 0.14); }
@@ -88,23 +104,29 @@ canvas.viewport:focus { outline: none; }
 .timebar-warp { min-width: 6.5em; text-align: right; }
 .timebar-warp.is-paused { opacity: 0.5; }
 .timebar-sep { width: 1px; align-self: stretch; background: rgba(255, 255, 255, 0.12); }
+/* Below this width the bar may wrap, and a separator would dangle at a line end. */
+@media (max-width: 1099.98px) { .timebar-sep { display: none; } }
 .timebar-focus { opacity: 0.7; }
-.hud-toggles { position: absolute; top: 10px; right: 16px; display: flex; gap: 6px; }
+.hud-toggles { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .hud-toggles button { background: rgba(12, 16, 26, 0.72); font-size: 12px;
   border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 3px 9px; opacity: 0.6; }
 .hud-toggles button[aria-pressed="true"] { opacity: 1; border-color: rgba(143, 179, 255, 0.55); }
 .hud-warn { color: #ffb86b; }
 .hud-toggles kbd, .palette kbd { font: inherit; font-size: 11px; opacity: 0.55; margin-right: 1px; }
-.palette { position: absolute; bottom: 64px; left: 50%; transform: translateX(-50%); display: flex; gap: 2px;
-  padding: 3px; width: max-content; max-width: calc(100vw - 32px); flex-wrap: wrap; justify-content: center; }
+.palette { display: flex; gap: 2px; padding: 3px; max-width: 100%; box-sizing: border-box; flex-wrap: wrap;
+  justify-content: center; }
 .palette button { display: flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12px;
   background: none; border: 1px solid transparent; border-radius: 6px; padding: 3px 9px; }
 .palette button:hover { background: rgba(255, 255, 255, 0.08); }
 .palette button[aria-pressed="true"] { background: rgba(143, 179, 255, 0.16); border-color: rgba(143, 179, 255, 0.55); }
 .placement-hint { opacity: 0.9; color: #8fd8ff; }
+.placement-hint:empty { margin-bottom: -8px; }
+.placement-actions { display: flex; gap: 8px; }
+.placement-actions button { background: rgba(12, 16, 26, 0.8); border: 1px solid rgba(143, 216, 255, 0.4);
+  border-radius: 6px; padding: 3px 10px; font-size: 12px; }
+.placement-actions button:hover { background: rgba(255, 255, 255, 0.14); }
 .placement-hint.is-warning { color: #ffb86b; }
-.hud-hint { position: absolute; bottom: 104px; left: 50%; transform: translateX(-50%); opacity: 0.55; font-size: 12px;
-  width: max-content; max-width: 95vw; text-align: center; }
+.hud-hint { opacity: 0.55; font-size: 12px; max-width: 100%; text-align: center; }
 .error-overlay { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(480px, 90vw);
   padding: 14px 18px; color: #ffd2d2; background: rgba(40, 10, 14, 0.9); border: 1px solid rgba(255, 120, 120, 0.4);
   border-radius: 10px; font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; text-align: center; }
@@ -115,31 +137,39 @@ canvas.viewport:focus { outline: none; }
 .body-label:hover { color: #fff; text-decoration: underline; }
 
 /* Narrow screens (keep in sync with NARROW_QUERY in src/ui/layout.ts): the panels start collapsed (BodyTree,
-   Inspector), the toggles go below the title, the inspector sits under them on the right, the time bar spans
-   the width and wraps, and the key hint (for keyboards) is hidden. */
+   Inspector), the title row takes the whole width, the toggles scroll sideways in one row next to the actions,
+   the time bar wraps, and the key hint (for keyboards) is hidden. */
 @media (max-width: 719.98px) {
-  .hud-top { left: 8px; right: 8px; font-size: 12px; }
+  .hud { padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+    max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
+  .hud-top { flex: 1 1 100%; min-width: 0; margin-right: 0; font-size: 12px; }
   /* The title shortens, not the row: overflow on the row would clip the menus' panels. */
   .hud-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .menu-panel { width: min(340px, calc(100vw - 24px)); }
-  .hud-toggles { top: 34px; right: 8px; left: 8px; justify-content: flex-end; flex-wrap: wrap; }
-  .tree { top: 68px; left: 8px; width: auto; max-width: calc(100vw - 16px); max-height: calc(100vh - 220px); }
-  .tree[open] { width: min(210px, calc(100vw - 16px)); }
+  .hud-title-long { display: none; }
+  /* The menus open under the whole title row (not under their button, which may sit near the right edge). */
+  .hud .menu { position: static; }
+  .menu-panel { width: min(340px, 100%); box-sizing: border-box; }
+  .hud-toggles { flex: 1 1 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .hud-toggles::-webkit-scrollbar { display: none; }
+  .hud-toggles button { flex: none; }
+  .tree { max-width: 100%; }
+  .tree[open] { width: min(210px, 100%); }
   /* Leaves room on the left for the collapsed tree's summary (about 110 px). */
-  .inspector { box-sizing: border-box; top: 68px; right: 8px; width: min(302px, calc(100vw - 132px)); max-height: calc(100vh - 220px); }
-  .timebar { left: 8px; right: 8px; bottom: 8px; transform: none; flex-wrap: wrap; justify-content: center;
-    row-gap: 6px; white-space: normal; padding: 8px 10px; }
+  .inspector { width: min(302px, calc(100% - 116px)); }
+  .timebar { width: 100%; row-gap: 6px; white-space: normal; padding: 8px 10px; }
   .timebar-slider { flex: 1 1 120px; width: auto; min-width: 100px; }
-  .timebar-sep { display: none; }
-  .hud-hint { display: none; }
-  /* Above the wrapped time bar (two rows), itself wrapping to two rows. The mode hint stays: it is the only
-     explanation of the gesture. */
-  .palette { bottom: 96px; left: 8px; right: 8px; transform: none; width: auto; max-width: none; }
+  .key-hint { display: none; }
   .palette button { padding: 4px 7px; }
-  .placement-hint { display: block; bottom: 166px; font-size: 11px; }
+  .placement-hint { font-size: 11px; }
+}
+/* No hover means no keyboard to speak of: drop the key hint; make the targets finger-sized. */
+@media (hover: none) and (pointer: coarse) {
+  .key-hint, .hud-toggles kbd, .palette kbd { display: none; }
+  .hud button, .hud summary, .show-ui { min-height: 32px; }
+  .hud .menu-button, .hud-toggles button, .hud-actions button { min-height: 32px; }
 }
 
-.toast { position: absolute; bottom: 128px; left: 50%; transform: translateX(-50%); font-size: 12px; padding: 5px 12px;
+.toast { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); font-size: 12px; padding: 5px 12px;
   border-radius: 6px; background: rgba(12, 16, 26, 0.85); border: 1px solid rgba(255, 255, 255, 0.12);
   opacity: 0; transition: opacity 0.2s; pointer-events: none; width: max-content; max-width: 90vw; }
 .toast.is-shown { opacity: 1; }
@@ -151,15 +181,16 @@ canvas.viewport:focus { outline: none; }
   background: rgba(12, 16, 26, 0.92); }
 .help-head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; margin-bottom: 8px; }
 .help-head button { background: none; border: none; font-size: 18px; line-height: 1; cursor: pointer; color: inherit; }
-.help-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 4px 24px; }
+.help-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: 4px 24px; }
 .help h2 { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.6; margin: 8px 0 4px; }
 .help dl { margin: 0; }
-.help dl > div { display: grid; grid-template-columns: 150px 1fr; gap: 8px; padding: 2px 0; }
+.help dl > div { display: grid; grid-template-columns: minmax(0, 150px) 1fr; gap: 8px; padding: 2px 0; }
 .help dt kbd { font: inherit; color: #8fd8ff; }
 .help dd { margin: 0; opacity: 0.85; }
 
 /* Scenario and scene menus (top left, after the title). */
-.hud-top { display: flex; align-items: center; gap: 10px; z-index: 10; }
+.hud-top { display: flex; align-items: center; gap: 10px; z-index: 10; position: relative; }
+.hud .menu-button { white-space: nowrap; }
 .menu { position: relative; }
 .hud .menu-button { background: rgba(12, 16, 26, 0.72); font-size: 12px; border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 6px; padding: 2px 9px; }

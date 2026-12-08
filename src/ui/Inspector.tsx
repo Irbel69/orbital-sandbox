@@ -19,6 +19,8 @@ export interface BodyEdit {
 interface InspectorProps {
   onEdit: (id: number, edit: BodyEdit) => void;
   onDelete: (id: number) => void;
+  /** Land on the body, or take off when the camera is landed (C). */
+  onLand: (id: number) => void;
 }
 
 const { lock, select } = simStore.getState();
@@ -150,10 +152,11 @@ interface BodyPanelProps extends InspectorProps {
 }
 
 /** The inspector content for one body; remounted (fresh field state) when the selection changes. */
-function BodyPanel({ id, data, onEdit, onDelete, collapsed, onToggle }: BodyPanelProps) {
+function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: BodyPanelProps) {
   const info = useSim((s) => s.bodies.get(id));
   const parent = useSim((s) => (data?.parentId == null ? undefined : s.bodies.get(data.parentId)));
   const locked = useSim((s) => s.lockedId === id && s.cameraMode === 'locked');
+  const landed = useSim((s) => s.cameraMode === 'landed');
   const [unit, setUnit] = useState<MassUnit>(info?.star ? 'M☉' : 'M⊕');
   const name = info?.name ?? `Body ${id}`;
   const el = data?.elements ?? null;
@@ -235,6 +238,9 @@ function BodyPanel({ id, data, onEdit, onDelete, collapsed, onToggle }: BodyPane
       <div className="inspector-actions">
         <button type="button" onClick={() => lock(id)} disabled={locked} title={locked ? 'The camera is locked on it' : 'Fly to this body and lock the camera (double click)'}>
           {locked ? 'Locked' : 'Lock camera'}
+        </button>
+        <button type="button" onClick={() => onLand(id)} title={landed ? 'Take off (C)' : 'Land on this body (C)'}>
+          {landed ? 'Take off' : 'Land'}
         </button>
         <DeleteButton onDelete={() => onDelete(id)} />
       </div>

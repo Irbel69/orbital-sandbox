@@ -3,18 +3,27 @@ import type { TrailFrame } from '../render/SceneView';
 import { simStore, useSim } from './store';
 
 const TRAIL_NAMES: Record<TrailFrame, string> = { off: 'off', star: 'star', focus: 'focus' };
-const { toggleLabels, cycleTrails, toggleScale, toggleOverlay } = simStore.getState();
+const { toggleLabels, cycleTrails, toggleScale, toggleOverlay, toggleUi, setHelp } = simStore.getState();
 
-/** Title (with the scenario and scene menus), display toggles (each shows its key and state) and the key hint. */
-export function Hud({ menus }: { menus?: ReactNode }) {
+/**
+ * The header: title (with the scenario and scene menus), the edit and view actions (on-screen versions of
+ * keyboard shortcuts, for touch screens) and the display toggles (each shows its key and state).
+ */
+export function Hud({ menus, onUndo, onRedo }: { menus?: ReactNode; onUndo: () => void; onRedo: () => void }) {
   const display = useSim((s) => s.display);
-  // While placing a body (or right after one was cancelled for the user), the palette's status line is here.
-  const placing = useSim((s) => s.placement.mode !== 'idle' || s.placementNotice !== null);
   return (
-    <>
+    <header className="hud-header">
       <div className="hud-top">
-        <span className="hud-title">ORBITAL SANDBOX · <a href="./legacy/">play the 2022 original</a></span>
+        <span className="hud-title">
+          ORBITAL SANDBOX · <a href="./legacy/" title="Play the 2022 original"><span className="hud-title-long">play the </span>2022 original</a>
+        </span>
         {menus}
+      </div>
+      <div className="hud-actions" role="group" aria-label="Actions">
+        <button type="button" onClick={onUndo} aria-label="Undo" title="Undo (Ctrl+Z)">↶</button>
+        <button type="button" onClick={onRedo} aria-label="Redo" title="Redo (Ctrl+Shift+Z or Ctrl+Y)">↷</button>
+        <button type="button" onClick={() => setHelp(true)} aria-label="Help" title="Controls (F1 or ?)">?</button>
+        <button type="button" onClick={toggleUi} aria-label="Hide the interface" title="Hide the interface (Tab)">⤢</button>
       </div>
       <div className="hud-toggles" role="group" aria-label="Display">
         <button type="button" onClick={() => toggleOverlay('grid')} aria-pressed={display.grid} title="Polar grid around the locked body (G)">
@@ -45,12 +54,30 @@ export function Hud({ menus }: { menus?: ReactNode }) {
           <kbd>T</kbd> Trails: {TRAIL_NAMES[display.trails]}
         </button>
       </div>
-      {!placing && (
-        <div className="hud-hint">
-          click select · double-click lock · drag orbit · scroll zoom · WASD RF fly · C land · 1–6 new body ·
-          Del delete · Ctrl+Z undo · B rewind · Tab hide UI · F1 help
-        </div>
-      )}
-    </>
+    </header>
+  );
+}
+
+/** The keyboard hint above the palette; hidden while placing (the palette's status line is there) and on touch screens. */
+export function KeyHint() {
+  // While placing a body (or right after one was cancelled for the user), the palette's status line is here.
+  const placing = useSim((s) => s.placement.mode !== 'idle' || s.placementNotice !== null);
+  if (placing) return null;
+  return (
+    <div className="hud-hint key-hint">
+      click select · double-click lock · drag orbit · scroll zoom · WASD RF fly · C land · 1–6 new body ·
+      Del delete · Ctrl+Z undo · B rewind · Tab hide UI · F1 help
+    </div>
+  );
+}
+
+/** Shown only while the interface is hidden: brings it back (the same as Tab). */
+export function ShowUiButton() {
+  const hidden = useSim((s) => s.uiHidden);
+  if (!hidden) return null;
+  return (
+    <button type="button" className="show-ui" onClick={toggleUi} aria-label="Show the interface" title="Show the interface (Tab)">
+      ⤢
+    </button>
   );
 }
