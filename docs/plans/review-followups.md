@@ -80,7 +80,17 @@ These went to M4 (performance and polish); all but the trail mode label are done
 
 ## M6 batch 1–4 review (2026-12-08), for Tasks 5–7
 
-- Rewind: a push at exactly the restored time (pause right after a rewind) re-adds the restored entry under a new id, so a `rewindTo` from the old list does nothing. Skip a push whose time and step count equal the last entry's, or handle it in Task 5.
-- Rewind restore clones the state twice (`RewindBuffer.restore` and `Simulation.restore`). Negligible at 401 bodies.
-- small-galaxy is a Keplerian disk around the core (400 M☉ of stars vs 1e6 M☉). Either give each point ~1e3–1e4 M☉ so self-gravity matters (re-measure drift) or describe it as a Keplerian disk.
-- Duplicate body names make `view.focus` ambiguous: resolve to the first match and document it.
+- Rewind same-time push: done in Task 5. `RewindBuffer.push` skips a push whose time and step count equal the last entry's (returns false).
+- Rewind restore clones the state twice (`RewindBuffer.restore` and `Simulation.restore`): left as is, ~30 KB at 401 bodies.
+- small-galaxy: done. 400 points of 5e6 M☉ around a 4e9 M☉ core (disk = half the core). Heavier points (1e7 around 1e9) made the cold disk fragment into clumps; drift and step time re-measured (see the M6 plan, Task 6).
+- Duplicate names: done in Task 5. `view.focus` resolves to the first body with that name.
+
+## From M6 (open)
+
+- **Galaxy dynamics:** the disk is stable but shows no spiral arms (N = 400, 5% dispersion). More points need a faster gravity (tree code, WASM) or a step spread over frames.
+- **Undo after a rewind:** undo restores the pre-rewind state, but the rewind entries after the rewound moment are gone (the buffer discards them on restore), so the scrubber cannot go forward again.
+- **Rewind memory:** each entry is 256 + 68·n bytes; at the galaxy (401 bodies) 600 entries are ~16 MB. Snapshots are taken per second of wall time, so at 10 Myr/s they are 10 Myr apart.
+- **Trails in multi-star systems:** trails follow the largest star (Star A in the binary), so the planet's trail curls with the binary's motion; a barycentre frame would read better.
+- **Share link size:** the galaxy encodes to ~42 K characters (limit 60 K). More bodies need Export.
+- **Scrubber and keys:** after dragging the scrubber it keeps the focus, so B and other keys go to it until the user clicks the scene (form-field guard).
+- **Component tests:** `ScenarioMenu`, `SceneMenu` and the scrubber are verified by browser checks only.

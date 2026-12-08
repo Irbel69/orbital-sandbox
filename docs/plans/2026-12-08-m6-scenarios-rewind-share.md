@@ -240,4 +240,6 @@ Pure helpers (hash parsing, slot storage with an injectable storage) are tested.
 
 Update `CLAUDE.md` and `review-followups.md`.
 
+**Implemented as:** `CLAUDE.md` (scenarios and catalog, worker commands and messages, scene documents, rewind, undo of a rewind, point bodies, menus, B, store fields), `review-followups.md` (the batch 1–4 items closed, open M6 items), and the README (a Scenes section; B and the scrubber in the controls table).
+
 **Commit:** `docs: M6 status`
