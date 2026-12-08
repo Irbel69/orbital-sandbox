@@ -34,14 +34,13 @@ function frameHas(frame: FrameSnapshot | null, id: number): boolean {
   return frame !== null && frame.ids.includes(id);
 }
 
-const KEY_HANDLERS: Record<Exclude<KeyAction, 'circular'>, (s: SimState) => void> = {
+const KEY_HANDLERS: Record<Exclude<KeyAction, 'land' | 'cancel'>, (s: SimState) => void> = {
   pause: (s) => s.togglePause(),
   slower: (s) => s.stepWarp(-1),
   faster: (s) => s.stepWarp(1),
   labels: (s) => s.toggleLabels(),
   trails: (s) => s.cycleTrails(),
   scale: (s) => s.toggleScale(),
-  cancel: (s) => s.cancelPlacement(),
   newBody: (s) => s.cycleTemplate(),
 };
 
@@ -54,6 +53,7 @@ export function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const clientRef = useRef<SimClient | null>(null);
   const placementRef = useRef<PlacementInput | null>(null);
+  const viewRef = useRef<SceneView | null>(null);
   const [webgl] = useState(hasWebGL2);
   const storeError = useSim((s) => s.error);
   const error = webgl ? storeError : NO_WEBGL;
@@ -77,8 +77,12 @@ export function App() {
     let disposed = false;
     const client = new SimClient();
     clientRef.current = client;
+    viewRef.current = view;
     view.onFocusChange = (id, auto) => {
       if (!disposed) store.getState().focus(id, auto);
+    };
+    view.onBodyClick = (id) => {
+      if (!disposed) store.getState().focus(id);
     };
     client.onLoaded = (msg) => {
       if (disposed) return;
@@ -171,6 +175,7 @@ export function App() {
       placementRef.current = null;
       client.dispose();
       view.dispose();
+      viewRef.current = null;
       clientRef.current = null;
       if (import.meta.env.DEV) delete (window as unknown as { __orbital?: object }).__orbital;
     };
@@ -189,8 +194,17 @@ export function App() {
         if (target?.closest('button, summary, a')) return;
         e.preventDefault();
       }
-      if (action === 'circular') placementRef.current?.circular();
-      else KEY_HANDLERS[action](simStore.getState());
+      const s = simStore.getState();
+      if (action === 'land') {
+        // While placing, C commits a circular orbit; otherwise it lands on (or takes off from) the selection.
+        if (s.placement.mode !== 'idle') placementRef.current?.circular();
+        else viewRef.current?.toggleLanding(s.selectedId ?? s.focusId);
+      } else if (action === 'cancel') {
+        if (s.placement.mode !== 'idle') s.cancelPlacement();
+        else viewRef.current?.returnToLocked();
+      } else {
+        KEY_HANDLERS[action](s);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

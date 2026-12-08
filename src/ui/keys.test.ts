@@ -13,8 +13,10 @@ describe('keyAction', () => {
     expect(key('>')).toBe('faster');
     for (const k of ['l', 'L']) expect(key(k)).toBe('labels');
     for (const k of ['t', 'T']) expect(key(k)).toBe('trails');
-    for (const k of ['r', 'R']) expect(key(k)).toBe('scale');
-    for (const k of ['c', 'C']) expect(key(k)).toBe('circular');
+    for (const k of ['i', 'I']) expect(key(k)).toBe('scale');
+    // R is the camera's up key now (CameraController), not a shortcut.
+    expect(key('r')).toBeNull();
+    for (const k of ['c', 'C']) expect(key(k)).toBe('land');
     expect(key('Escape')).toBe('cancel');
     for (const k of ['n', 'N']) expect(key(k)).toBe('newBody');
     expect(key('x')).toBeNull();
@@ -22,7 +24,7 @@ describe('keyAction', () => {
   });
 
   it('ignores every shortcut, Space included, when Ctrl, Meta or Alt is held', () => {
-    for (const k of [' ', ',', '.', '<', '>', 'l', 't', 'r']) {
+    for (const k of [' ', ',', '.', '<', '>', 'l', 't', 'i', 'c']) {
       expect(key(k, { ctrlKey: true })).toBeNull();
       expect(key(k, { metaKey: true })).toBeNull();
       expect(key(k, { altKey: true })).toBeNull();
@@ -32,6 +34,6 @@ describe('keyAction', () => {
   it('repeats warp steps but not toggles', () => {
     expect(key('.', { repeat: true })).toBe('faster');
     expect(key(',', { repeat: true })).toBe('slower');
-    for (const k of [' ', 'l', 't', 'r']) expect(key(k, { repeat: true })).toBeNull();
+    for (const k of [' ', 'l', 't', 'i', 'c']) expect(key(k, { repeat: true })).toBeNull();
   });
 });

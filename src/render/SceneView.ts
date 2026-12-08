@@ -8,14 +8,15 @@ import type { RenderFrame } from '../sim/interpolate';
 import type { BodyInfo, CollisionInfo } from '../sim/protocol';
 import { defaultPlacementOffset, rayPlaneZ } from '../ui/placement';
 import { createBodyVisual, type BodyVisual } from './bodyVisual';
-import { displayRadius, logLerp, smoothstep, worldPerPixel } from './cameraMath';
+import { CameraController, type CameraMode, type CameraWorld } from './CameraController';
+import { displayRadius, worldPerPixel } from './cameraMath';
+import { nearestSurfaceDistance } from './cameraModes';
 import { declutter, type LabelCandidate } from './declutter';
 import {
   FLASH_MAX, FLASH_MS, addCapped, dashLength, flashAlpha, flashGrowth, flashSizePx, packDebris,
 } from './effects';
 import { fallbackFocus } from './focus';
 import { labelOffsetPx } from './labels';
-import { OrbitController } from './OrbitController';
 import { pickBody, type PickCandidate } from './picking';
 import { skyRotation } from './sky';
 import { TextureCache } from './textures';
@@ -28,7 +29,6 @@ export type ScaleMode = 'visual' | 'real';
 
 /** Minimum on-screen radius in pixels ("visual" scale mode): a 6 px disc, the design's "about 6 px". */
 const MIN_RADIUS_PX = 3;
-const FLY_MS = 1500;
 /** Camera distance after flying to a body, in body radii. */
 const FOCUS_DISTANCE_RADII = 8;
 /** Star light: a PointLight without decay, so every planet is lit alike. Tuned by eye under ACES. */
@@ -110,15 +110,6 @@ interface Prediction {
   impact: boolean;
 }
 
-interface Flight {
-  fromOrigin: Vec3;
-  start: number;
-  d0: number;
-  d1: number;
-  /** Cleared when the user zooms during the flight: the distance is theirs again, the origin still blends. */
-  zoom: boolean;
-}
-
 /**
  * Three.js view of the simulation. Positions arrive in float64 metres. Each frame the focus position is
  * subtracted on the CPU (floating origin), so the GPU only ever sees small coordinates. A logarithmic depth
@@ -128,7 +119,7 @@ export class SceneView {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(50, 1, 1, 1e18);
-  private readonly controller: OrbitController;
+  private readonly controller: CameraController;
   private readonly composer: EffectComposer;
   private readonly renderPass: RenderPass;
   private readonly bloomPass: UnrealBloomPass;
@@ -153,8 +144,8 @@ export class SceneView {
   /** Per body per frame: the direction to the star in view space. */
   private readonly sunDir = new THREE.Vector3();
   private origin: Vec3 = [0, 0, 0];
+  /** The body the camera locks on (in free or landed mode: the last one locked). */
   private focusId: number | null = null;
-  private flight: Flight | null = null;
   /** Every test particle (debris) of the frame, as one point cloud; not pickable, no labels or trails. */
   private readonly debris: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
   private debrisBuffer = new Float32Array(0);
@@ -185,6 +176,26 @@ export class SceneView {
    * `setBodies`, which only clears it.
    */
   onFocusChange: ((id: number, auto: boolean) => void) | null = null;
+  /** A body clicked (canvas or label): `double` for a double click. */
+  onBodyClick: ((id: number, double: boolean) => void) | null = null;
+  onCameraModeChange: ((mode: CameraMode) => void) | null = null;
+  /** The bodies of the last frame, for the camera. Debris (no BodyInfo) is not a surface to fly by. */
+  private readonly world: CameraWorld = {
+    position: (id) => this.refPosition(id),
+    radius: (id) => {
+      const i = this.index.get(id);
+      return this.lastFrame && i !== undefined ? this.lastFrame.radii[i] : null;
+    },
+    axes: (id) => {
+      const visual = this.visuals.get(id);
+      return visual && this.lastFrame && this.index.has(id) ? visual.axes(this.lastFrame.time) : null;
+    },
+    nearestSurface: (p) => {
+      const f = this.lastFrame;
+      if (!f) return Infinity;
+      return nearestSurfaceDistance(p, f.positions, f.radii, f.count, (i) => this.infos.has(f.ids[i]));
+    },
+  };
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
@@ -223,13 +234,13 @@ export class SceneView {
     // Overlay above the canvas. Its root lets the pointer through (styles.css); only the labels catch it.
     this.labelRenderer.domElement.className = 'label-layer';
     canvas.after(this.labelRenderer.domElement);
-    this.controller = new OrbitController(
-      canvas,
-      (x, y) => this.pickAndFocus(x, y),
-      () => {
-        if (this.flight) this.flight.zoom = false;
-      },
-    );
+    this.controller = new CameraController(canvas, {
+      onClick: (x, y) => this.pick(x, y, false),
+      onDoubleClick: (x, y) => this.pick(x, y, true),
+      onModeChange: (mode) => this.onCameraModeChange?.(mode),
+      keyTarget: window,
+      viewport: () => ({ fovY: THREE.MathUtils.degToRad(this.camera.fov), heightPx: this.canvas.clientHeight || 1 }),
+    });
     this.resize();
     // The canvas, not the window: its size can change without a window resize (layout, scrollbars).
     this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -240,7 +251,7 @@ export class SceneView {
   setBodies(bodies: BodyInfo[]): void {
     this.clearBodies();
     this.focusId = null;
-    this.flight = null;
+    this.controller.jumpTo(null, this.controller.distance);
     this.requestSky();
     this.clearFlashes();
     this.setPrediction(null);
@@ -360,29 +371,44 @@ export class SceneView {
   setView(focusId: number, distance: number): void {
     const changed = focusId !== this.focusId;
     this.focusId = focusId;
-    this.flight = null;
-    this.controller.distance = distance;
+    this.controller.jumpTo(focusId, distance);
     this.controller.minDistance = 1.5 * (this.infos.get(focusId)?.radius ?? 1);
     if (changed) this.onFocusChange?.(focusId, false);
   }
 
   /**
-   * Fly to a body: the origin blends to it and the distance log-interpolates over FLY_MS. `auto` marks a
-   * focus the view chose itself (the fallback), as reported to `onFocusChange`.
+   * Lock the camera on a body and fly there: the look point blends onto it and the distance log-interpolates
+   * (from free or landed mode, starting at the camera's exact pose). `auto` marks a focus the view chose
+   * itself (the fallback, a merge), as reported to `onFocusChange`; in free or landed mode an automatic one
+   * only changes the body Esc returns to, without moving the camera.
    */
   focusOn(id: number, auto = false): void {
     const info = this.infos.get(id);
-    if (!info || id === this.focusId) return;
-    this.flight = {
-      fromOrigin: [...this.origin],
-      start: performance.now(),
-      d0: this.controller.distance,
-      d1: FOCUS_DISTANCE_RADII * info.radius,
-      zoom: true,
-    };
+    if (!info) return;
+    const locked = this.controller.mode === 'locked';
+    if (id === this.focusId && (locked || auto)) return;
     this.focusId = id;
-    this.controller.minDistance = 1.5 * info.radius;
+    if (auto && !locked) {
+      this.controller.setLockTarget(id);
+    } else {
+      this.controller.minDistance = 1.5 * info.radius;
+      this.controller.lockOn(id, FOCUS_DISTANCE_RADII * info.radius);
+    }
     this.onFocusChange?.(id, auto);
+  }
+
+  get cameraMode(): CameraMode {
+    return this.controller.mode;
+  }
+
+  /** C: land on body `id`, or take off again when landed. False if there is nothing to land on. */
+  toggleLanding(id: number | null): boolean {
+    return this.controller.toggleLanding(id);
+  }
+
+  /** Esc: from free or landed mode, fly back to the locked body. False if the camera is locked already. */
+  returnToLocked(): boolean {
+    return this.controller.returnToLocked((id) => FOCUS_DISTANCE_RADII * (this.infos.get(id)?.radius ?? 1));
   }
 
   /** Camera rotation and click-to-focus by pointer (off while placing a body; the wheel always zooms). */
@@ -409,7 +435,7 @@ export class SceneView {
     const cam = this.camera.position;
     const o = this.origin;
     const from: Vec3 = [cam.x + o[0] - ref[0], cam.y + o[1] - ref[1], cam.z + o[2] - ref[2]];
-    const point = rayPlaneZ(from, [d.x, d.y, d.z], 0, PLANE_MAX_DISTANCE * this.controller.distance);
+    const point = rayPlaneZ(from, [d.x, d.y, d.z], 0, PLANE_MAX_DISTANCE * this.controller.viewDistance);
     if (!point) return null;
     return { point, metresPerPx: this.metresPerPxAt(refId, point) ?? 1 };
   }
@@ -442,7 +468,7 @@ export class SceneView {
     const o = this.origin;
     const cameraRel: Vec3 = [cam.x + o[0] - ref[0], cam.y + o[1] - ref[1], cam.z + o[2] - ref[2]];
     const group = refId === null ? undefined : this.visuals.get(refId)?.group;
-    const distance = group ? DEFAULT_PLACEMENT_RADII * group.scale.x : 0.1 * this.controller.distance;
+    const distance = group ? DEFAULT_PLACEMENT_RADII * group.scale.x : 0.1 * this.controller.viewDistance;
     return defaultPlacementOffset(cameraRel, distance);
   }
 
@@ -462,6 +488,8 @@ export class SceneView {
     index.clear();
     for (let i = 0; i < frame.count; i++) index.set(frame.ids[i], i);
     const p = frame.positions;
+    // From here on, the camera and the placement read this frame's positions.
+    this.lastFrame = frame;
 
     for (const [id, since] of this.pendingSince) {
       if (index.has(id) || now - since > PENDING_MS) this.pendingSince.delete(id);
@@ -473,19 +501,9 @@ export class SceneView {
       if (next !== null) this.focusOn(next, true);
     }
 
-    const fi = this.focusId === null ? undefined : index.get(this.focusId);
-    let origin: Vec3 = fi === undefined ? this.origin : [p[3 * fi], p[3 * fi + 1], p[3 * fi + 2]];
-    if (this.flight) {
-      const t = smoothstep((now - this.flight.start) / FLY_MS);
-      const from = this.flight.fromOrigin;
-      origin = [
-        from[0] + (origin[0] - from[0]) * t,
-        from[1] + (origin[1] - from[1]) * t,
-        from[2] + (origin[2] - from[2]) * t,
-      ];
-      if (this.flight.zoom) this.controller.distance = logLerp(this.flight.d0, this.flight.d1, t);
-      if (t >= 1) this.flight = null;
-    }
+    // The floating origin: the locked body (or the flight's look point), else the camera itself.
+    this.controller.update(now, this.world);
+    const origin = this.controller.origin;
     this.origin = origin;
     this.controller.applyTo(this.camera);
     this.camera.updateMatrixWorld();
@@ -520,7 +538,6 @@ export class SceneView {
     this.updateDebris(frame, origin);
     this.updateFlashes(origin, now, fovY, heightPx);
     this.updatePrediction(frame, origin, fovY, heightPx);
-    this.lastFrame = frame;
     this.updateGhost(origin, fovY, heightPx);
     this.composer.render();
     this.updateLabels();
@@ -542,6 +559,8 @@ export class SceneView {
 
   dispose(): void {
     this.onFocusChange = null;
+    this.onBodyClick = null;
+    this.onCameraModeChange = null;
     this.resizeObserver.disconnect();
     this.dprQuery?.removeEventListener('change', this.onPixelRatioChange);
     this.dprQuery = null;
@@ -783,7 +802,11 @@ export class SceneView {
     text.textContent = info.name;
     text.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.focusOn(info.id);
+      this.onBodyClick?.(info.id, false);
+    });
+    text.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      this.onBodyClick?.(info.id, true);
     });
     const wrapper = document.createElement('div');
     wrapper.appendChild(text);
@@ -886,11 +909,11 @@ export class SceneView {
    * visible body's centre is projected to pixels and the nearest one within reach (its drawn radius, or
    * MIN_PICK_RADIUS_PX for tiny dots) wins.
    */
-  private pickAndFocus(clientX: number, clientY: number): void {
+  private pick(clientX: number, clientY: number, double: boolean): void {
     const rect = this.canvas.getBoundingClientRect();
     const candidates: PickCandidate[] = this.projectBodies(rect.width || 1, rect.height || 1);
     const id = pickBody(candidates, clientX - rect.left, clientY - rect.top);
-    if (id !== null) this.focusOn(id);
+    if (id !== null) this.onBodyClick?.(id, double);
   }
 }
 

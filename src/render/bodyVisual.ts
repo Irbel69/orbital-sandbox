@@ -32,6 +32,8 @@ export interface BodyVisual {
    * body to the star, in view space (it hides Earth's night lights on the day side).
    */
   update(timeS: number, sunDirView: THREE.Vector3): void;
+  /** The body's rotating frame at `timeS`: unit pole and prime-meridian directions (world frame). */
+  axes(timeS: number): { pole: Vec3; primeMeridian: Vec3 };
   dispose(): void;
 }
 
@@ -229,6 +231,9 @@ export function createBodyVisual(info: BodyInfo, ctx: BodyVisualContext): BodyVi
       orient(style, timeS, style.rotationPeriodHours, body.quaternion);
       if (clouds) orient(style, timeS, style.rotationPeriodHours / CLOUD_SPIN_FACTOR, clouds.quaternion);
       sunDirView.value.copy(sunDir);
+    },
+    axes(timeS) {
+      return bodyAxes(style.pole.raDeg, style.pole.decDeg, spinAngle(timeS, style.rotationPeriodHours, style.primeMeridianDeg));
     },
     dispose() {
       disposed = true;

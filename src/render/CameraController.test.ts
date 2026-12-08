@@ -1,0 +1,353 @@
+import { describe, expect, it, vi } from 'vitest';
+import { CameraController, type CameraWorld } from './CameraController';
+import { LANDED_ALTITUDE, cameraBasis, type Quat, type Vec3 } from './cameraModes';
+
+type Handler = (e: unknown) => void;
+
+/** A stand-in element (and window for keys) that records listeners, so events can be fired without a DOM. */
+function setup(captureFails: (id: number) => boolean = () => false) {
+  const handlers = new Map<string, Handler>();
+  const keyHandlers = new Map<string, Handler>();
+  const captured = new Set<number>();
+  const el = {
+    addEventListener: (type: string, fn: Handler) => handlers.set(type, fn),
+    removeEventListener: (type: string) => handlers.delete(type),
+    setPointerCapture: (id: number) => {
+      // Like the DOM's NotFoundError for a pointer that is no longer active.
+      if (captureFails(id)) throw new Error('NotFoundError');
+      captured.add(id);
+    },
+    releasePointerCapture: (id: number) => captured.delete(id),
+    hasPointerCapture: (id: number) => captured.has(id),
+  };
+  const keyTarget = {
+    addEventListener: (type: string, fn: Handler) => keyHandlers.set(type, fn),
+    removeEventListener: (type: string) => keyHandlers.delete(type),
+  };
+  const onClick = vi.fn();
+  const onDoubleClick = vi.fn();
+  const onZoom = vi.fn();
+  const onModeChange = vi.fn();
+  const c = new CameraController(el as unknown as HTMLElement, {
+    onClick, onDoubleClick, onZoom, onModeChange,
+    keyTarget: keyTarget as unknown as Window,
+    viewport: () => ({ fovY: Math.PI / 2, heightPx: 2 }), // 1 px = 1 world unit at distance 1
+  });
+  c.distance = 1000;
+  c.minDistance = 1;
+  c.maxDistance = 1e6;
+  let t = 0;
+  const fire = (type: string, pointerId: number, x: number, y = 0, button = 0) =>
+    handlers.get(type)?.({ pointerId, clientX: x, clientY: y, button, timeStamp: (t += 1000), preventDefault: () => {} });
+  const tap = (x: number, y: number, timeStamp: number) => {
+    handlers.get('pointerdown')?.({ pointerId: 9, clientX: x, clientY: y, button: 0, timeStamp, preventDefault: () => {} });
+    handlers.get('pointerup')?.({ pointerId: 9, clientX: x, clientY: y, button: 0, timeStamp, preventDefault: () => {} });
+  };
+  const wheel = (deltaY: number) => handlers.get('wheel')?.({ deltaY, preventDefault: () => {} });
+  const key = (type: 'keydown' | 'keyup', k: string, mods: Record<string, unknown> = {}) =>
+    keyHandlers.get(type)?.({ key: k, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault: () => {}, ...mods });
+  const blur = () => keyHandlers.get('blur')?.({});
+  return { c, fire, tap, onClick, onDoubleClick, onZoom, onModeChange, wheel, key, blur };
+}
+
+/** One body (id 1) at `pos`, radius `radius`, its pole along z and prime meridian along x. */
+function world(pos: Vec3 = [1e11, 2e10, -3e9], radius = 10): CameraWorld {
+  return {
+    position: (id) => (id === 1 ? pos : null),
+    radius: (id) => (id === 1 ? radius : null),
+    axes: (id) => (id === 1 ? { pole: [0, 0, 1], primeMeridian: [1, 0, 0] } : null),
+    nearestSurface: (p) => Math.max(0, Math.hypot(p[0] - pos[0], p[1] - pos[1], p[2] - pos[2]) - radius),
+  };
+}
+
+/** The camera's world position and orientation after the last update. */
+function pose(c: CameraController, camera = fakeCamera()): { world: Vec3; q: Quat } {
+  c.applyTo(camera as never);
+  const o = c.origin;
+  return {
+    world: [o[0] + camera.position.x, o[1] + camera.position.y, o[2] + camera.position.z],
+    q: [camera.quaternion.x, camera.quaternion.y, camera.quaternion.z, camera.quaternion.w],
+  };
+}
+
+function fakeCamera() {
+  const position = { x: 0, y: 0, z: 0, set(x: number, y: number, z: number) { this.x = x; this.y = y; this.z = z; } };
+  const quaternion = {
+    x: 0, y: 0, z: 0, w: 1,
+    set(x: number, y: number, z: number, w: number) { this.x = x; this.y = y; this.z = z; this.w = w; },
+  };
+  return { position, quaternion };
+}
+
+const dist = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+describe('CameraController pointers', () => {
+  it('with pointer gestures off (placing a body), neither rotates nor clicks, but the wheel still zooms', () => {
+    const { c, fire, onClick, onZoom, wheel } = setup();
+    c.pointerGestures = false;
+    const az = c.azimuth;
+    fire('pointerdown', 1, 10);
+    fire('pointermove', 1, 80);
+    fire('pointerup', 1, 80);
+    fire('pointerdown', 1, 10);
+    fire('pointerup', 1, 10);
+    expect(c.azimuth).toBe(az);
+    expect(onClick).not.toHaveBeenCalled();
+    wheel(100);
+    expect(onZoom).toHaveBeenCalledTimes(1);
+    expect(c.distance).toBeGreaterThan(1000);
+    // Back on: a tap is a click again.
+    c.pointerGestures = true;
+    fire('pointerdown', 1, 10);
+    fire('pointerup', 1, 10);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('turning pointer gestures off mid-drag ends the drag', () => {
+    const { c, fire, onClick } = setup();
+    fire('pointerdown', 1, 10);
+    c.pointerGestures = false;
+    const az = c.azimuth;
+    fire('pointermove', 1, 80);
+    fire('pointerup', 1, 80);
+    expect(c.azimuth).toBe(az);
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it('a tap is a click; a drag rotates and is not', () => {
+    const { c, fire, onClick } = setup();
+    fire('pointerdown', 1, 10);
+    fire('pointerup', 1, 11);
+    expect(onClick).toHaveBeenCalledTimes(1);
+    const az = c.azimuth;
+    fire('pointerdown', 1, 10);
+    fire('pointermove', 1, 60);
+    fire('pointerup', 1, 60);
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(c.azimuth).not.toBe(az);
+  });
+
+  it('a right drag orbits too, and a right click is not a click', () => {
+    const { c, fire, onClick } = setup();
+    const az = c.azimuth;
+    fire('pointerdown', 1, 10, 0, 2);
+    fire('pointermove', 1, 60, 0, 2);
+    fire('pointerup', 1, 60, 0, 2);
+    expect(c.azimuth).not.toBe(az);
+    fire('pointerdown', 1, 10, 0, 2);
+    fire('pointerup', 1, 10, 0, 2);
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it('two quick taps on one spot: a click, then a double click', () => {
+    const { tap, onClick, onDoubleClick } = setup();
+    tap(50, 50, 1000);
+    tap(52, 51, 1250);
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(onDoubleClick).toHaveBeenCalledTimes(1);
+    // A third tap starts over: a click.
+    tap(52, 51, 1400);
+    expect(onClick).toHaveBeenCalledTimes(2);
+    // Too slow, or too far apart: two clicks.
+    tap(10, 10, 5000);
+    tap(10, 10, 5600);
+    tap(100, 10, 5700);
+    expect(onClick).toHaveBeenCalledTimes(5);
+    expect(onDoubleClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('two pointers pinch: doubling the spread halves the distance, without rotating', () => {
+    const { c, fire, onZoom } = setup();
+    const az = c.azimuth;
+    fire('pointerdown', 1, 100);
+    fire('pointerdown', 2, 200);
+    fire('pointermove', 2, 300); // spread 100 → 200
+    expect(c.distance).toBe(500);
+    expect(onZoom).toHaveBeenCalled();
+    expect(c.azimuth).toBe(az);
+  });
+
+  it('lifting one finger of a pinch hands rotation to the other, and no click follows', () => {
+    const { c, fire, onClick } = setup();
+    fire('pointerdown', 1, 100);
+    fire('pointerdown', 2, 200);
+    fire('pointerup', 2, 200);
+    const az = c.azimuth;
+    fire('pointermove', 1, 150);
+    expect(c.azimuth).not.toBe(az);
+    fire('pointerup', 1, 150);
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it('ignores a third pointer, and a cancelled pointer ends its part of the gesture', () => {
+    const { c, fire, onClick } = setup();
+    fire('pointerdown', 1, 100);
+    fire('pointerdown', 2, 200);
+    fire('pointerdown', 3, 900);
+    fire('pointermove', 3, 2000);
+    expect(c.distance).toBe(1000);
+    fire('pointercancel', 2, 200);
+    fire('pointercancel', 1, 100);
+    fire('pointerdown', 4, 50);
+    fire('pointerup', 4, 50);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('a pinch that starts with both fingers on one spot re-bases once they move apart', () => {
+    const { c, fire } = setup();
+    fire('pointerdown', 1, 100);
+    fire('pointerdown', 2, 100); // spread 0
+    fire('pointermove', 2, 150); // spread 50: the new start, no zoom yet
+    expect(c.distance).toBe(1000);
+    fire('pointermove', 2, 200); // spread 100: doubled
+    expect(c.distance).toBe(500);
+  });
+
+  it('skips a pointer whose capture fails', () => {
+    const { c, fire, onClick } = setup((id) => id === 2);
+    fire('pointerdown', 1, 100);
+    fire('pointerdown', 2, 200); // not tracked: no pinch
+    fire('pointermove', 2, 400);
+    expect(c.distance).toBe(1000);
+    fire('pointerup', 1, 100);
+    expect(onClick).toHaveBeenCalledTimes(1); // still a plain tap
+    expect(() => fire('pointerdown', 2, 10)).not.toThrow();
+  });
+});
+
+describe('CameraController modes', () => {
+  it('W unlocks into free mode without moving the camera, then flies forward', () => {
+    const { c, key, onModeChange } = setup();
+    const w = world();
+    c.jumpTo(1, 1000);
+    c.update(0, w);
+    const before = pose(c);
+    key('keydown', 'w');
+    c.update(0, w); // no time passed: the unlock alone must not move anything
+    expect(c.mode).toBe('free');
+    expect(onModeChange).toHaveBeenCalledWith('free');
+    const after = pose(c);
+    expect(dist(after.world, before.world)).toBe(0);
+    for (let k = 0; k < 4; k++) expect(after.q[k]).toBeCloseTo(before.q[k], 15);
+    // One second of W: about one nearest-surface distance (990 m) forward, towards the body.
+    for (let i = 1; i <= 60; i++) c.update((i * 1000) / 60, w);
+    const flown = pose(c).world;
+    expect(dist(flown, w.position(1) as Vec3)).toBeLessThan(1000 - 300);
+    // The free origin is the camera itself.
+    expect(dist(c.origin, flown)).toBe(0);
+  });
+
+  it('ignores movement keys with Ctrl or Meta held, and forgets held keys on blur', () => {
+    const { c, key, blur } = setup();
+    const w = world();
+    c.jumpTo(1, 1000);
+    c.update(0, w);
+    key('keydown', 'w', { ctrlKey: true });
+    c.update(16, w);
+    expect(c.mode).toBe('locked');
+    key('keydown', 'w');
+    blur();
+    c.update(32, w);
+    expect(c.mode).toBe('locked');
+  });
+
+  it('the free camera moves along with its anchor body', () => {
+    const { c, key } = setup();
+    let pos: Vec3 = [0, 0, 0];
+    const w: CameraWorld = { ...world(), position: (id) => (id === 1 ? pos : null) };
+    c.jumpTo(1, 1000);
+    c.update(0, w);
+    key('keydown', 'q'); // roll: does not unlock
+    c.update(0, w);
+    expect(c.mode).toBe('locked');
+    key('keyup', 'q');
+    key('keydown', 'd');
+    c.update(0, w);
+    key('keyup', 'd');
+    const a = pose(c).world;
+    pos = [5e9, 0, 0];
+    c.update(0, w);
+    const b = pose(c).world;
+    expect(b[0] - a[0]).toBe(5e9);
+  });
+
+  it('a middle drag pans and unlocks; the wheel then dollies along the view', () => {
+    const { c, fire, wheel } = setup();
+    const w = world([0, 0, 0], 10);
+    c.jumpTo(1, 1000);
+    c.update(0, w);
+    const before = pose(c);
+    fire('pointerdown', 1, 100, 100, 1);
+    fire('pointermove', 1, 110, 100, 1);
+    expect(c.mode).toBe('free');
+    c.update(0, w);
+    const after = pose(c);
+    // 10 px at 1000 m with 1 px = 1 m per metre of distance: the camera moved 10 km to its left.
+    const { right } = cameraBasis(before.q);
+    const moved: Vec3 = [0, 1, 2].map((k) => after.world[k] - before.world[k]) as Vec3;
+    expect(moved[0] * right[0] + moved[1] * right[1] + moved[2] * right[2]).toBeCloseTo(-10 * 1000, 6);
+    fire('pointerup', 1, 110, 100, 1);
+    const d0 = c.distance;
+    wheel(-100);
+    expect(c.distance).toBe(d0); // no locked zoom in free mode
+    for (let i = 1; i <= 120; i++) c.update((i * 1000) / 60, w);
+    const { forward } = cameraBasis(after.q);
+    const dolly: Vec3 = [0, 1, 2].map((k) => pose(c).world[k] - after.world[k]) as Vec3;
+    expect(dolly[0] * forward[0] + dolly[1] * forward[1] + dolly[2] * forward[2]).toBeGreaterThan(0);
+  });
+
+  it('locking on from free mode starts at the exact camera pose', () => {
+    const { c, key } = setup();
+    const w = world();
+    c.jumpTo(1, 1000);
+    c.update(0, w);
+    key('keydown', 'a');
+    for (let i = 1; i <= 30; i++) c.update((i * 1000) / 60, w);
+    key('keyup', 'a');
+    const before = pose(c);
+    c.lockOn(1, 80);
+    expect(c.mode).toBe('locked');
+    c.update(500, w); // the flight starts at the last update's time
+    const start = pose(c);
+    expect(dist(start.world, before.world)).toBeLessThan(1e-3);
+    c.update(500 + 2000, w);
+    expect(dist(pose(c).world, w.position(1) as Vec3)).toBeCloseTo(80, 6);
+  });
+
+  it('C lands on the body at 1.002 R looking at the horizon, and C again returns to the view before', () => {
+    const { c } = setup();
+    const R = 6.4e6;
+    const w = world([1e11, 0, 0], R);
+    c.jumpTo(1, 8 * R);
+    c.update(0, w);
+    const before = pose(c);
+    expect(c.toggleLanding(1)).toBe(true);
+    expect(c.mode).toBe('landed');
+    c.update(0, w);
+    expect(dist(pose(c).world, before.world)).toBeLessThan(1e-3); // the transition starts where the camera is
+    c.update(5000, w);
+    const landed = pose(c);
+    const body = w.position(1) as Vec3;
+    expect(dist(landed.world, body)).toBeCloseTo(LANDED_ALTITUDE * R, 3);
+    const normal = [0, 1, 2].map((k) => (landed.world[k] - body[k]) / (LANDED_ALTITUDE * R)) as Vec3;
+    const { forward } = cameraBasis(landed.q);
+    expect(forward[0] * normal[0] + forward[1] * normal[1] + forward[2] * normal[2]).toBeCloseTo(0, 9);
+    c.toggleLanding(1);
+    expect(c.mode).toBe('locked');
+    c.update(10000, w);
+    expect(dist(pose(c).world, before.world)).toBeLessThan(1e-3);
+  });
+
+  it('Esc-style return: from free mode back to the last locked body', () => {
+    const { c, key } = setup();
+    const w = world();
+    c.jumpTo(1, 1000);
+    c.update(0, w);
+    key('keydown', 's');
+    c.update(100, w);
+    key('keyup', 's');
+    expect(c.returnToLocked(() => 80)).toBe(true);
+    expect(c.mode).toBe('locked');
+    expect(c.returnToLocked(() => 80)).toBe(false);
+  });
+});

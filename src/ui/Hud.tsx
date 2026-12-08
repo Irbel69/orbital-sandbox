@@ -26,15 +26,15 @@ export function Hud() {
         </button>
         <button
           type="button" onClick={toggleScale} aria-pressed={display.scale === 'real'}
-          title="Real scale draws true radii; visual scale keeps every body visible (R)"
+          title="Real scale draws true radii; visual scale keeps every body visible (I)"
         >
           Scale: {display.scale}
         </button>
       </div>
       {!placing && (
         <div className="hud-hint">
-          click a body to fly to it · drag to orbit · scroll to zoom · space pause · &lt; &gt; speed · N new body · L
-          labels · T trails · R scale
+          click a body to fly to it · drag to orbit · scroll to zoom · WASD RF fly · C land · Esc back · space pause ·
+          &lt; &gt; speed · N new body · L labels · T trails · I scale
         </div>
       )}
     </>

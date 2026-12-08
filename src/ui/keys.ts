@@ -1,10 +1,17 @@
 /** What a keyboard shortcut does. */
-export type KeyAction = 'pause' | 'slower' | 'faster' | 'labels' | 'trails' | 'scale' | 'circular' | 'cancel' | 'newBody';
+export type KeyAction = 'pause' | 'slower' | 'faster' | 'labels' | 'trails' | 'scale' | 'land' | 'cancel' | 'newBody';
 
+/**
+ * Discrete shortcuts. The camera's held keys (W/A/S/D, R/F, Q/E, arrows) are read by `CameraController`.
+ */
 const ACTIONS: Readonly<Record<string, KeyAction>> = {
-  ' ': 'pause', ',': 'slower', '<': 'slower', '.': 'faster', '>': 'faster', l: 'labels', t: 'trails', r: 'scale',
-  // While placing a body: commit a circular orbit, or cancel.
-  c: 'circular', Escape: 'cancel',
+  ' ': 'pause', ',': 'slower', '<': 'slower', '.': 'faster', '>': 'faster', l: 'labels', t: 'trails',
+  // I: icons, i.e. the minimum-size markers of visual scale versus real scale.
+  i: 'scale',
+  // C: land on the selected body or take off again; while placing a body, commit a circular orbit instead.
+  c: 'land',
+  // Esc: cancel a placement, else deselect, else leave free or landed camera mode.
+  Escape: 'cancel',
   // Start placing a body, or switch to the next template.
   n: 'newBody',
 };

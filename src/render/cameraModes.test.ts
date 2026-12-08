@@ -1,0 +1,215 @@
+import { describe, expect, it } from 'vitest';
+import { sphericalToCartesian } from './cameraMath';
+import {
+  LANDED_ALTITUDE, blendOffset, cameraBasis, flySpeed, flyStep, freeLook, isDoubleClick, landedPose, latLonOf,
+  lockFromPose, nearestSurfaceDistance, orbitPose, quatFromAxisAngle, quatMultiply, quatSlerp, rollBy, rotateVec,
+  type Quat, type Vec3,
+} from './cameraModes';
+
+const len = (v: Vec3) => Math.hypot(v[0], v[1], v[2]);
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+function expectVec(a: Vec3, b: Vec3, digits = 9) {
+  for (let k = 0; k < 3; k++) expect(a[k]).toBeCloseTo(b[k], digits);
+}
+/** q and −q are the same rotation. */
+function expectSameRotation(a: Quat, b: Quat, digits = 9) {
+  const s = Math.sign(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]) || 1;
+  for (let k = 0; k < 4; k++) expect(a[k]).toBeCloseTo(s * b[k], digits);
+}
+
+describe('quaternions', () => {
+  it('rotates a vector about an axis, right-handed', () => {
+    const q = quatFromAxisAngle([0, 0, 1], Math.PI / 2);
+    expectVec(rotateVec(q, [1, 0, 0]), [0, 1, 0]);
+    expectVec(rotateVec(q, [0, 0, 5]), [0, 0, 5]);
+  });
+
+  it('multiplies as composition: (a·b) v = a (b v)', () => {
+    const a = quatFromAxisAngle([1, 0, 0], 0.7);
+    const b = quatFromAxisAngle([0, 1, 0], -1.1);
+    const v: Vec3 = [0.3, -2, 1.5];
+    expectVec(rotateVec(quatMultiply(a, b), v), rotateVec(a, rotateVec(b, v)));
+  });
+
+  it('slerps between rotations, ending exactly at both ends', () => {
+    const a = quatFromAxisAngle([0, 0, 1], 0);
+    const b = quatFromAxisAngle([0, 0, 1], 1);
+    expectSameRotation(quatSlerp(a, b, 0), a);
+    expectSameRotation(quatSlerp(a, b, 1), b);
+    expectSameRotation(quatSlerp(a, b, 0.5), quatFromAxisAngle([0, 0, 1], 0.5));
+  });
+});
+
+describe('orbitPose (locked camera)', () => {
+  it('sits on the sphere around the body and looks at it, with z up and no roll', () => {
+    const { position, quaternion } = orbitPose(100, 0.4, 0.3, 0);
+    expectVec(position, sphericalToCartesian(100, 0.4, 0.3));
+    const { forward, up, right } = cameraBasis(quaternion);
+    expectVec(forward, position.map((x) => -x / 100) as Vec3);
+    expect(up[2]).toBeGreaterThan(0);
+    expect(right[2]).toBeCloseTo(0, 12); // horizon level
+  });
+
+  it('rolls counter-clockwise for a positive roll: the camera up tilts to its left', () => {
+    const base = cameraBasis(orbitPose(1, 0, 0, 0).quaternion);
+    const rolled = cameraBasis(orbitPose(1, 0, 0, 0.2).quaternion);
+    expectVec(rolled.forward, base.forward);
+    expect(dot(rolled.up, base.right)).toBeCloseTo(-Math.sin(0.2), 12);
+  });
+});
+
+describe('free-look', () => {
+  it('a positive yaw turns left, a positive pitch looks up; roll keeps the view axis', () => {
+    const q0 = orbitPose(1, 0, 0, 0).quaternion;
+    const b0 = cameraBasis(q0);
+    const yawed = cameraBasis(freeLook(q0, 0.1, 0));
+    expect(dot(yawed.forward, b0.right)).toBeLessThan(0);
+    const pitched = cameraBasis(freeLook(q0, 0, 0.1));
+    expect(dot(pitched.forward, b0.up)).toBeGreaterThan(0);
+    const rolled = cameraBasis(rollBy(q0, 0.3));
+    expectVec(rolled.forward, b0.forward);
+  });
+});
+
+describe('free-fly integration', () => {
+  it('accelerates towards the target velocity and damps to rest when released', () => {
+    let s = { position: [0, 0, 0] as Vec3, velocity: [0, 0, 0] as Vec3 };
+    for (let i = 0; i < 120; i++) s = flyStep(s, [10, 0, 0], 1 / 60);
+    expect(s.velocity[0]).toBeCloseTo(10, 3); // 2 s ≫ the time constant
+    for (let i = 0; i < 120; i++) s = flyStep(s, [0, 0, 0], 1 / 60);
+    expect(Math.abs(s.velocity[0])).toBeLessThan(1e-3);
+  });
+
+  it('is independent of the frame rate (exact for the exponential approach)', () => {
+    let a = { position: [0, 0, 0] as Vec3, velocity: [0, 0, 0] as Vec3 };
+    let b = { ...a };
+    a = flyStep(a, [3, -1, 2], 0.1);
+    for (let i = 0; i < 10; i++) b = flyStep(b, [3, -1, 2], 0.01);
+    expectVec(a.position, b.position, 12);
+    expectVec(a.velocity, b.velocity, 12);
+  });
+
+  it('covers about one target speed per second once up to speed', () => {
+    let s = { position: [0, 0, 0] as Vec3, velocity: [0, 0, 0] as Vec3 };
+    for (let i = 0; i < 60; i++) s = flyStep(s, [0, 0, 1], 1 / 60);
+    // Lagging the target by the time constant at most.
+    expect(s.position[2]).toBeGreaterThan(0.8);
+    expect(s.position[2]).toBeLessThan(1);
+  });
+
+  it('scales speed with the distance to the nearest surface, ×4 with Shift', () => {
+    expect(flySpeed(1e7, false)).toBe(1e7);
+    expect(flySpeed(1e7, true)).toBe(4e7);
+    expect(flySpeed(0, false)).toBeGreaterThan(0); // never stuck on a surface
+    expect(flySpeed(Infinity, false)).toBeLessThan(Infinity);
+  });
+
+  it('measures the distance to the nearest body surface', () => {
+    const positions = new Float64Array([0, 0, 0, 100, 0, 0]);
+    const radii = new Float64Array([10, 1]);
+    expect(nearestSurfaceDistance([50, 0, 0], positions, radii, 2)).toBe(40);
+    expect(nearestSurfaceDistance([97, 0, 0], positions, radii, 2)).toBe(2);
+    expect(nearestSurfaceDistance([0, 0, 0], positions, radii, 0)).toBe(Infinity);
+    // Debris and other excluded entries do not count.
+    expect(nearestSurfaceDistance([97, 0, 0], positions, radii, 2, (i) => i !== 1)).toBe(87);
+  });
+});
+
+describe('continuous unlock and lock', () => {
+  it('unlocking keeps the exact camera world position and orientation', () => {
+    const body: Vec3 = [1.5e11, -2e10, 3e9];
+    const distance = 5e7, az = 1.2, el = -0.4, roll = 0.25;
+    // Locked: origin = body, camera at the orbit pose.
+    const locked = orbitPose(distance, az, el, roll);
+    const lockedWorld = add(body, locked.position);
+    // Free: the controller keeps the camera's offset from its anchor (the same body) and its quaternion.
+    const free = { offset: locked.position, quaternion: locked.quaternion };
+    expectVec(add(body, free.offset), lockedWorld, 0);
+    expect(len(sub(add(body, free.offset), lockedWorld))).toBe(0);
+    expectSameRotation(free.quaternion, locked.quaternion, 15);
+  });
+
+  it('locking from a free pose starts where the camera is, looking where it looks', () => {
+    let q = orbitPose(1, 0.3, 0.2, 0).quaternion;
+    q = freeLook(q, 0.4, -0.2);
+    q = rollBy(q, 0.3);
+    const offset: Vec3 = [3e8, -1e8, 5e7]; // camera relative to the body to lock on
+    const lock = lockFromPose(offset, q);
+    expect(lock.distance).toBeCloseTo(len(offset), 0);
+    const pose = orbitPose(lock.distance, lock.azimuth, lock.elevation, lock.roll);
+    // Camera position: look point + orbit offset; orientation unchanged.
+    expectVec(add(lock.lookOffset, pose.position), offset, 0);
+    expectSameRotation(pose.quaternion, q, 9);
+  });
+});
+
+describe('landed camera', () => {
+  const pole: Vec3 = [0, 0, 1];
+  const pm: Vec3 = [1, 0, 0];
+
+  it('stands 1.002 R above the surface point at (lat, lon) and looks at the horizon', () => {
+    const R = 6.4e6;
+    const { offset, quaternion } = landedPose(pole, pm, 0.5, 1.2, R, 0.3, 0);
+    expect(LANDED_ALTITUDE).toBe(1.002);
+    expect(len(offset)).toBeCloseTo(1.002 * R, 3);
+    const normal = offset.map((x) => x / len(offset)) as Vec3;
+    expect(Math.asin(normal[2])).toBeCloseTo(0.5, 12);
+    expect(Math.atan2(normal[1], normal[0])).toBeCloseTo(1.2, 12);
+    const { forward, up } = cameraBasis(quaternion);
+    expect(dot(forward, normal)).toBeCloseTo(0, 12); // horizontal
+    expect(dot(up, normal)).toBeCloseTo(1, 12); // upright
+  });
+
+  it('heading 0 looks north, heading π/2 east; pitch tilts up', () => {
+    const north = cameraBasis(landedPose(pole, pm, 0, 0, 1, 0, 0).quaternion).forward;
+    expectVec(north, [0, 0, 1]);
+    const east = cameraBasis(landedPose(pole, pm, 0, 0, 1, Math.PI / 2, 0).quaternion).forward;
+    expectVec(east, [0, 1, 0]);
+    const up = cameraBasis(landedPose(pole, pm, 0, 0, 1, 0, 0.3).quaternion).forward;
+    expect(up[0]).toBeCloseTo(Math.sin(0.3), 12);
+  });
+
+  it('turns with the body: the same site follows the rotating prime meridian', () => {
+    const turned: Vec3 = [0, 1, 0]; // the body spun 90°
+    const a = landedPose(pole, pm, 0, 0, 1, 0, 0).offset;
+    const b = landedPose(pole, turned, 0, 0, 1, 0, 0).offset;
+    expectVec(a, [LANDED_ALTITUDE, 0, 0]);
+    expectVec(b, [0, LANDED_ALTITUDE, 0]);
+  });
+
+  it('latLonOf inverts the surface point, for any pole', () => {
+    const p: Vec3 = [0.3, -0.2, 0.93];
+    const n = len(p);
+    const P = p.map((x) => x / n) as Vec3;
+    const M0: Vec3 = [1, 0, 0];
+    const d = dot(M0, P);
+    const M = sub(M0, P.map((x) => x * d) as Vec3);
+    const m = len(M);
+    const Mn = M.map((x) => x / m) as Vec3;
+    const site = landedPose(P, Mn, -0.7, 2.5, 1, 0, 0).offset;
+    const { lat, lon } = latLonOf(P, Mn, site);
+    expect(lat).toBeCloseTo(-0.7, 12);
+    expect(lon).toBeCloseTo(2.5, 12);
+  });
+});
+
+describe('blendOffset (landing transition)', () => {
+  it('ends exactly at both ends and interpolates the distance logarithmically', () => {
+    const a: Vec3 = [1e9, 0, 0];
+    const b: Vec3 = [0, 1e6, 0];
+    expectVec(blendOffset(a, b, 0), a, 0);
+    expectVec(blendOffset(a, b, 1), b, 3);
+    expect(len(blendOffset(a, b, 0.5))).toBeCloseTo(Math.sqrt(1e9 * 1e6), -1);
+  });
+});
+
+describe('isDoubleClick', () => {
+  it('two clicks close in time and space', () => {
+    expect(isDoubleClick(null, { t: 0, x: 0, y: 0 })).toBe(false);
+    expect(isDoubleClick({ t: 0, x: 10, y: 10 }, { t: 300, x: 13, y: 12 })).toBe(true);
+    expect(isDoubleClick({ t: 0, x: 10, y: 10 }, { t: 600, x: 10, y: 10 })).toBe(false);
+    expect(isDoubleClick({ t: 0, x: 10, y: 10 }, { t: 100, x: 40, y: 10 })).toBe(false);
+  });
+});

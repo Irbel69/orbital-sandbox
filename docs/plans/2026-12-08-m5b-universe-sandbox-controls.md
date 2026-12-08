@@ -69,6 +69,14 @@ The pure math lives in `src/render/cameraModes.ts` with tests:
    - picking and labels keep working in every mode.
 
    **Commit:** `feat(render): free, locked and landed camera modes with Universe Sandbox bindings`
+
+   **Implemented as:** `cameraModes.ts` (pure, tested): quaternion helpers, `orbitPose` (locked pose with roll), `freeLook`/`rollBy` (local axes, spacecraft-style), `flyStep` (exponential approach, time constant 0.15 s, integrated exactly so it does not depend on the frame rate), `flySpeed` (1 nearest-surface distance per second, Shift ×4), `nearestSurfaceDistance`, `lockFromPose` (free → locked without a jump), `landedPose`/`latLonOf`/`surfaceFrame`/`headingOf` (1.002 R in the body's rotating frame from `BodyVisual.axes`), `blendOffset` (log-distance blend for the landing transition) and `isDoubleClick`. `CameraController.ts` replaces `OrbitController`: it owns the mode, the fly-to, the held keys (read per frame, cleared on blur, ignored with Ctrl/Meta/Alt, in form fields or when a handler already used the key), and the floating origin (the look point when locked, else the camera itself). `SceneView` passes it a `CameraWorld` over the last frame. Decisions:
+   - The free camera stays relative to an anchor body (the last locked one), so it moves along with it while time runs; at 1 d/s an inertial camera would lose Earth at once. If the anchor vanishes, the camera switches to absolute coordinates where it is.
+   - The drag follows "grab" semantics in every mode: the content follows the pointer, as the locked orbit already did.
+   - Free mode: ↑/↓ dolly and ←/→ yaw. Landed mode: arrows look around; the wheel does nothing; W/A/S/D/R/F take off into free mode from the landed pose.
+   - C lands with a 1.2 s blend, starting at the point below the camera and facing along its heading. C again blends back to the saved view (locked or free). Esc returns from free or landed mode to the last locked body.
+   - Q/E roll also applies in locked mode, and the roll fades out during a fly-to.
+   - I toggles scale and R is camera-up; N is unchanged.
 2. **Selection vs lock:** the store separates `selectedId` (inspector) from `lockedId` (camera). Wire canvas click, double-click, label click (select) and label double-click (lock). The tree row keeps its current fly-to and lock on click; Enter on a row also locks.
 
    **Commit:** `feat(ui): single click selects, double click locks the camera`
