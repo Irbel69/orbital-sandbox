@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { Kind } from '../physics/state';
 import {
-  FLASH_MAX, FLASH_MS, addCapped, dashLength, flashAlpha, flashGrowth, flashSizePx, packDebris,
+  FLASH_MAX, FLASH_MS, addCapped, dashLength, emptyPointCloud, flashAlpha, flashGrowth, flashSizePx, packDebris,
+  packPointBodies,
 } from './effects';
 
 describe('flashSizePx', () => {
@@ -87,5 +88,47 @@ describe('dashLength', () => {
   it('splits the line into about a hundred dashes, never zero', () => {
     expect(dashLength(1e12)).toBeCloseTo(1e10, 0);
     expect(dashLength(0)).toBeGreaterThan(0);
+  });
+});
+
+describe('packPointBodies', () => {
+  const colors = new Map<number, readonly [number, number, number]>([[2, [1, 0, 0]], [4, [0, 0.5, 1]]]);
+  const colorOf = (id: number) => colors.get(id);
+  const frame = (ids: number[]) => ({
+    count: ids.length,
+    ids: Uint32Array.from(ids),
+    positions: Float64Array.from(ids.flatMap((id) => [1e15 + id, -id, 0.5 * id])),
+  });
+
+  it('writes only point bodies, relative to the origin, with their colours', () => {
+    const cloud = emptyPointCloud();
+    const r = packPointBodies(frame([1, 2, 3, 4]), colorOf, [1e15, 0, 0], cloud);
+    expect(cloud.count).toBe(2);
+    expect(Array.from(cloud.positions.subarray(0, 6))).toEqual([2, -2, 1, 4, -4, 2]);
+    expect(Array.from(cloud.colors.subarray(0, 6))).toEqual([1, 0, 0, 0, 0.5, 1]);
+    expect(r).toEqual({ grown: true, colorsChanged: true });
+  });
+
+  it('rewrites the colours only when the bodies or their order change, and grows by doubling', () => {
+    const cloud = emptyPointCloud();
+    packPointBodies(frame([2, 4]), colorOf, [0, 0, 0], cloud);
+    const positions = cloud.positions;
+    expect(packPointBodies(frame([2, 4]), colorOf, [0, 0, 0], cloud)).toEqual({ grown: false, colorsChanged: false });
+    expect(packPointBodies(frame([4, 2]), colorOf, [0, 0, 0], cloud)).toEqual({ grown: false, colorsChanged: true });
+    expect(Array.from(cloud.colors.subarray(0, 3))).toEqual([0, 0.5, 1]);
+    expect(packPointBodies(frame([4]), colorOf, [0, 0, 0], cloud)).toEqual({ grown: false, colorsChanged: true });
+    expect(cloud.count).toBe(1);
+    expect(cloud.positions).toBe(positions);
+    colors.set(5, [1, 1, 1]);
+    colors.set(6, [1, 1, 1]);
+    expect(packPointBodies(frame([2, 4, 5, 6]), colorOf, [0, 0, 0], cloud).grown).toBe(true);
+    expect(cloud.positions.length).toBeGreaterThanOrEqual(12);
+    expect(cloud.count).toBe(4);
+  });
+
+  it('is empty for a frame without point bodies', () => {
+    const cloud = emptyPointCloud();
+    expect(packPointBodies(frame([1, 3]), colorOf, [0, 0, 0], cloud)).toEqual({ grown: false, colorsChanged: false });
+    expect(cloud.count).toBe(0);
   });
 });

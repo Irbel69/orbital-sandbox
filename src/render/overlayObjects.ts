@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import type { BodyInfo } from '../sim/protocol';
 import type { OrbitInfo } from '../sim/orbits';
-import { ORBIT_POINTS, gridStep, habitableZone, luminosity, orbitPoints, trueAnomalyOf } from './overlays';
+import {
+  ORBIT_POINTS, gridStep, habitableZone, hasHabitableZone, luminosity, orbitPoints, trueAnomalyOf,
+} from './overlays';
 import type { OrbitShape } from '../sim/orbits';
 
 type Vec3 = [number, number, number];
@@ -128,7 +130,7 @@ export class Overlays {
     if (this.showHabitable) {
       for (const id of f.ids) {
         const mass = this.masses.get(id);
-        if (!f.infos.get(id)?.star || mass === undefined) continue;
+        if (!f.infos.get(id)?.star || mass === undefined || !hasHabitableZone(mass)) continue;
         const p = f.position(id);
         if (!p) continue;
         live.add(id);

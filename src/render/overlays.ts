@@ -27,6 +27,14 @@ export function luminosity(mass: number): number {
   return (Math.max(0, mass) / M_SUN) ** 3.5;
 }
 
+/** Heaviest main-sequence star (M☉ units × M_SUN); above it the mass-luminosity law means nothing. */
+const MAX_STAR_MASS = 150 * M_SUN;
+
+/** Whether a star of `mass` (kg) gets a habitable zone: main-sequence masses only (not a galaxy's core). */
+export function hasHabitableZone(mass: number): boolean {
+  return mass > 0 && mass <= MAX_STAR_MASS;
+}
+
 /** Habitable zone (m) for a star of luminosity `lSun` (solar units): 0.95 to 1.67 AU × √L. */
 export function habitableZone(lSun: number): { inner: number; outer: number } {
   const k = Math.sqrt(Math.max(0, lSun));

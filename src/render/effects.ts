@@ -65,6 +65,67 @@ export function packDebris(
   return { buffer: out, count: n };
 }
 
+/** The point bodies of a frame (galaxy stars), packed for one `THREE.Points` (see `packPointBodies`). */
+export interface PointCloud {
+  /** x, y, z per point (m), relative to the origin. */
+  positions: Float32Array<ArrayBuffer>;
+  /** Linear r, g, b per point. */
+  colors: Float32Array<ArrayBuffer>;
+  /** The ids in buffer order: the colours are rewritten only when these change. */
+  ids: Uint32Array<ArrayBuffer>;
+  count: number;
+}
+
+export function emptyPointCloud(): PointCloud {
+  return { positions: new Float32Array(0), colors: new Float32Array(0), ids: new Uint32Array(0), count: 0 };
+}
+
+/**
+ * Packs the frame's point bodies (those `colorOf` knows) into `cloud`: float32 positions relative to
+ * `origin`, and their colours when the bodies or their order changed (`colorsChanged`). The arrays are
+ * replaced by ones twice as large when too small (`grown`: the GPU buffers must be recreated).
+ */
+export function packPointBodies(
+  frame: { count: number; ids: ArrayLike<number>; positions: ArrayLike<number> },
+  colorOf: (id: number) => readonly [number, number, number] | undefined,
+  origin: readonly number[],
+  cloud: PointCloud,
+): { grown: boolean; colorsChanged: boolean } {
+  let n = 0;
+  for (let i = 0; i < frame.count; i++) if (colorOf(frame.ids[i])) n++;
+  let grown = false;
+  if (cloud.ids.length < n) {
+    const size = Math.max(n, 2 * cloud.ids.length);
+    cloud.positions = new Float32Array(3 * size);
+    cloud.colors = new Float32Array(3 * size);
+    cloud.ids = new Uint32Array(size);
+    grown = true;
+  }
+  let colorsChanged = grown || n !== cloud.count;
+  const p = frame.positions;
+  for (let i = 0, k = 0; i < frame.count; i++) {
+    const id = frame.ids[i];
+    const c = colorOf(id);
+    if (!c) continue;
+    cloud.positions[3 * k] = p[3 * i] - origin[0];
+    cloud.positions[3 * k + 1] = p[3 * i + 1] - origin[1];
+    cloud.positions[3 * k + 2] = p[3 * i + 2] - origin[2];
+    if (cloud.ids[k] !== id) colorsChanged = true;
+    cloud.ids[k] = id;
+    k++;
+  }
+  cloud.count = n;
+  if (colorsChanged) {
+    for (let k = 0; k < n; k++) {
+      const c = colorOf(cloud.ids[k])!;
+      cloud.colors[3 * k] = c[0];
+      cloud.colors[3 * k + 1] = c[1];
+      cloud.colors[3 * k + 2] = c[2];
+    }
+  }
+  return { grown, colorsChanged };
+}
+
 /** Dash (and gap) length for a dashed line of `totalLength` world units: about DASHES dashes. */
 export function dashLength(totalLength: number): number {
   return totalLength > 0 && Number.isFinite(totalLength) ? totalLength / DASHES : 1;

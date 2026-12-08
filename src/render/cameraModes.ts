@@ -19,7 +19,7 @@ export const FLY_BOOST = 4;
  * to a small body the speed still follows the distance; `limitApproach` keeps the camera above the surface.
  */
 const MIN_FLY_SPEED = 0.5;
-const MAX_FLY_SPEED = 1e15;
+const MAX_FLY_SPEED = 1e21; // a kiloparsec (3e19 m) in well under a minute
 /** The landed camera's pitch stays this far from straight up or down. */
 export const MAX_LANDED_PITCH = Math.PI / 2 - 0.01;
 const DOUBLE_CLICK_MS = 400;

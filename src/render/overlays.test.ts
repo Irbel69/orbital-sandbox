@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { AU } from '../physics/constants';
 import {
-  HYPERBOLA_EXTENT, M_SUN, ORBIT_POINTS, gridStep, habitableZone, luminosity, orbitPoints, trueAnomalyOf,
+  HYPERBOLA_EXTENT, M_SUN, ORBIT_POINTS, gridStep, habitableZone, hasHabitableZone, luminosity, orbitPoints,
+  trueAnomalyOf,
 } from './overlays';
 
 const norm = (a: Float64Array, k: number) => Math.hypot(a[3 * k], a[3 * k + 1], a[3 * k + 2]);
@@ -25,6 +26,11 @@ describe('gridStep', () => {
 
 describe('habitable zone', () => {
   it('uses L = M^3.5 and 0.95–1.67 AU × √L', () => {
+    expect(hasHabitableZone(M_SUN)).toBe(true);
+    expect(hasHabitableZone(150 * M_SUN)).toBe(true);
+    // A galaxy's core (1e9 M☉) is no main-sequence star: no zone.
+    expect(hasHabitableZone(151 * M_SUN)).toBe(false);
+    expect(hasHabitableZone(1e9 * M_SUN)).toBe(false);
     expect(luminosity(M_SUN)).toBeCloseTo(1, 12);
     expect(luminosity(2 * M_SUN)).toBeCloseTo(2 ** 3.5, 9);
     const sun = habitableZone(1);

@@ -14,7 +14,8 @@ import { displayRadius, worldPerPixel } from './cameraMath';
 import { nearestBodyIndex } from './cameraModes';
 import { declutter, type LabelCandidate } from './declutter';
 import {
-  FLASH_MAX, FLASH_MS, addCapped, dashLength, flashAlpha, flashGrowth, flashSizePx, packDebris,
+  FLASH_MAX, FLASH_MS, addCapped, dashLength, emptyPointCloud, flashAlpha, flashGrowth, flashSizePx, packDebris,
+  packPointBodies,
 } from './effects';
 import { fallbackFocus } from './focus';
 import { labelOffsetPx } from './labels';
@@ -57,6 +58,14 @@ const LABEL_MAX_OFFSET = 0.3;
 /** Debris particles: a fixed size in CSS px (PointsMaterial scales it by the pixel ratio) and a warm grey. */
 const DEBRIS_SIZE_PX = 2;
 const DEBRIS_COLOR = 0xb3a594;
+/**
+ * Point bodies: sprite size (px; the glow texture's bright centre is about half of it, so at least 2 px)
+ * and a colour gain below 1, so a single point stays under the bloom threshold.
+ */
+const POINT_SIZE_PX = 5;
+const POINT_GAIN = 0.8;
+/** The farthest zoom-out of a scenario whose view is closer than 1/20 of this (m). */
+const MAX_DISTANCE = 1e15;
 /** Linear flash colour, above 1 so the bloom pass (threshold 1) picks it up while it is bright. */
 const FLASH_COLOR = new THREE.Color(4, 2.9, 1.7);
 const PREDICTION_COLOR = 0x4fd8ff;
@@ -120,7 +129,8 @@ interface Prediction {
 export class SceneView {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(50, 1, 1, 1e18);
+  /** The far plane covers a galaxy seen from outside (~1e21 m); the log depth buffer keeps the precision. */
+  private readonly camera = new THREE.PerspectiveCamera(50, 1, 1, 1e23);
   private readonly controller: CameraController;
   private readonly composer: EffectComposer;
   private readonly renderPass: RenderPass;
@@ -157,6 +167,14 @@ export class SceneView {
   /** Every test particle (debris) of the frame, as one point cloud; not pickable, no labels or trails. */
   private readonly debris: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
   private debrisBuffer = new Float32Array(0);
+  /**
+   * Point bodies (`BodyInfo.point`, galaxy stars): massive, but drawn as one point cloud with per-point
+   * colours, without visuals, labels, trails, tree rows or picking.
+   */
+  private readonly points: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
+  private readonly pointCloud = emptyPointCloud();
+  /** Linear colour of every point body, by id. */
+  private readonly pointColors = new Map<number, readonly [number, number, number]>();
   /** Soft radial dot shared by the flashes and the impact marker. */
   private readonly glowTexture: THREE.Texture;
   private readonly flashes: Flash[] = [];
@@ -237,6 +255,7 @@ export class SceneView {
     this.requestSky();
     this.glowTexture = createGlowTexture();
     this.debris = createDebris();
+    this.points = createPoints(this.glowTexture);
     this.predictionLine = createPredictionLine();
     this.impactMarker = new THREE.Sprite(new THREE.SpriteMaterial({
       map: this.glowTexture, color: IMPACT_MARKER_COLOR, depthTest: false, depthWrite: false, transparent: true,
@@ -247,7 +266,7 @@ export class SceneView {
       transparent: true, opacity: GHOST_OPACITY, depthWrite: false,
     }));
     this.ghost.visible = false;
-    this.scene.add(this.debris, this.predictionLine, this.impactMarker, this.ghost, this.overlays.root);
+    this.scene.add(this.debris, this.points, this.predictionLine, this.impactMarker, this.ghost, this.overlays.root);
     // Overlay above the canvas. Its root lets the pointer through (styles.css); only the labels catch it.
     this.labelRenderer.domElement.className = 'label-layer';
     canvas.after(this.labelRenderer.domElement);
@@ -285,6 +304,12 @@ export class SceneView {
    */
   addBody(b: BodyInfo): void {
     if (this.infos.has(b.id)) return;
+    if (b.point) {
+      this.infos.set(b.id, b);
+      const c = new THREE.Color(b.color).multiplyScalar(POINT_GAIN);
+      this.pointColors.set(b.id, [c.r, c.g, c.b]);
+      return;
+    }
     const visual = createBodyVisual(b, { sphere: this.sphere, textures: this.textures });
     visual.group.visible = false;
     this.scene.add(visual.group);
@@ -406,7 +431,8 @@ export class SceneView {
 
   /** The worker's latest `orbits` message. */
   setOrbits(orbits: readonly OrbitInfo[]): void {
-    this.overlays.setOrbits(orbits, this.infos);
+    // No orbit lines for point bodies: hundreds of them would hide the galaxy.
+    this.overlays.setOrbits(orbits.filter((o) => !this.infos.get(o.id)?.point), this.infos);
   }
 
   /**
@@ -433,6 +459,8 @@ export class SceneView {
     this.focusId = focusId;
     this.controller.jumpTo(focusId, distance);
     this.controller.minDistance = 1.5 * (this.infos.get(focusId)?.radius ?? 1);
+    // Zooming out stops at 20 times the scenario's view (but never below the Solar System's 1e15 m).
+    this.controller.maxDistance = Math.max(MAX_DISTANCE, 20 * distance);
     if (changed) this.onFocusChange?.(focusId, false);
   }
 
@@ -557,7 +585,7 @@ export class SceneView {
     // The focused body vanished (merged or removed): fly to the largest body left. A body just added is not
     // in the frames yet: wait for it.
     if (this.focusId !== null && !index.has(this.focusId) && !this.pendingSince.has(this.focusId)) {
-      const next = fallbackFocus(frame, (id) => this.infos.has(id));
+      const next = fallbackFocus(frame, (id) => this.infos.has(id) && !this.infos.get(id)?.point);
       if (next !== null) this.focusOn(next, true);
     }
 
@@ -597,6 +625,7 @@ export class SceneView {
     }
     this.updateTrails(frame, origin);
     this.updateDebris(frame, origin);
+    this.updatePoints(frame, origin);
     this.updateFlashes(origin, now, fovY, heightPx);
     this.updatePrediction(frame, origin, fovY, heightPx);
     this.updateGhost(origin, fovY, heightPx);
@@ -641,6 +670,8 @@ export class SceneView {
     this.overlays.dispose();
     this.debris.geometry.dispose();
     this.debris.material.dispose();
+    this.points.geometry.dispose();
+    this.points.material.dispose();
     this.predictionLine.geometry.dispose();
     this.predictionLine.material.dispose();
     this.impactMarker.material.dispose();
@@ -758,6 +789,37 @@ export class SceneView {
     }
   }
 
+  /** Uploads the point bodies' positions relative to the origin (and their colours when the set changed). */
+  private updatePoints(frame: RenderFrame, origin: Vec3): void {
+    if (this.pointColors.size === 0) {
+      this.points.visible = false;
+      return;
+    }
+    const cloud = this.pointCloud;
+    const { grown, colorsChanged } = packPointBodies(frame, (id) => this.pointColors.get(id), origin, cloud);
+    let geometry = this.points.geometry;
+    if (grown) {
+      geometry.dispose();
+      geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(cloud.positions, 3).setUsage(THREE.DynamicDrawUsage));
+      geometry.setAttribute('color', new THREE.BufferAttribute(cloud.colors, 3));
+      this.points.geometry = geometry;
+    }
+    geometry.setDrawRange(0, cloud.count);
+    this.points.visible = cloud.count > 0;
+    if (cloud.count === 0) return;
+    const position = geometry.getAttribute('position') as THREE.BufferAttribute;
+    position.clearUpdateRanges();
+    position.addUpdateRange(0, 3 * cloud.count);
+    position.needsUpdate = true;
+    if (colorsChanged && !grown) {
+      const color = geometry.getAttribute('color') as THREE.BufferAttribute;
+      color.clearUpdateRanges();
+      color.addUpdateRange(0, 3 * cloud.count);
+      color.needsUpdate = true;
+    }
+  }
+
   /**
    * Places, sizes and fades the flashes; removes the finished ones. A flash sits on the survivor's drawn
    * surface along the impact normal (so it follows the body), or at the impact site once the survivor is gone.
@@ -859,7 +921,7 @@ export class SceneView {
     let best: BodyInfo | null = null;
     for (const id of this.index.keys()) {
       const info = this.infos.get(id);
-      if (!info) continue;
+      if (!info || info.point) continue;
       if (!best || (info.star && !best.star) || (info.star === best.star && info.radius > best.radius)) best = info;
     }
     return best?.id ?? null;
@@ -976,6 +1038,7 @@ export class SceneView {
     this.trailRefId = null;
     this.fineId = null;
     this.infos.clear();
+    this.pointColors.clear();
   }
 
   /**
@@ -1034,6 +1097,26 @@ function createDebris(): THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial
   const points = new THREE.Points(
     geometry,
     new THREE.PointsMaterial({ color: DEBRIS_COLOR, size: DEBRIS_SIZE_PX, sizeAttenuation: false }),
+  );
+  points.frustumCulled = false; // its bounding sphere is never recomputed
+  points.visible = false;
+  return points;
+}
+
+/**
+ * The point bodies: soft round sprites (the glow texture) with per-point colours, a fixed size in pixels,
+ * added together where they overlap, so a dense centre glows.
+ */
+function createPoints(sprite: THREE.Texture): THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial> {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(0), 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(0), 3));
+  const points = new THREE.Points(
+    geometry,
+    new THREE.PointsMaterial({
+      size: POINT_SIZE_PX, sizeAttenuation: false, vertexColors: true, map: sprite, transparent: true,
+      depthWrite: false, blending: THREE.AdditiveBlending,
+    }),
   );
   points.frustumCulled = false; // its bounding sphere is never recomputed
   points.visible = false;

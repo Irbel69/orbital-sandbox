@@ -13,6 +13,13 @@ describe('buildTree', () => {
     expect(tree[0]).toMatchObject({ id: 1, color: '#abc', star: true });
   });
 
+  it('leaves out point bodies (galaxy stars); their children become roots', () => {
+    const withPoints = new Map(bodies);
+    withPoints.set(5, { ...info(5, 'Star 1'), point: true });
+    withPoints.set(6, info(6, 'Planet'));
+    expect(shape(buildTree([[1, null], [5, 1], [2, 1], [6, 5]], withPoints))).toEqual([['Sun', [['Earth']]], ['Planet']]);
+  });
+
   it('is empty without entries', () => {
     expect(buildTree([], bodies)).toEqual([]);
   });
