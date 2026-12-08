@@ -19,6 +19,9 @@ export interface SimulationOptions {
   seed?: number;
 }
 
+/** Everything in a Snapshot but the bodies. */
+export type SimClock = Omit<Snapshot, 'state'>;
+
 export interface Snapshot {
   /** Simulated time (s) at the snapshot. */
   time: number;
@@ -140,7 +143,8 @@ export class Simulation {
     return events;
   }
 
-  snapshot(): Snapshot {
+  /** The clock, remainder and RNG: a snapshot without the bodies (cheap, nothing is cloned). */
+  clock(): SimClock {
     return {
       time: this.time,
       steps: this.totalSteps,
@@ -149,8 +153,11 @@ export class Simulation {
       epochDt: this.epochDt,
       pending: this.pending,
       rngState: this.rng.state,
-      state: this.state.clone(),
     };
+  }
+
+  snapshot(): Snapshot {
+    return { ...this.clock(), state: this.state.clone() };
   }
 
   /**

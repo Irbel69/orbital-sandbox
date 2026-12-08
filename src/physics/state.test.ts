@@ -243,4 +243,39 @@ describe('BodyState', () => {
     k.setMass(b, 5);
     expect(s.mass[s.indexOf(b)]).toBe(1);
   });
+
+  it('addWithId adds under a given id, keeps the id map, and raises the next id past it', () => {
+    const s = new BodyState(1);
+    expect(s.nextFreeId).toBe(1);
+    s.addWithId(body(1), 7);
+    s.addWithId(body(2), 3);
+    expect(s.count).toBe(2);
+    expect(s.indexOf(7)).toBe(0);
+    expect(s.indexOf(3)).toBe(1);
+    expect(Array.from(s.id.subarray(0, 2))).toEqual([7, 3]);
+    expect(s.nextFreeId).toBe(8);
+    expect(s.add(body(3))).toBe(8);
+    expect(s.accValid).toBe(false);
+  });
+
+  it('addWithId rejects an id in use or not a positive uint32, and invalid bodies, changing nothing', () => {
+    const s = new BodyState();
+    s.addWithId(body(1), 5);
+    for (const id of [5, 0, -1, 1.5, NaN, 2 ** 32]) expect(() => s.addWithId(body(1), id)).toThrow(RangeError);
+    expect(() => s.addWithId({ ...body(1), mass: 0 }, 9)).toThrow(RangeError);
+    expect(s.count).toBe(1);
+    expect(s.nextFreeId).toBe(6);
+  });
+
+  it('reserveIds raises the next id, never lowers it, and clone keeps it', () => {
+    const s = new BodyState();
+    s.add(body(1));
+    s.reserveIds(10);
+    expect(s.nextFreeId).toBe(10);
+    s.reserveIds(4);
+    expect(s.nextFreeId).toBe(10);
+    expect(s.clone().nextFreeId).toBe(10);
+    expect(s.add(body(2))).toBe(10);
+    for (const n of [NaN, 1.5, 2 ** 32 + 1]) expect(() => s.reserveIds(n)).toThrow(RangeError);
+  });
 });

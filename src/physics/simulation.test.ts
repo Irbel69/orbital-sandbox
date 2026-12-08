@@ -128,6 +128,18 @@ describe('Simulation', () => {
     expect([sim.state.x[1], sim.time]).toEqual(first);
   });
 
+  it('clock() is the snapshot without the state', () => {
+    const sim = new Simulation({ dt: 10, seed: 3 });
+    sim.state.add({ x: 0, y: 0, z: 0, vx: 1, vy: 0, vz: 0, mass: 1, radius: 1 });
+    sim.setTime(1e6);
+    sim.advance(25);
+    sim.dt = 4;
+    sim.advance(9);
+    const { state, ...clock } = sim.snapshot();
+    expect(state.count).toBe(1);
+    expect(sim.clock()).toEqual(clock);
+  });
+
   it('rejects a step that is not positive and finite', () => {
     for (const dt of [0, -1, NaN, Infinity]) expect(() => new Simulation({ dt })).toThrow(RangeError);
     const sim = new Simulation({ dt: 10 });

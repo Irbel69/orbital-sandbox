@@ -145,6 +145,14 @@ Debris is excluded.
 - ids and `nextId` are preserved, so a body added after the restore gets a fresh id;
 - the list is ordered by time.
 
+**Implemented as:** `src/sim/rewind.ts`.
+- An entry is one `Float64Array` (x, y, z, vx, vy, vz, mass, radius per massive body) plus a `Uint32Array` of ids, the next id, and `Simulation.clock()` (new: the snapshot's clock, remainder and RNG fields without cloning the state). **No kinds** (only massive bodies are stored) and **no `born`** (only debris uses it). `RewindBuffer.entryBytes(n)` = 256 + 68·n bytes, counted against the budget.
+- **Deviation: `index` is a stable entry id**, not the position in the list. Positions shift whenever the oldest entry is evicted, so a `rewindTo` built from a list up to 1 s old could restore the neighbour of the entry the user chose. `restore` returns `false` (changing nothing) for an index that is gone; the worker should ignore it, like other ids that no longer exist.
+- `push` first drops entries at or after the current time (a second push at the same time, or time went back), so the list stays strictly increasing in time; then the oldest go until both limits hold. An entry larger than the whole budget is not kept.
+- `restore` rebuilds the state with the new `BodyState.addWithId(b, id)` and `reserveIds(n)` (plus a `nextFreeId` getter) and hands it to `Simulation.restore` (so `sim.state` is a new object: re-read it). The next id is the **higher of the saved and the current** one, so an id handed out after the snapshot and rewound away is not reused either (a stale reference on the main thread can never name another body). The restored entry stays; newer ones are discarded.
+- Tests: a Solar System run (with a body removed beforehand and a remainder pending) restored and advanced 500 h + 1234 s matches the original bit for bit, clock and next id included; ids and next id; debris dropped and RNG restored; time order and stable indices; same-time and earlier pushes; restore discards newer entries; a gone index; byte-budget and `maxEntries` eviction; an oversize entry; defaults and `clear`.
+- Accelerations are recomputed on the first step after a restore; because test particles exert no force and the massive bodies keep their order, they equal the cached ones bit for bit (the replay test covers it).
+
 **Commit:** `feat(sim): rewind ring buffer with byte budget`
 
 ## Task 5: Worker and client integration

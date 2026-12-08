@@ -46,7 +46,7 @@ export class BodyState {
   born!: Float64Array;
   kind!: Uint8Array;
   /**
-   * Stable id of the body at each index. Do not write it: only add, removeAt and clone may change ids
+   * Stable id of the body at each index. Do not write it: only add, addWithId, removeAt and clone may change ids
    * or move bodies between slots, because the id → index map depends on it.
    */
   id!: Uint32Array;
@@ -70,6 +70,34 @@ export class BodyState {
    * or a massive body whose mass is not positive (it would make merges and Hill radii divide by zero).
    */
   add(b: BodyInit): number {
+    const id = this.nextId;
+    this.insert(b, id);
+    return id;
+  }
+
+  /**
+   * Appends a body under a given id, for restoring saved state; the next id rises past it. Throws
+   * RangeError (changing nothing) for an id in use or not in 1..2³²−1, or for an invalid body (as add).
+   */
+  addWithId(b: BodyInit, id: number): void {
+    if (!(Number.isInteger(id) && id >= 1 && id <= 0xffffffff)) throw new RangeError(`id must be in 1..2^32-1, got ${id}`);
+    if (this.index.has(id)) throw new RangeError(`id ${id} is in use`);
+    this.insert(b, id);
+  }
+
+  /** The id the next add() returns. */
+  get nextFreeId(): number {
+    return this.nextId;
+  }
+
+  /** Raises the next id to at least `n` (never lowers it), so restored ids are not handed out again. */
+  reserveIds(n: number): void {
+    if (!(Number.isInteger(n) && n <= 2 ** 32)) throw new RangeError(`next id must be an integer <= 2^32, got ${n}`);
+    this.nextId = Math.max(this.nextId, n);
+  }
+
+  /** Validates `b` and appends it under `id` (unchecked here: add and addWithId pick it). */
+  private insert(b: BodyInit, id: number): void {
     for (const f of ['x', 'y', 'z', 'vx', 'vy', 'vz'] as const) {
       if (!Number.isFinite(b[f])) throw new RangeError(`${f} must be finite, got ${b[f]}`);
     }
@@ -94,11 +122,10 @@ export class BodyState {
     this.radius[i] = b.radius;
     this.born[i] = b.born ?? 0;
     this.kind[i] = kind;
-    const id = this.nextId++;
     this.id[i] = id;
     this.index.set(id, i);
+    this.nextId = Math.max(this.nextId, id + 1);
     this.accValid = false;
-    return id;
   }
 
   /** Index of body `id`, or -1 if there is none. O(1). */
