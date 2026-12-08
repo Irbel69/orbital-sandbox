@@ -33,7 +33,7 @@ export function Hud() {
       </div>
       {!placing && (
         <div className="hud-hint">
-          click a body to fly to it · drag to orbit · scroll to zoom · WASD RF fly · C land · Esc back · space pause ·
+          click select · double-click lock · drag orbit · scroll zoom · WASD RF fly · C land · Esc back · space pause ·
           &lt; &gt; speed · N new body · L labels · T trails · I scale
         </div>
       )}

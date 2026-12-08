@@ -1,6 +1,7 @@
 import { useStore } from 'zustand';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { DAY } from '../physics/constants';
+import type { CameraMode } from '../render/CameraController';
 import type { ScaleMode, TrailFrame } from '../render/SceneView';
 import type { HierarchyEntry, InspectData } from '../sim/inspect';
 import type { BodyInfo } from '../sim/protocol';
@@ -32,9 +33,16 @@ export interface SimState {
   achievedWarp: number | null;
   /** Simulated seconds since J2000. */
   time: number;
-  /** The body the camera follows. */
-  focusId: number | null;
-  /** The body in the inspector. A focus change selects the body too. */
+  /**
+   * The body the camera locks on (follows). In free or landed camera mode, the last one locked: Esc flies
+   * back to it, and new bodies are placed around it.
+   */
+  lockedId: number | null;
+  /** Bumped by every user request to lock (`lock`), even on the body already locked: `App` flies there. */
+  lockRequest: number;
+  /** As the view reports it. */
+  cameraMode: CameraMode;
+  /** The body in the inspector. A click selects without moving the camera; locking selects too. */
   selectedId: number | null;
   display: Display;
   /** Static data of every body of the loaded scenario (bodies removed later stay listed). */
@@ -62,14 +70,20 @@ export interface SimState {
   toggleLabels(): void;
   cycleTrails(): void;
   toggleScale(): void;
-  /** A scenario loaded: new bodies, focus and selection on the initial body, no hierarchy or inspection yet. */
-  loaded(bodies: readonly BodyInfo[], focusId: number): void;
+  /** A scenario loaded: new bodies, lock and selection on the initial body, no hierarchy or inspection yet. */
+  loaded(bodies: readonly BodyInfo[], lockedId: number): void;
   /**
-   * Focus a body, from the UI or reported by `SceneView`. A user focus (click, label, tree) also selects it.
-   * An automatic one (`auto`: the fallback after the focused body vanished) selects it only if something
-   * is selected, so it does not reopen an inspector the user closed.
+   * The user asks to lock the camera on a body (double click, tree row, inspector, a new body): selects it
+   * and bumps `lockRequest`, so the view flies there even if it is the locked body (from free mode).
    */
-  focus(id: number, auto?: boolean): void;
+  lock(id: number): void;
+  /**
+   * `SceneView` reports the locked body. A user lock also selects it. An automatic one (`auto`: the fallback
+   * after the locked body vanished, or the survivor of a merge) selects it only if something is selected,
+   * so it does not reopen an inspector the user closed.
+   */
+  locked(id: number, auto?: boolean): void;
+  setCameraMode(mode: CameraMode): void;
   select(id: number | null): void;
   receiveHierarchy(entries: readonly HierarchyEntry[]): void;
   /**
@@ -84,7 +98,7 @@ export interface SimState {
   /** Feeds the placement state machine; returns the body to create if the event commits one. */
   placementEvent(ev: PlacementEvent): Commit | null;
   setPlacementNotice(notice: string | null): void;
-  /** Starts placing a body from `template`, relative to the focused body. */
+  /** Starts placing a body from `template`, relative to the locked body. */
   startPlacement(template: TemplateId): void;
   cancelPlacement(): void;
   /** N: start placing the first template, or switch to the next one while placing or aiming. */
@@ -108,7 +122,9 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     paused: false,
     achievedWarp: null,
     time: 0,
-    focusId: null,
+    lockedId: null,
+    lockRequest: 0,
+    cameraMode: 'locked',
     selectedId: null,
     display: INITIAL_DISPLAY,
     bodies: new Map(),
@@ -139,21 +155,29 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     toggleLabels: () => get().setDisplay({ labels: !get().display.labels }),
     cycleTrails: () => get().setDisplay({ trails: NEXT_TRAILS[get().display.trails] }),
     toggleScale: () => get().setDisplay({ scale: get().display.scale === 'real' ? 'visual' : 'real' }),
-    loaded: (bodies, focusId) =>
+    loaded: (bodies, lockedId) =>
       set({
         bodies: new Map(bodies.map((b) => [b.id, b])),
-        focusId,
-        selectedId: focusId,
+        lockedId,
+        selectedId: lockedId,
         hierarchy: [],
         inspect: null,
         placement: IDLE,
       }),
-    focus: (id, auto = false) => {
+    lock: (id) => {
+      const s = get();
+      set({
+        lockedId: id, selectedId: id, lockRequest: s.lockRequest + 1,
+        inspect: id === s.selectedId ? s.inspect : null,
+      });
+    },
+    locked: (id, auto = false) => {
       const s = get();
       const selectedId = auto && s.selectedId === null ? null : id;
-      if (id === s.focusId && selectedId === s.selectedId) return;
-      set({ focusId: id, selectedId, inspect: selectedId === s.selectedId ? s.inspect : null });
+      if (id === s.lockedId && selectedId === s.selectedId) return;
+      set({ lockedId: id, selectedId, inspect: selectedId === s.selectedId ? s.inspect : null });
     },
+    setCameraMode: (mode) => set({ cameraMode: mode }),
     select: (id) => {
       if (id !== get().selectedId) set({ selectedId: id, inspect: null });
     },
@@ -179,7 +203,7 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
       return commit;
     },
     startPlacement: (template) => {
-      get().placementEvent({ type: 'start', template, refId: get().focusId });
+      get().placementEvent({ type: 'start', template, refId: get().lockedId });
     },
     setPlacementNotice: (notice) => set({ placementNotice: notice }),
     cycleTemplate: () => {

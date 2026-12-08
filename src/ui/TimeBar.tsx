@@ -23,7 +23,7 @@ export function TimeBar() {
   const paused = useSim((s) => s.paused);
   const achieved = useSim((s) => s.achievedWarp);
   const time = useSim((s) => s.time);
-  const focusName = useSim((s) => (s.focusId === null ? '' : (s.bodies.get(s.focusId)?.name ?? '')));
+  const focusName = useSim((s) => (s.lockedId === null ? '' : (s.bodies.get(s.lockedId)?.name ?? '')));
   const limited = isLimited(warp, achieved, paused);
   const warpText = formatWarp(warp);
   return (

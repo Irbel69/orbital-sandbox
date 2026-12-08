@@ -23,7 +23,7 @@ describe('sim store', () => {
     expect(s.paused).toBe(false);
     expect(s.achievedWarp).toBeNull();
     expect(s.display).toEqual({ labels: true, trails: 'star', scale: 'visual' });
-    expect(s.focusId).toBeNull();
+    expect(s.lockedId).toBeNull();
     expect(s.selectedId).toBeNull();
   });
 
@@ -89,45 +89,65 @@ describe('sim store', () => {
     expect(st().display.scale).toBe('real');
   });
 
-  it('loads bodies, focusing and selecting the initial body and clearing old data', () => {
+  it('loads bodies, locking and selecting the initial body and clearing old data', () => {
     const store = loadedStore();
     store.getState().receiveHierarchy([[1, null], [2, 1]]);
     store.getState().loaded([info(7, 'A')], 7);
     const s = store.getState();
     expect([...s.bodies.keys()]).toEqual([7]);
-    expect(s.focusId).toBe(7);
+    expect(s.lockedId).toBe(7);
     expect(s.selectedId).toBe(7);
     expect(s.hierarchy).toEqual([]);
     expect(s.inspect).toBeNull();
   });
 
-  it('a focus change also selects the body', () => {
+  it('a lock request locks and selects, and is counted even for the locked body', () => {
     const store = loadedStore();
-    store.getState().focus(3);
-    expect(store.getState().focusId).toBe(3);
+    const r0 = store.getState().lockRequest;
+    store.getState().lock(3);
+    expect(store.getState().lockedId).toBe(3);
     expect(store.getState().selectedId).toBe(3);
+    expect(store.getState().lockRequest).toBe(r0 + 1);
+    store.getState().lock(3); // again (the camera may be free now): the view must fly back
+    expect(store.getState().lockRequest).toBe(r0 + 2);
   });
 
-  it('a fallback focus re-selects only if something was selected', () => {
+  it('the view reports a lock: it selects the body too, without a new request', () => {
+    const store = loadedStore();
+    const r0 = store.getState().lockRequest;
+    store.getState().locked(3);
+    expect(store.getState().lockedId).toBe(3);
+    expect(store.getState().selectedId).toBe(3);
+    expect(store.getState().lockRequest).toBe(r0);
+  });
+
+  it('a fallback lock re-selects only if something was selected', () => {
     const store = loadedStore();
     store.getState().select(null); // the inspector was closed
-    store.getState().focus(3, true);
-    expect(store.getState().focusId).toBe(3);
+    store.getState().locked(3, true);
+    expect(store.getState().lockedId).toBe(3);
     expect(store.getState().selectedId).toBeNull();
     store.getState().select(2);
-    store.getState().focus(1, true);
-    expect(store.getState().focusId).toBe(1);
+    store.getState().locked(1, true);
+    expect(store.getState().lockedId).toBe(1);
     expect(store.getState().selectedId).toBe(1);
     store.getState().select(null);
-    store.getState().focus(2); // a user focus (click) opens it again
+    store.getState().lock(2); // a user lock (double click) opens it again
     expect(store.getState().selectedId).toBe(2);
+  });
+
+  it('tracks the camera mode the view reports', () => {
+    const store = loadedStore();
+    expect(store.getState().cameraMode).toBe('locked');
+    store.getState().setCameraMode('free');
+    expect(store.getState().cameraMode).toBe('free');
   });
 
   it('select changes only the selection and drops the old inspection', () => {
     const store = loadedStore();
     store.getState().receiveInspect(data(2), () => true);
     store.getState().select(3);
-    expect(store.getState().focusId).toBe(2);
+    expect(store.getState().lockedId).toBe(2); // a click selects without moving the camera
     expect(store.getState().selectedId).toBe(3);
     expect(store.getState().inspect).toBeNull();
     store.getState().select(null);
@@ -163,7 +183,7 @@ describe('sim store', () => {
     expect(s.hierarchy).toEqual([[1, null], [3, 2]]);
     expect(s.selectedId).toBeNull();
     expect(s.inspect).toBeNull();
-    store.getState().focus(3);
+    store.getState().lock(3);
     store.getState().bodyRemoved(1);
     expect(store.getState().selectedId).toBe(3);
   });
@@ -177,10 +197,10 @@ describe('sim store', () => {
     expect(s.bodies.get(9)?.name).toBe('Rocky planet 1');
     expect(s.bodies.size).toBe(4);
     expect(s.selectedId).toBe(2);
-    expect(s.focusId).toBe(2);
+    expect(s.lockedId).toBe(2);
   });
 
-  it('places a body relative to the focus: start, aim, commit; a reload cancels', () => {
+  it('places a body relative to the locked body: start, aim, commit; a reload cancels', () => {
     const store = loadedStore();
     expect(store.getState().placement).toEqual({ mode: 'idle' });
     store.getState().startPlacement('rocky-planet');

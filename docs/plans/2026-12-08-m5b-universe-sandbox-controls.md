@@ -80,6 +80,8 @@ The pure math lives in `src/render/cameraModes.ts` with tests:
 2. **Selection vs lock:** the store separates `selectedId` (inspector) from `lockedId` (camera). Wire canvas click, double-click, label click (select) and label double-click (lock). The tree row keeps its current fly-to and lock on click; Enter on a row also locks.
 
    **Commit:** `feat(ui): single click selects, double click locks the camera`
+
+   **Implemented as:** the store's `focusId` became `lockedId`. `lock(id)` is the user's request: it selects the body and bumps `lockRequest`, which `App` turns into `view.focusOn`, so a double-click on the anchor body re-locks from free mode. `locked(id, auto)` is the view's report, with the old fallback selection rule. `cameraMode` mirrors the view (the tree's ◎ and the inspector's "Lock camera" button show the lock only while locked). `SceneView.onBodyClick(id, double)` serves both the canvas (the controller detects a double click: two clicks within 400 ms and 8 px) and the labels (`click`/`dblclick`). Tree rows and the inspector button lock; Enter or Space on a row activates its button, so it locks too. A new body is locked on. Esc cancels the placement, else deselects, else returns to the last locked body. While placing, C still commits a circular orbit.
 3. **Display overlays:**
    - **G grid:** a polar grid on the plane parallel to the ecliptic through the locked body. Rings are spaced at 1-2-5 × 10ⁿ m, chosen by camera distance, and fade with distance.
    - **H habitable zone:** for every star, an annulus from 0.95 to 1.67 AU × √(L/L☉), with L/L☉ = (M/M☉)^3.5 for main-sequence stars. Show it as a translucent green ring in the star's equatorial plane (or the ecliptic). The pure L and HZ helpers get tests.

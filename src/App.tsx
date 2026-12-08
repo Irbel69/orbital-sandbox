@@ -79,16 +79,22 @@ export function App() {
     clientRef.current = client;
     viewRef.current = view;
     view.onFocusChange = (id, auto) => {
-      if (!disposed) store.getState().focus(id, auto);
+      if (!disposed) store.getState().locked(id, auto);
     };
-    view.onBodyClick = (id) => {
-      if (!disposed) store.getState().focus(id);
+    // A click selects (the inspector) without moving the camera; a double click locks the camera on it.
+    view.onBodyClick = (id, double) => {
+      if (disposed) return;
+      if (double) store.getState().lock(id);
+      else store.getState().select(id);
+    };
+    view.onCameraModeChange = (mode) => {
+      if (!disposed) store.getState().setCameraMode(mode);
     };
     client.onLoaded = (msg) => {
       if (disposed) return;
       view.setBodies(msg.bodies);
-      // setView reports the focus to the store before `loaded`, so the store's focus change finds the view
-      // already there (focusOn returns early) instead of starting a flight.
+      // setView reports the lock to the store before `loaded`; `loaded` sets the lock without a lock request,
+      // so no flight starts.
       view.setView(msg.initialFocusId, msg.initialDistance);
       store.getState().loaded(msg.bodies, msg.initialFocusId);
       // `load` cleared the worker's selection, and a select sent before it got no reply.
@@ -118,7 +124,7 @@ export function App() {
       view.addBody(info);
       store.getState().bodyAdded(info);
       // Only the placement creates bodies: select the new one and fly to it.
-      store.getState().focus(info.id);
+      store.getState().lock(info.id);
     };
     client.onCollisions = (events) => {
       if (disposed) return;
@@ -134,7 +140,7 @@ export function App() {
       if (s.paused !== prev.paused) client.send({ type: 'setPaused', paused: s.paused });
       if (s.display !== prev.display) applyDisplay(view, s.display);
       if (s.selectedId !== prev.selectedId) client.send({ type: 'select', id: s.selectedId });
-      if (s.focusId !== prev.focusId && s.focusId !== null) view.focusOn(s.focusId);
+      if (s.lockRequest !== prev.lockRequest && s.lockedId !== null) view.focusOn(s.lockedId);
     });
 
     const initial = store.getState();
@@ -198,9 +204,11 @@ export function App() {
       if (action === 'land') {
         // While placing, C commits a circular orbit; otherwise it lands on (or takes off from) the selection.
         if (s.placement.mode !== 'idle') placementRef.current?.circular();
-        else viewRef.current?.toggleLanding(s.selectedId ?? s.focusId);
+        else viewRef.current?.toggleLanding(s.selectedId ?? s.lockedId);
       } else if (action === 'cancel') {
+        // Esc: cancel a placement, else deselect, else leave free or landed mode.
         if (s.placement.mode !== 'idle') s.cancelPlacement();
+        else if (s.selectedId !== null) s.select(null);
         else viewRef.current?.returnToLocked();
       } else {
         KEY_HANDLERS[action](s);

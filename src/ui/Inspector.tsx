@@ -21,7 +21,7 @@ interface InspectorProps {
   onDelete: (id: number) => void;
 }
 
-const { focus, select } = simStore.getState();
+const { lock, select } = simStore.getState();
 const UNITS = Object.keys(MASS_UNITS) as MassUnit[];
 /** The second click on Delete must come within this many ms. */
 const CONFIRM_MS = 3000;
@@ -171,7 +171,7 @@ interface BodyPanelProps extends InspectorProps {
 function BodyPanel({ id, data, onEdit, onDelete, collapsed, onToggle }: BodyPanelProps) {
   const info = useSim((s) => s.bodies.get(id));
   const parent = useSim((s) => (data?.parentId == null ? undefined : s.bodies.get(data.parentId)));
-  const focused = useSim((s) => s.focusId === id);
+  const locked = useSim((s) => s.lockedId === id && s.cameraMode === 'locked');
   const [unit, setUnit] = useState<MassUnit>(info?.star ? 'M☉' : 'M⊕');
   const name = info?.name ?? `Body ${id}`;
   const el = data?.elements ?? null;
@@ -251,8 +251,8 @@ function BodyPanel({ id, data, onEdit, onDelete, collapsed, onToggle }: BodyPane
         </div>
       )}
       <div className="inspector-actions">
-        <button type="button" onClick={() => focus(id)} disabled={focused} title={focused ? 'Already the camera focus' : 'Fly to this body'}>
-          {focused ? 'Focused' : 'Focus'}
+        <button type="button" onClick={() => lock(id)} disabled={locked} title={locked ? 'The camera is locked on it' : 'Fly to this body and lock the camera (double click)'}>
+          {locked ? 'Locked' : 'Lock camera'}
         </button>
         <DeleteButton onConfirm={() => onDelete(id)} />
       </div>

@@ -3,7 +3,7 @@ import { isNarrowScreen } from './layout';
 import { simStore, useSim } from './store';
 import { buildTree, type TreeNode } from './tree';
 
-const { focus } = simStore.getState();
+const { lock } = simStore.getState();
 
 /** Up/Down/Home/End move between the rows (each row is a button, so Tab works too). */
 function onListKey(e: KeyboardEvent<HTMLUListElement>) {
@@ -22,25 +22,27 @@ function onListKey(e: KeyboardEvent<HTMLUListElement>) {
 interface ItemProps {
   node: TreeNode;
   selectedId: number | null;
-  focusId: number | null;
+  /** The body the camera is locked on, or null in free or landed mode. */
+  lockedId: number | null;
 }
 
-function TreeItem({ node, selectedId, focusId }: ItemProps) {
-  const focused = node.id === focusId;
+/** A row click (or Enter, or Space) flies to the body and locks the camera on it. */
+function TreeItem({ node, selectedId, lockedId }: ItemProps) {
+  const locked = node.id === lockedId;
   return (
     <li>
       <button
-        type="button" className="tree-row" data-id={node.id} onClick={() => focus(node.id)}
-        aria-current={node.id === selectedId ? 'true' : undefined} title={`Fly to ${node.name}`}
+        type="button" className="tree-row" data-id={node.id} onClick={() => lock(node.id)}
+        aria-current={node.id === selectedId ? 'true' : undefined} title={`Fly to ${node.name} and lock the camera`}
       >
         <span className={`dot${node.star ? ' is-star' : ''}`} style={{ background: node.color }} aria-hidden="true" />
         <span className="tree-name">{node.name}</span>
-        {focused && <span className="tree-focus" title="Camera focus">◎<span className="sr-only"> (focus)</span></span>}
+        {locked && <span className="tree-focus" title="Camera locked">◎<span className="sr-only"> (camera locked)</span></span>}
       </button>
       {node.children.length > 0 && (
         <ul>
           {node.children.map((c) => (
-            <TreeItem key={c.id} node={c} selectedId={selectedId} focusId={focusId} />
+            <TreeItem key={c.id} node={c} selectedId={selectedId} lockedId={lockedId} />
           ))}
         </ul>
       )}
@@ -48,12 +50,12 @@ function TreeItem({ node, selectedId, focusId }: ItemProps) {
   );
 }
 
-/** Left panel: the hierarchy as a nested list; a row click flies to the body and selects it. */
+/** Left panel: the hierarchy as a nested list; a row click flies to the body, locks on it and selects it. */
 export function BodyTree() {
   const hierarchy = useSim((s) => s.hierarchy);
   const bodies = useSim((s) => s.bodies);
   const selectedId = useSim((s) => s.selectedId);
-  const focusId = useSim((s) => s.focusId);
+  const lockedId = useSim((s) => (s.cameraMode === 'locked' ? s.lockedId : null));
   const tree = useMemo(() => buildTree(hierarchy, bodies), [hierarchy, bodies]);
   // Collapsed by default on a narrow screen; afterwards the user's toggle rules (the prop never changes).
   const [initiallyOpen] = useState(() => !isNarrowScreen());
@@ -65,7 +67,7 @@ export function BodyTree() {
       {tree.length > 0 ? (
         <ul className="tree-list" onKeyDown={onListKey} aria-label="Bodies by orbit">
           {tree.map((n) => (
-            <TreeItem key={n.id} node={n} selectedId={selectedId} focusId={focusId} />
+            <TreeItem key={n.id} node={n} selectedId={selectedId} lockedId={lockedId} />
           ))}
         </ul>
       ) : (
