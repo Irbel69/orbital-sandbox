@@ -10,7 +10,7 @@ import { defaultPlacementOffset, rayPlaneZ } from '../ui/placement';
 import { createBodyVisual, type BodyVisual } from './bodyVisual';
 import { CameraController, type CameraMode, type CameraWorld } from './CameraController';
 import { displayRadius, worldPerPixel } from './cameraMath';
-import { nearestSurfaceDistance } from './cameraModes';
+import { nearestBodyIndex } from './cameraModes';
 import { declutter, type LabelCandidate } from './declutter';
 import {
   FLASH_MAX, FLASH_MS, addCapped, dashLength, flashAlpha, flashGrowth, flashSizePx, packDebris,
@@ -126,6 +126,10 @@ export class SceneView {
   private readonly outputPass = new OutputPass();
   private readonly textures: TextureCache;
   private readonly sphere = new THREE.SphereGeometry(1, 96, 48);
+  /** For the body the camera stands on: at 1.002 R the 96-segment sphere's facets show on the horizon. */
+  private readonly fineSphere = new THREE.SphereGeometry(1, 256, 128);
+  /** The body currently drawn with `fineSphere`. */
+  private fineId: number | null = null;
   private readonly sky: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
   private readonly light = new THREE.PointLight(0xffffff, LIGHT_INTENSITY, 0, 0);
   private readonly visuals = new Map<number, BodyVisual>();
@@ -178,6 +182,8 @@ export class SceneView {
   onFocusChange: ((id: number, auto: boolean) => void) | null = null;
   /** A body clicked (canvas or label): `double` for a double click. */
   onBodyClick: ((id: number, double: boolean) => void) | null = null;
+  /** A single click on the canvas that hit no body. */
+  onEmptyClick: (() => void) | null = null;
   onCameraModeChange: ((mode: CameraMode) => void) | null = null;
   /** The bodies of the last frame, for the camera. Debris (no BodyInfo) is not a surface to fly by. */
   private readonly world: CameraWorld = {
@@ -190,10 +196,15 @@ export class SceneView {
       const visual = this.visuals.get(id);
       return visual && this.lastFrame && this.index.has(id) ? visual.axes(this.lastFrame.time) : null;
     },
-    nearestSurface: (p) => {
+    nearestBody: (p) => {
       const f = this.lastFrame;
-      if (!f) return Infinity;
-      return nearestSurfaceDistance(p, f.positions, f.radii, f.count, (i) => this.infos.has(f.ids[i]));
+      if (!f) return null;
+      const i = nearestBodyIndex(p, f.positions, f.radii, f.count, (k) => this.infos.has(f.ids[k]));
+      if (i < 0) return null;
+      const center: Vec3 = [f.positions[3 * i], f.positions[3 * i + 1], f.positions[3 * i + 2]];
+      const radius = f.radii[i];
+      const distance = Math.max(0, Math.hypot(p[0] - center[0], p[1] - center[1], p[2] - center[2]) - radius);
+      return { center, radius, distance };
     },
   };
 
@@ -288,6 +299,8 @@ export class SceneView {
    */
   addCollisions(events: readonly CollisionInfo[], now: number): void {
     for (const ev of events) {
+      // A free camera anchored on the absorbed body (or landed on it) stays with the survivor.
+      this.controller.reanchor(ev.absorbedId, ev.survivorId);
       // The focused body was absorbed: follow the body that absorbed it (an automatic focus, like the
       // fallback, which would otherwise pick the largest body left, often the star). Events arrive before
       // the frame without the absorbed body; survivorId is the final survivor of a chain.
@@ -507,6 +520,7 @@ export class SceneView {
     this.origin = origin;
     this.controller.applyTo(this.camera);
     this.camera.updateMatrixWorld();
+    this.useFineSphere(this.controller.landedId);
     this.sky.position.copy(this.camera.position);
 
     const fovY = THREE.MathUtils.degToRad(this.camera.fov);
@@ -560,6 +574,7 @@ export class SceneView {
   dispose(): void {
     this.onFocusChange = null;
     this.onBodyClick = null;
+    this.onEmptyClick = null;
     this.onCameraModeChange = null;
     this.resizeObserver.disconnect();
     this.dprQuery?.removeEventListener('change', this.onPixelRatioChange);
@@ -575,6 +590,7 @@ export class SceneView {
     this.ghost.material.dispose();
     this.glowTexture.dispose();
     this.sphere.dispose();
+    this.fineSphere.dispose();
     this.sky.geometry.dispose();
     this.sky.material.dispose();
     this.textures.dispose();
@@ -901,6 +917,7 @@ export class SceneView {
     }
     this.trails.clear();
     this.trailRefId = null;
+    this.fineId = null;
     this.infos.clear();
   }
 
@@ -914,6 +931,22 @@ export class SceneView {
     const candidates: PickCandidate[] = this.projectBodies(rect.width || 1, rect.height || 1);
     const id = pickBody(candidates, clientX - rect.left, clientY - rect.top);
     if (id !== null) this.onBodyClick?.(id, double);
+    else if (!double) this.onEmptyClick?.();
+  }
+
+  /** Draws body `id` (the one landed on) with the fine sphere and every other body with the shared one. */
+  private useFineSphere(id: number | null): void {
+    if (id === this.fineId) return;
+    this.setSphere(this.fineId, this.sphere);
+    this.setSphere(id, this.fineSphere);
+    this.fineId = id;
+  }
+
+  private setSphere(id: number | null, geometry: THREE.SphereGeometry): void {
+    const group = id === null ? undefined : this.visuals.get(id)?.group;
+    group?.traverse((o) => {
+      if (o instanceof THREE.Mesh && (o.geometry === this.sphere || o.geometry === this.fineSphere)) o.geometry = geometry;
+    });
   }
 }
 

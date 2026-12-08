@@ -1,8 +1,9 @@
 import type { PerspectiveCamera } from 'three';
 import { clampElevation, logLerp, pinchDistance, smoothstep, worldPerPixel, zoomDistance } from './cameraMath';
 import {
-  FLY_BOOST, FLY_TAU_S, MAX_LANDED_PITCH, blendOffset, cameraBasis, flySpeed, flyStep, freeLook, headingOf, isDoubleClick, landedPose, latLonOf,
-  lockFromPose, orbitPose, quatSlerp, rollBy, rotateVec, surfaceFrame, type Quat, type Vec3,
+  FLY_BOOST, FLY_TAU_S, MAX_LANDED_PITCH, blendOffset, cameraBasis, clampDolly, flySpeed, flyStep, freeLook, headingOf,
+  isDoubleClick, landedPose, latLonOf, limitApproach, lockFromPose, orbitPose, quatSlerp, rollBy, rotateVec, surfaceFrame,
+  type NearBody, type Quat, type Vec3,
 } from './cameraModes';
 
 /**
@@ -20,8 +21,8 @@ export interface CameraWorld {
   radius(id: number): number | null;
   /** The body's rotating frame now: unit pole and prime-meridian directions. */
   axes(id: number): { pole: Vec3; primeMeridian: Vec3 } | null;
-  /** Distance from `p` to the nearest body surface; Infinity without bodies. */
-  nearestSurface(p: Vec3): number;
+  /** The body whose surface is nearest to `p` (its centre, radius and surface distance); null without bodies. */
+  nearestBody(p: Vec3): NearBody | null;
 }
 
 export interface CameraControllerOptions {
@@ -50,10 +51,17 @@ const ROLL_RATE = 1;
 const MAX_DT_S = 0.1;
 /** Fraction of the nearest-surface distance one wheel unit dollies in free mode (as the locked zoom). */
 const DOLLY_PER_WHEEL_UNIT = 0.0015;
+/** A lock on a body that is not in the frames yet (just placed) waits this long (ms) for it to appear. */
+const PENDING_LOCK_MS = 2000;
 
-const MOVE_KEYS = new Set([
-  'w', 'a', 's', 'd', 'r', 'f', 'q', 'e', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright',
-]);
+/**
+ * Held keys by `KeyboardEvent.code`, the physical key: WASD stays where it is on AZERTY or Dvorak too.
+ * The values are the names the controller uses.
+ */
+const MOVE_CODES: Readonly<Record<string, string>> = {
+  KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', KeyR: 'r', KeyF: 'f', KeyQ: 'q', KeyE: 'e',
+  ArrowUp: 'arrowup', ArrowDown: 'arrowdown', ArrowLeft: 'arrowleft', ArrowRight: 'arrowright',
+};
 const FORM_FIELDS = 'input, textarea, select, [contenteditable="true"]';
 
 interface Flight {
@@ -140,6 +148,10 @@ export class CameraController {
   /** The locked look point (world m). */
   private look: Vec3 = [0, 0, 0];
   private nearest = Infinity;
+  /** Free mode: metres of wheel or pinch dolly requested but not travelled yet (see `clampDolly`). */
+  private pendingDolly = 0;
+  /** A lock requested on a body missing from the frames; applied by the first update that has it. */
+  private pendingLock: { id: number; d1: number; since: number } | null = null;
   private world: CameraWorld | null = null;
 
   /** The floating origin (world m) and the camera relative to it, from the last update. */
@@ -227,6 +239,7 @@ export class CameraController {
   /** Jumps (no animation) to orbit body `id` at `distance`. */
   jumpTo(id: number | null, distance: number): void {
     this.lockedId = id;
+    this.pendingLock = null;
     this.distance = distance;
     this.roll = 0;
     this.flight = null;
@@ -243,7 +256,15 @@ export class CameraController {
   lockOn(id: number, d1: number): void {
     const target = this.world?.position(id) ?? null;
     const now = this.lastNow ?? 0;
-    if (this.modeValue === 'locked' && !this.transition) {
+    this.pendingLock = null;
+    const fromPose = this.modeValue !== 'locked' || this.transition !== null;
+    if (fromPose && !target && this.last) {
+      // Not in the frames yet (a body just placed): keep the camera where it is until it shows up.
+      this.pendingLock = { id, d1, since: now };
+      this.lockedId = id;
+      return;
+    }
+    if (!fromPose) {
       this.flight = { fromLook: [...this.look], start: now, d0: this.distance, d1, roll0: this.roll, zoom: true };
     } else if (target && this.last) {
       const camWorld = add(this.last.refPos, this.last.offset);
@@ -269,6 +290,34 @@ export class CameraController {
   /** Changes the lock target without moving the camera (free or landed mode keeps flying). */
   setLockTarget(id: number | null): void {
     this.lockedId = id;
+    if (this.pendingLock && this.pendingLock.id !== id) this.pendingLock = null;
+  }
+
+  /**
+   * A merge absorbed body `absorbedId` into `survivorId` (call it for every merge, before the frame without
+   * the absorbed body). A free camera anchored on the absorbed body stays where it is, anchored on the
+   * survivor from now on; a camera landed on it takes off into free mode at its current pose, anchored on
+   * the survivor. A pending lock moves to the survivor. The locked body itself is the caller's to change.
+   */
+  reanchor(absorbedId: number, survivorId: number): void {
+    const w = this.world;
+    const survivor = w?.position(survivorId) ?? null;
+    if (this.pendingLock?.id === absorbedId) this.pendingLock.id = survivorId;
+    if (!survivor) return;
+    if (this.modeValue === 'free' && this.free?.anchorId === absorbedId) {
+      const old = w?.position(absorbedId) ?? (this.last?.refId === absorbedId ? this.last.refPos : null);
+      if (!old) return;
+      this.free.offset = add(this.free.offset, sub(old, survivor));
+      this.free.anchorId = survivorId;
+    } else if (this.modeValue === 'landed' && this.landed?.bodyId === absorbedId && this.last) {
+      const camWorld = add(this.last.refPos, this.last.offset);
+      this.free = { anchorId: survivorId, offset: sub(camWorld, survivor), velocity: [0, 0, 0], q: this.last.q };
+      this.landed = null;
+      this.transition = null;
+      this.flight = null;
+      this.pendingDolly = 0;
+      this.setMode('free');
+    }
   }
 
   /**
@@ -282,6 +331,7 @@ export class CameraController {
     }
     const w = this.world;
     if (id === null || !w || !this.last) return false;
+    this.pendingLock = null;
     const pos = w.position(id);
     const axes = w.axes(id);
     if (!pos || !axes || w.radius(id) === null) return false;
@@ -317,6 +367,12 @@ export class CameraController {
     this.world = world;
     const dt = this.lastNow === null ? 0 : Math.min(MAX_DT_S, Math.max(0, (now - this.lastNow) / 1000));
     this.lastNow = now;
+    this.pendingDolly *= Math.exp(-dt / FLY_TAU_S);
+    const pl = this.pendingLock;
+    if (pl) {
+      if (world.position(pl.id)) this.lockOn(pl.id, pl.d1);
+      else if (now - pl.since > PENDING_LOCK_MS) this.pendingLock = null;
+    }
     this.applyKeys(dt);
 
     let refId: number | null;
@@ -335,7 +391,7 @@ export class CameraController {
       refPos = pos;
       camWorld = add(pos, pose.offset);
       q = pose.quaternion;
-      this.nearest = world.nearestSurface(camWorld);
+      this.nearest = world.nearestBody(camWorld)?.distance ?? Infinity;
     } else if (this.modeValue === 'free' && this.free) {
       const f = this.free;
       let base: Vec3 = ZERO;
@@ -348,11 +404,23 @@ export class CameraController {
           f.anchorId = null;
         }
       }
-      this.nearest = world.nearestSurface(add(base, f.offset));
+      const near = world.nearestBody(add(base, f.offset));
+      this.nearest = near?.distance ?? Infinity;
       const target = this.flyTarget(f.q, flySpeed(this.nearest, this.shift));
       const s = flyStep({ position: f.offset, velocity: f.velocity }, target, dt);
-      f.offset = s.position;
-      f.velocity = s.velocity;
+      let next = s.position;
+      let velocity = s.velocity;
+      if (near) {
+        // Relative to the anchor, so no large world coordinates are subtracted.
+        const limited = limitApproach(f.offset, s.position, sub(near.center, base), near.radius);
+        if (limited !== s.position) {
+          // Braked: the velocity is what was actually travelled, so it does not keep pushing into the body.
+          if (dt > 0) velocity = [0, 1, 2].map((k) => (limited[k] - f.offset[k]) / dt) as Vec3;
+          next = limited;
+        }
+      }
+      f.offset = next;
+      f.velocity = velocity;
       refId = f.anchorId;
       refPos = base;
       camWorld = add(base, f.offset);
@@ -375,7 +443,7 @@ export class CameraController {
       camWorld = add(look, pose.position);
       q = pose.quaternion;
       lockedLocal = pose.position;
-      this.nearest = world.nearestSurface(camWorld);
+      this.nearest = world.nearestBody(camWorld)?.distance ?? Infinity;
     }
 
     const tr = this.transition;
@@ -441,6 +509,7 @@ export class CameraController {
     if (this.modeValue === 'free' || !this.last) return;
     const l = this.last;
     this.free = { anchorId: l.refId, offset: [...l.offset], velocity: [0, 0, 0], q: l.q };
+    this.pendingDolly = 0;
     this.flight = null;
     this.transition = null;
     this.landed = null;
@@ -537,11 +606,16 @@ export class CameraController {
 
   private onKeyDown = (e: KeyboardEvent): void => {
     this.shift = e.shiftKey;
-    if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+    // macOS sends no keyup for keys released while Meta is held: forget them all now.
+    if (e.metaKey || e.key === 'Meta') {
+      this.clearKeys();
+      return;
+    }
+    if (e.ctrlKey || e.altKey || e.defaultPrevented) return;
     const target = typeof Element !== 'undefined' && e.target instanceof Element ? e.target : null;
     if (target?.closest(FORM_FIELDS)) return;
-    const key = e.key.toLowerCase();
-    if (!MOVE_KEYS.has(key)) return;
+    const key = MOVE_CODES[e.code];
+    if (!key) return;
     // Arrows would scroll the page (or move a focused slider); the camera takes them.
     if (key.startsWith('arrow')) e.preventDefault();
     this.keys.add(key);
@@ -549,7 +623,8 @@ export class CameraController {
 
   private onKeyUp = (e: KeyboardEvent): void => {
     this.shift = e.shiftKey;
-    this.keys.delete(e.key.toLowerCase());
+    const key = MOVE_CODES[e.code];
+    if (key) this.keys.delete(key);
   };
 
   /** Focus left the window: a key released elsewhere would never report its keyup. */
@@ -580,6 +655,7 @@ export class CameraController {
     } else {
       // A second finger: the gesture is a pinch now, and never a click.
       this.dragId = null;
+      this.lastClick = null;
       const spread = this.spread();
       this.pinch = { spread, distance: this.distance, last: spread };
     }
@@ -600,6 +676,8 @@ export class CameraController {
     this.lastX = e.clientX;
     this.lastY = e.clientY;
     this.moved += Math.abs(dx) + Math.abs(dy);
+    // A gesture, not a click: the next click cannot complete a double click with the one before.
+    if (this.moved >= CLICK_SLOP_PX) this.lastClick = null;
     if (this.dragKind === 'pan') this.pan(dx, dy);
     else this.rotate(dx, dy);
   };
@@ -620,7 +698,12 @@ export class CameraController {
   /** Middle drag: moves the camera sideways so the content at the view distance follows the pointer. */
   private pan(dx: number, dy: number): void {
     if (dx === 0 && dy === 0) return;
-    const scaleDistance = this.viewDistance;
+    // Free: the anchor's distance, but no more than the nearest surface, so a pan close to a moon is not
+    // scaled by the distance to the planet it was locked on.
+    let scaleDistance = this.viewDistance;
+    if (this.modeValue === 'free' && Number.isFinite(this.nearest) && this.nearest > 0) {
+      scaleDistance = Math.min(scaleDistance, this.nearest);
+    }
     this.unlock();
     const f = this.free;
     if (!f) return;
@@ -641,7 +724,7 @@ export class CameraController {
     }
     if (this.modeValue === 'free' && this.free) {
       // Dolly by the change of spread since the last move: spreading twice as far halves the way to the surface.
-      if (spread > 0 && pinch.last > 0) this.dolly((1 - pinch.last / spread) * this.nearestOrDistance());
+      if (spread > 0 && pinch.last > 0) this.dolly((1 - pinch.last / spread) * this.dollyRoom());
     } else if (this.modeValue === 'locked') {
       this.distance = pinchDistance(pinch.distance, pinch.spread, spread, this.minDistance, this.maxDistance);
       if (this.flight) this.flight.zoom = false;
@@ -700,19 +783,31 @@ export class CameraController {
     return Number.isFinite(this.nearest) && this.nearest > 0 ? this.nearest : this.distance;
   }
 
-  /** Free mode: moves `step` metres along the view, smoothly (an impulse the damping turns into that distance). */
+  /** What is left to dolly through: the nearest-surface distance minus the dolly still pending. */
+  private dollyRoom(): number {
+    return Math.max(0, this.nearestOrDistance() - Math.max(0, this.pendingDolly));
+  }
+
+  /**
+   * Free mode: moves `step` metres along the view, smoothly (an impulse the damping turns into that
+   * distance). Forward steps are limited by `clampDolly`, counting the dolly not travelled yet.
+   */
   private dolly(step: number): void {
     const f = this.free;
     if (!f || step === 0) return;
+    const s = clampDolly(step, this.nearestOrDistance(), this.pendingDolly);
+    if (s === 0) return;
+    this.pendingDolly += s;
     const { forward } = cameraBasis(f.q);
-    for (let i = 0; i < 3; i++) f.velocity[i] += (forward[i] * step) / FLY_TAU_S;
+    for (let i = 0; i < 3; i++) f.velocity[i] += (forward[i] * s) / FLY_TAU_S;
   }
 
   private onWheel = (e: WheelEvent): void => {
     e.preventDefault();
+    if (this.modeValue === 'landed') return; // standing on the surface: nothing to zoom
     if (this.modeValue === 'free') {
-      this.dolly((1 - Math.exp(e.deltaY * DOLLY_PER_WHEEL_UNIT)) * this.nearestOrDistance());
-    } else if (this.modeValue === 'locked') {
+      this.dolly((1 - Math.exp(e.deltaY * DOLLY_PER_WHEEL_UNIT)) * this.dollyRoom());
+    } else {
       this.distance = zoomDistance(this.distance, e.deltaY, this.minDistance, this.maxDistance);
       if (this.flight) this.flight.zoom = false;
     }

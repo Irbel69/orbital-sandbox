@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { sphericalToCartesian } from './cameraMath';
 import {
-  LANDED_ALTITUDE, blendOffset, cameraBasis, flySpeed, flyStep, freeLook, isDoubleClick, landedPose, latLonOf,
+  DOLLY_MAX_FRACTION, LANDED_ALTITUDE, MAX_APPROACH_FRACTION, blendOffset, clampDolly, limitApproach, nearestBodyIndex, cameraBasis, flySpeed, flyStep, freeLook, isDoubleClick, landedPose, latLonOf,
   lockFromPose, nearestSurfaceDistance, orbitPose, quatFromAxisAngle, quatMultiply, quatSlerp, rollBy, rotateVec,
   type Quat, type Vec3,
 } from './cameraModes';
@@ -211,5 +211,65 @@ describe('isDoubleClick', () => {
     expect(isDoubleClick({ t: 0, x: 10, y: 10 }, { t: 300, x: 13, y: 12 })).toBe(true);
     expect(isDoubleClick({ t: 0, x: 10, y: 10 }, { t: 600, x: 10, y: 10 })).toBe(false);
     expect(isDoubleClick({ t: 0, x: 10, y: 10 }, { t: 100, x: 40, y: 10 })).toBe(false);
+  });
+});
+
+describe('limitApproach', () => {
+  const c: Vec3 = [1e11, 0, 0];
+  const R = 1000;
+  it('passes a move that closes less than half the distance to the surface', () => {
+    const to: Vec3 = [1e11 + 5000, 10, 0];
+    expect(limitApproach([1e11 + 6000, 0, 0], to, c, R)).toBe(to);
+  });
+
+  it('cuts the inward part of a move to half the surface distance, keeping the sideways part', () => {
+    const out = limitApproach([1e11 + 11000, 0, 0], [1e11 - 5e6, 70, 0], c, R);
+    expect(out[0] - c[0]).toBeCloseTo(11000 - MAX_APPROACH_FRACTION * 10000, 3);
+    expect(out[1]).toBeCloseTo(70, 9);
+  });
+
+  it('never ends below the landed altitude, and does not eject a camera already below it', () => {
+    const out = limitApproach([1e11 + 1003, 0, 0], [1e11 + 900, 0, 0], c, R);
+    expect(len(sub(out, c))).toBeGreaterThanOrEqual(LANDED_ALTITUDE * R - 1e-6);
+    const inside = limitApproach([1e11 + 500, 0, 0], [1e11 + 400, 0, 0], c, R);
+    expect(len(sub(inside, c))).toBeCloseTo(500, 6);
+  });
+
+  it('from 1e7 m, any number of huge steps converges on the surface without ever crossing it', () => {
+    let p: Vec3 = [1e11 + R + 1e7, 0, 0];
+    for (let k = 0; k < 200; k++) {
+      p = limitApproach(p, [p[0] - 1e12, p[1], p[2]], c, R);
+      expect(len(sub(p, c))).toBeGreaterThanOrEqual(LANDED_ALTITUDE * R - 1e-6);
+    }
+    expect(len(sub(p, c))).toBeLessThan(LANDED_ALTITUDE * R + 1);
+  });
+});
+
+describe('clampDolly', () => {
+  it('keeps the requested plus the pending dolly below the nearest surface, however many requests', () => {
+    let pending = 0;
+    for (let k = 0; k < 10; k++) {
+      const step = clampDolly(1e9, 1000, pending);
+      expect(step).toBeLessThanOrEqual(DOLLY_MAX_FRACTION * (1000 - pending) + 1e-9);
+      pending += step;
+      expect(pending).toBeLessThan(1000);
+    }
+  });
+
+  it('leaves small and backward steps alone', () => {
+    expect(clampDolly(10, 1000, 0)).toBe(10);
+    expect(clampDolly(-1e9, 1000, 900)).toBe(-1e9);
+    expect(clampDolly(10, Infinity, 0)).toBe(10);
+  });
+});
+
+describe('nearestBodyIndex', () => {
+  it('finds the body with the nearest surface, honouring the filter', () => {
+    const positions = [0, 0, 0, 100, 0, 0];
+    const radii = [10, 1];
+    expect(nearestBodyIndex([50, 0, 0], positions, radii, 2)).toBe(0);
+    expect(nearestBodyIndex([97, 0, 0], positions, radii, 2)).toBe(1);
+    expect(nearestBodyIndex([97, 0, 0], positions, radii, 2, (i) => i !== 1)).toBe(0);
+    expect(nearestBodyIndex([0, 0, 0], positions, radii, 0)).toBe(-1);
   });
 });

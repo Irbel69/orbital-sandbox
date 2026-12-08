@@ -87,6 +87,10 @@ export function App() {
       if (double) store.getState().lock(id);
       else store.getState().select(id);
     };
+    // A click on empty space deselects.
+    view.onEmptyClick = () => {
+      if (!disposed) store.getState().select(null);
+    };
     view.onCameraModeChange = (mode) => {
       if (!disposed) store.getState().setCameraMode(mode);
     };

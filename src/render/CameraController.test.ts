@@ -45,7 +45,7 @@ function setup(captureFails: (id: number) => boolean = () => false) {
   };
   const wheel = (deltaY: number) => handlers.get('wheel')?.({ deltaY, preventDefault: () => {} });
   const key = (type: 'keydown' | 'keyup', k: string, mods: Record<string, unknown> = {}) =>
-    keyHandlers.get(type)?.({ key: k, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault: () => {}, ...mods });
+    keyHandlers.get(type)?.({ key: k, code: /^[a-z]$/.test(k) ? `Key${k.toUpperCase()}` : k, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault: () => {}, ...mods });
   const blur = () => keyHandlers.get('blur')?.({});
   return { c, fire, tap, onClick, onDoubleClick, onZoom, onModeChange, wheel, key, blur };
 }
@@ -56,7 +56,9 @@ function world(pos: Vec3 = [1e11, 2e10, -3e9], radius = 10): CameraWorld {
     position: (id) => (id === 1 ? pos : null),
     radius: (id) => (id === 1 ? radius : null),
     axes: (id) => (id === 1 ? { pole: [0, 0, 1], primeMeridian: [1, 0, 0] } : null),
-    nearestSurface: (p) => Math.max(0, Math.hypot(p[0] - pos[0], p[1] - pos[1], p[2] - pos[2]) - radius),
+    nearestBody: (p) => ({
+      center: pos, radius, distance: Math.max(0, Math.hypot(p[0] - pos[0], p[1] - pos[1], p[2] - pos[2]) - radius),
+    }),
   };
 }
 
@@ -349,5 +351,157 @@ describe('CameraController modes', () => {
     expect(c.returnToLocked(() => 80)).toBe(true);
     expect(c.mode).toBe('locked');
     expect(c.returnToLocked(() => 80)).toBe(false);
+  });
+});
+
+describe('CameraController review fixes', () => {
+  const R = 6.371e6;
+
+  it('holding Shift+W at 60 fps from 1e7 m above a surface never goes below the landed altitude', () => {
+    const { c, key } = setup();
+    const body: Vec3 = [1e11, 0, 0];
+    const w = world(body, R);
+    c.maxDistance = 1e15;
+    c.jumpTo(1, R + 1e7);
+    c.update(0, w);
+    key('keydown', 'w', { shiftKey: true });
+    let lowest = Infinity;
+    for (let i = 1; i <= 60 * 20; i++) {
+      c.update((i * 1000) / 60, w);
+      lowest = Math.min(lowest, dist(pose(c).world, body));
+    }
+    expect(c.mode).toBe('free');
+    expect(lowest).toBeGreaterThanOrEqual(LANDED_ALTITUDE * R * (1 - 1e-12));
+    // It did get close: within 1 km of the floor after 20 s.
+    expect(dist(pose(c).world, body)).toBeLessThan(LANDED_ALTITUDE * R + 1e3);
+  });
+
+  it('a burst of wheel events in free mode cannot dolly through the nearest surface', () => {
+    const { c, key, wheel } = setup();
+    const body: Vec3 = [0, 0, 0];
+    const w = world(body, R);
+    c.maxDistance = 1e15;
+    c.jumpTo(1, R + 1e7);
+    c.update(0, w);
+    key('keydown', 's');
+    c.update(0, w); // unlock into free mode without moving
+    key('keyup', 's');
+    const start = dist(pose(c).world, body);
+    for (let k = 0; k < 50; k++) wheel(-500); // many fast notches between two frames
+    let lowest = Infinity;
+    for (let i = 1; i <= 120; i++) {
+      c.update((i * 1000) / 60, w);
+      lowest = Math.min(lowest, dist(pose(c).world, body));
+    }
+    expect(lowest).toBeGreaterThan(R);
+    expect(lowest).toBeLessThan(start); // it did move in
+  });
+
+  it('reanchor: a free camera anchored on an absorbed body stays put and follows the survivor', () => {
+    const { c, key } = setup();
+    let a: Vec3 | null = [0, 0, 0];
+    let b: Vec3 = [1e9, 0, 0];
+    const w: CameraWorld = {
+      position: (id) => (id === 1 ? a : id === 2 ? b : null),
+      radius: () => 10,
+      axes: () => ({ pole: [0, 0, 1], primeMeridian: [1, 0, 0] }),
+      nearestBody: () => null,
+    };
+    c.jumpTo(1, 1000);
+    c.update(0, w);
+    key('keydown', 'd');
+    c.update(0, w);
+    key('keyup', 'd');
+    const before = pose(c).world;
+    c.reanchor(1, 2);
+    a = null;
+    c.update(0, w);
+    expect(dist(pose(c).world, before)).toBeLessThan(1e-6);
+    b = [2e9, 0, 0];
+    c.update(0, w);
+    expect(pose(c).world[0] - before[0]).toBeCloseTo(1e9, 3);
+  });
+
+  it('reanchor: a camera landed on an absorbed body takes off into free mode at its pose, on the survivor', () => {
+    const { c } = setup();
+    let a: Vec3 | null = [0, 0, 0];
+    const b: Vec3 = [1e9, 0, 0];
+    const w: CameraWorld = {
+      position: (id) => (id === 1 ? a : id === 2 ? b : null),
+      radius: () => R,
+      axes: () => ({ pole: [0, 0, 1], primeMeridian: [1, 0, 0] }),
+      nearestBody: () => null,
+    };
+    c.jumpTo(1, 8 * R);
+    c.update(0, w);
+    c.toggleLanding(1);
+    c.update(5000, w);
+    const before = pose(c);
+    c.reanchor(1, 2);
+    expect(c.mode).toBe('free');
+    a = null;
+    c.update(5000, w);
+    const after = pose(c);
+    expect(dist(after.world, before.world)).toBeLessThan(1e-6);
+    for (let k = 0; k < 4; k++) expect(after.q[k]).toBeCloseTo(before.q[k], 12);
+  });
+
+  it('locking on a body that is not in the frames yet waits for it without moving the camera', () => {
+    const { c, key } = setup();
+    let other: Vec3 | null = null;
+    const base = world([0, 0, 0], 10);
+    const w: CameraWorld = { ...base, position: (id) => (id === 2 ? other : base.position(id)) };
+    c.jumpTo(1, 1000);
+    c.update(0, w);
+    key('keydown', 'd');
+    c.update(0, w);
+    key('keyup', 'd');
+    const before = pose(c).world;
+    c.lockOn(2, 50);
+    c.update(16, w);
+    expect(c.mode).toBe('free');
+    expect(dist(pose(c).world, before)).toBeLessThan(1e-6);
+    other = [5e5, 0, 0];
+    c.update(32, w);
+    expect(c.mode).toBe('locked');
+    expect(dist(pose(c).world, before)).toBeLessThan(1e-3); // the flight starts where the camera is
+    c.update(32 + 2000, w);
+    expect(dist(pose(c).world, other)).toBeCloseTo(50, 6);
+  });
+
+  it('a drag between two clicks breaks the double click', () => {
+    const { fire, tap, onClick, onDoubleClick } = setup();
+    tap(10, 10, 0);
+    fire('pointerdown', 1, 10, 10);
+    fire('pointermove', 1, 60, 10);
+    fire('pointerup', 1, 10, 10);
+    tap(10, 10, 100);
+    expect(onDoubleClick).not.toHaveBeenCalled();
+    expect(onClick).toHaveBeenCalledTimes(2);
+  });
+
+  it('movement keys follow the physical key (code), and Meta forgets held keys', () => {
+    const { c, key } = setup();
+    const w = world();
+    c.jumpTo(1, 1000);
+    c.update(0, w);
+    // AZERTY: the key printed Z sits where W is; it reports key 'z' and code 'KeyW'.
+    key('keydown', 'z', { code: 'KeyW' });
+    key('keydown', 'Meta', { code: 'MetaLeft', metaKey: true });
+    c.update(16, w);
+    expect(c.mode).toBe('locked');
+    key('keydown', 'z', { code: 'KeyW' });
+    c.update(32, w);
+    expect(c.mode).toBe('free');
+  });
+
+  it('the wheel does nothing when landed (and reports no zoom)', () => {
+    const { c, wheel, onZoom } = setup();
+    const w = world([0, 0, 0], R);
+    c.jumpTo(1, 8 * R);
+    c.update(0, w);
+    c.toggleLanding(1);
+    wheel(-100);
+    expect(onZoom).not.toHaveBeenCalled();
   });
 });

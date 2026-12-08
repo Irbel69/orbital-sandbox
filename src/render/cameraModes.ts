@@ -14,8 +14,11 @@ export const LANDED_ALTITUDE = 1.002;
 export const FLY_TAU_S = 0.15;
 /** Shift multiplies the fly speed by this. */
 export const FLY_BOOST = 4;
-/** Speed bounds (m/s): never stuck on a surface, never infinite in empty space. */
-const MIN_FLY_SPEED = 10;
+/**
+ * Speed bounds (m/s): never stuck on a surface, never infinite in empty space. The floor is low, so close
+ * to a small body the speed still follows the distance; `limitApproach` keeps the camera above the surface.
+ */
+const MIN_FLY_SPEED = 0.5;
 const MAX_FLY_SPEED = 1e15;
 /** The landed camera's pitch stays this far from straight up or down. */
 export const MAX_LANDED_PITCH = Math.PI / 2 - 0.01;
@@ -208,6 +211,74 @@ export function nearestSurfaceDistance(
     if (d < best) best = d;
   }
   return Math.max(0, best);
+}
+
+/** One body near the camera: its centre (world m), real radius and the distance to its surface (≥ 0). */
+export interface NearBody {
+  center: Vec3;
+  radius: number;
+  distance: number;
+}
+
+/** The body whose surface is nearest to `p` among the first `count` for which `include(i)` holds, or −1. */
+export function nearestBodyIndex(
+  p: Vec3, positions: ArrayLike<number>, radii: ArrayLike<number>, count: number,
+  include: (i: number) => boolean = () => true,
+): number {
+  let best = Infinity;
+  let at = -1;
+  for (let i = 0; i < count; i++) {
+    if (!include(i)) continue;
+    const d = Math.hypot(p[0] - positions[3 * i], p[1] - positions[3 * i + 1], p[2] - positions[3 * i + 2]) - radii[i];
+    if (d < best) {
+      best = d;
+      at = i;
+    }
+  }
+  return at;
+}
+
+/** The largest share of the distance to the nearest surface that one frame of flight may close. */
+export const MAX_APPROACH_FRACTION = 0.5;
+
+/**
+ * Limits one free-flight move from `from` to `to` near a body (`center`, `radius`): the part of the move
+ * towards the body is at most MAX_APPROACH_FRACTION of the distance to its surface (so the approach slows
+ * down geometrically, at any speed and frame rate), and the camera never ends closer to the centre than
+ * LANDED_ALTITUDE radii (nor closer than it already was, if it somehow started below that). Sideways and
+ * outward motion is untouched.
+ */
+export function limitApproach(from: Vec3, to: Vec3, center: Vec3, radius: number): Vec3 {
+  const rel: Vec3 = [from[0] - center[0], from[1] - center[1], from[2] - center[2]];
+  const r = length(rel);
+  if (r === 0 || !(radius >= 0)) return to;
+  const n = scale(rel, 1 / r);
+  const move: Vec3 = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+  const inward = -dot(move, n);
+  const maxInward = MAX_APPROACH_FRACTION * Math.max(0, r - radius);
+  let out: Vec3 = to;
+  if (inward > maxInward) out = [0, 1, 2].map((k) => to[k] + n[k] * (inward - maxInward)) as Vec3;
+  const floor = Math.min(LANDED_ALTITUDE * radius, r);
+  const rel2: Vec3 = [out[0] - center[0], out[1] - center[1], out[2] - center[2]];
+  const r2 = length(rel2);
+  if (r2 < floor) {
+    const dir = r2 > 0 ? scale(rel2, 1 / r2) : n;
+    out = [0, 1, 2].map((k) => center[k] + dir[k] * floor) as Vec3;
+  }
+  return out;
+}
+
+/** A wheel or pinch dolly never asks for more than this share of what is left to the nearest surface. */
+export const DOLLY_MAX_FRACTION = 0.9;
+
+/**
+ * A forward dolly of `step` metres, limited so that it and the dolly still `pending` (requested, not yet
+ * travelled) stay below DOLLY_MAX_FRACTION of the distance to the nearest surface: fast wheel or pinch
+ * events between two frames cannot add up to more than that distance. Backward steps are not limited.
+ */
+export function clampDolly(step: number, nearest: number, pending: number): number {
+  if (step <= 0 || !Number.isFinite(nearest)) return step;
+  return Math.min(step, Math.max(0, DOLLY_MAX_FRACTION * (nearest - Math.max(0, pending))));
 }
 
 /** The local frame at latitude/longitude (rad) of a body with `pole` and `primeMeridian` (unit, orthogonal). */
