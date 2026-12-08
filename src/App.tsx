@@ -11,9 +11,9 @@ import { Inspector, type BodyEdit } from './ui/Inspector';
 import { Palette } from './ui/Palette';
 import { ScenarioMenu } from './ui/ScenarioMenu';
 import { SceneMenu, type SceneActions } from './ui/SceneMenu';
-import { previousRewindEntry, sceneFromHash } from './ui/sceneIO';
+import { previousRewindEntry, rewindFrom, sceneFromHash, type PendingRewind } from './ui/sceneIO';
 import { Help } from './ui/Help';
-import { editAction, keyAction, templateHotkey, type KeyAction } from './ui/keys';
+import { editAction, fieldOwnsKey, keyAction, templateHotkey, type KeyAction } from './ui/keys';
 import { templateForHotkey } from './ui/placement';
 import { attachPlacement, type PlacementInput } from './ui/placementInput';
 import { simStore, useSim, type Display, type SimState } from './ui/store';
@@ -23,15 +23,16 @@ import { Toast } from './ui/Toast';
 const HUD_REFRESH_MS = 250;
 
 /**
- * A scene from the page's `#scene=` link, read once when the app starts (not in an effect, which StrictMode
- * runs twice). The hash is then cleared, so the address bar does not keep showing a scene that is no longer
- * the one on screen.
+ * The scene of the page's `#scene=` link, if any. The hash is then cleared, so the address bar does not keep
+ * showing a scene that is no longer the one on screen (and pasting the same link again is a change).
  */
-const START_LINK = (() => {
+function takeLink(): ReturnType<typeof sceneFromHash> {
   const link = sceneFromHash(window.location.hash);
   if (link) window.history.replaceState(null, '', window.location.pathname + window.location.search);
   return link;
-})();
+}
+/** The link the app started with, read once (not in an effect, which StrictMode runs twice). */
+const START_LINK = takeLink();
 const NO_WEBGL = 'WebGL is not available in this browser.';
 
 /** three.js needs WebGL 2. Probed once, on a throwaway canvas, before the scene is built. */
@@ -149,6 +150,9 @@ export function App() {
       view.setView(msg.initialFocusId, msg.initialDistance);
       store.getState().loaded(msg.bodies, msg.initialFocusId);
       store.getState().setScenario(msg.scenario);
+      // Whatever loaded the scene (the overlay's button, the scenario menu, a slot, a file, another link),
+      // a bad link's overlay is over.
+      store.getState().setLinkError(null);
       // `load` cleared the worker's selection, and a select sent before it got no reply.
       client.send({ type: 'select', id: store.getState().selectedId });
     };
@@ -225,15 +229,24 @@ export function App() {
       if (s.lockRequest !== prev.lockRequest && s.lockedId !== null) view.focusOn(s.lockedId);
     });
 
-    if (START_LINK && 'doc' in START_LINK) {
-      client.send({ type: 'loadDoc', doc: START_LINK.doc });
-      store.getState().setWarp(catalogEntry(START_LINK.doc.scenario).defaultWarp);
-    } else if (START_LINK) {
-      // Nothing loads until the user chooses the default scenario on the error overlay.
-      store.getState().setLinkError(START_LINK.error);
-    } else {
-      client.send({ type: 'load', scenario: 'solar-system' });
-    }
+    /** Loads a link's scene, or shows why it cannot (the scene on screen, if any, stays). */
+    const openLink = (link: NonNullable<ReturnType<typeof sceneFromHash>>) => {
+      if ('doc' in link) {
+        store.getState().setWarp(catalogEntry(link.doc.scenario).defaultWarp);
+        client.send({ type: 'loadDoc', doc: link.doc });
+      } else {
+        store.getState().setLinkError(link.error);
+      }
+    };
+    // At startup a bad link loads nothing until the user chooses the default scenario on the error overlay.
+    if (START_LINK) openLink(START_LINK);
+    else client.send({ type: 'load', scenario: 'solar-system' });
+    // Another #scene= link pasted into this tab's address bar.
+    const onHashChange = () => {
+      const link = takeLink();
+      if (link) openLink(link);
+    };
+    window.addEventListener('hashchange', onHashChange);
     const initial = store.getState();
     client.send({ type: 'setWarp', warp: initial.warp });
     client.send({ type: 'setPaused', paused: initial.paused });
@@ -267,6 +280,7 @@ export function App() {
       unsubscribe();
       cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('hashchange', onHashChange);
       clearInterval(hudTimer);
       placement.dispose();
       placementRef.current = null;
@@ -279,10 +293,11 @@ export function App() {
   }, [webgl]);
 
   useEffect(() => {
+    let pendingRewind: PendingRewind | null = null;
     const onKey = (e: KeyboardEvent) => {
-      // A focused form field handles its own keys (the warp slider included).
+      // A focused form field handles its own keys; a slider (warp, rewind) only its arrows, Home, End and Page.
       const target = e.target instanceof Element ? e.target : null;
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (fieldOwnsKey(target, e.key)) return;
       const edit = editAction(e);
       if (edit) {
         e.preventDefault();
@@ -318,10 +333,18 @@ export function App() {
       }
       if (action === 'help' || action === 'screenshot') e.preventDefault(); // the browser's help, its menu bar
       if (action === 'rewind') {
-        // B: back to the newest snapshot before the current time (and pause); Ctrl+Z undoes it.
-        const entry = previousRewindEntry(s.rewind, s.time);
-        if (entry) clientRef.current?.send({ type: 'rewindTo', index: entry.index });
-        else s.showToast('Nothing to rewind to yet');
+        // B: back to the newest snapshot before the current time (and pause); Ctrl+Z undoes it. The time is the
+        // latest frame's (the store's is a 4 Hz sample), or that of a rewind sent a moment ago that no frame
+        // shows yet, so B pressed twice quickly goes back two snapshots.
+        const now = performance.now();
+        const frameTime = clientRef.current?.latest?.time ?? s.time;
+        const entry = previousRewindEntry(s.rewind, rewindFrom(frameTime, pendingRewind, now));
+        if (entry) {
+          clientRef.current?.send({ type: 'rewindTo', index: entry.index });
+          pendingRewind = { time: entry.time, sentAt: now };
+        } else {
+          s.showToast('Nothing to rewind to yet');
+        }
       } else if (action === 'screenshot') {
         viewRef.current?.requestScreenshot((url) => download(url, screenshotName()));
       } else if (action === 'land') {
@@ -354,9 +377,7 @@ export function App() {
   const onRewind = useCallback((index: number) => clientRef.current?.send({ type: 'rewindTo', index }), []);
   /** Loads a scenario with its default warp. */
   const onLoadScenario = useCallback((id: ScenarioId) => {
-    const s = simStore.getState();
-    s.setLinkError(null);
-    s.setWarp(catalogEntry(id).defaultWarp);
+    simStore.getState().setWarp(catalogEntry(id).defaultWarp);
     clientRef.current?.send({ type: 'load', scenario: id });
   }, []);
   const [sceneActions] = useState<SceneActions>(() => ({

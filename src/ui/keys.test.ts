@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { editAction, keyAction, templateHotkey } from './keys';
+import { editAction, fieldOwnsKey, keyAction, templateHotkey } from './keys';
 
 const key = (k: string, mods: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; repeat: boolean }> = {}) =>
   keyAction({ key: k, ctrlKey: false, metaKey: false, altKey: false, repeat: false, ...mods });
@@ -82,5 +82,32 @@ describe('templateHotkey', () => {
     expect(hk('Digit1', { ctrlKey: true })).toBeNull();
     expect(hk('Digit1', { altKey: true })).toBeNull();
     expect(hk('Digit1', { repeat: true })).toBeNull();
+  });
+});
+
+describe('fieldOwnsKey', () => {
+  /** A fake event target inside a field that matches `fieldSelector` (or inside none). */
+  const inside = (field: string | null) => ({
+    closest: (sel: string) => (field !== null && sel.includes('input')
+      ? { matches: (s: string) => s === field }
+      : null),
+  });
+  const range = inside('input[type="range"]');
+  const text = inside('text');
+
+  it('gives a text field, select or editable every key', () => {
+    for (const k of [' ', 'b', 'ArrowLeft', 'Delete', '1', 'Escape']) expect(fieldOwnsKey(text, k)).toBe(true);
+  });
+
+  it('gives a range slider only its own keys: arrows, Home, End, PageUp, PageDown', () => {
+    for (const k of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']) {
+      expect(fieldOwnsKey(range, k)).toBe(true);
+    }
+    for (const k of [' ', 'b', 'w', 'Escape', 'Tab', 'F1', ',', '.']) expect(fieldOwnsKey(range, k)).toBe(false);
+  });
+
+  it('owns nothing outside a form field', () => {
+    expect(fieldOwnsKey(inside(null), ' ')).toBe(false);
+    expect(fieldOwnsKey(null, 'ArrowLeft')).toBe(false);
   });
 });

@@ -99,6 +99,19 @@ describe('RewindBuffer', () => {
     for (let k = 1; k < 5; k++) expect(list[k].index).toBeGreaterThan(list[k - 1].index);
   });
 
+  it('lists only the entries up to a time when given one, keeping the rest', () => {
+    const sim = solar();
+    const buf = new RewindBuffer();
+    for (let k = 0; k < 4; k++) {
+      buf.push(sim);
+      sim.advance(HOUR);
+    }
+    expect(buf.list(2 * HOUR).map((e) => e.time)).toEqual([0, HOUR, 2 * HOUR]);
+    expect(buf.list(1.5 * HOUR).map((e) => e.time)).toEqual([0, HOUR]);
+    expect(buf.list(-1)).toEqual([]);
+    expect(buf.list()).toHaveLength(4);
+  });
+
   it('pushing at the same or an earlier time replaces the entries at or after it', () => {
     const sim = solar();
     const buf = new RewindBuffer();

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Kind } from '../physics/state';
 import {
   FLASH_MAX, FLASH_MS, addCapped, dashLength, emptyPointCloud, flashAlpha, flashGrowth, flashSizePx, packDebris,
-  packPointBodies,
+  packPointBodies, resetPointCloud,
 } from './effects';
 
 describe('flashSizePx', () => {
@@ -124,6 +124,18 @@ describe('packPointBodies', () => {
     expect(packPointBodies(frame([2, 4, 5, 6]), colorOf, [0, 0, 0], cloud).grown).toBe(true);
     expect(cloud.positions.length).toBeGreaterThanOrEqual(12);
     expect(cloud.count).toBe(4);
+  });
+
+  it('after resetPointCloud, rewrites the colours of a new scene whose ids repeat the old ones', () => {
+    const cloud = emptyPointCloud();
+    packPointBodies(frame([2, 4]), colorOf, [0, 0, 0], cloud);
+    const positions = cloud.positions;
+    resetPointCloud(cloud);
+    expect(cloud.count).toBe(0);
+    expect(cloud.positions).toBe(positions); // the buffers are kept
+    const other = new Map<number, readonly [number, number, number]>([[2, [0, 1, 0]], [4, [1, 1, 0]]]);
+    expect(packPointBodies(frame([2, 4]), (id) => other.get(id), [0, 0, 0], cloud).colorsChanged).toBe(true);
+    expect(Array.from(cloud.colors.subarray(0, 6))).toEqual([0, 1, 0, 1, 1, 0]);
   });
 
   it('is empty for a frame without point bodies', () => {

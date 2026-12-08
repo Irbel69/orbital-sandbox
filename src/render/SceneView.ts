@@ -15,7 +15,7 @@ import { nearestBodyIndex } from './cameraModes';
 import { declutter, type LabelCandidate } from './declutter';
 import {
   FLASH_MAX, FLASH_MS, addCapped, dashLength, emptyPointCloud, flashAlpha, flashGrowth, flashSizePx, packDebris,
-  packPointBodies,
+  packPointBodies, resetPointCloud,
 } from './effects';
 import { fallbackFocus } from './focus';
 import { labelOffsetPx } from './labels';
@@ -1044,6 +1044,7 @@ export class SceneView {
     this.fineId = null;
     this.infos.clear();
     this.pointColors.clear();
+    resetPointCloud(this.pointCloud);
   }
 
   /**

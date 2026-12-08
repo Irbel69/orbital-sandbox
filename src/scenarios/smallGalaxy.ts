@@ -19,6 +19,11 @@ export const GALAXY = {
    * ~300 Myr. A point at 2 kpc moves at ~106 km/s and orbits in ~116 Myr.
    */
   starMass: 5e6 * M_SUN,
+  /**
+   * Stability margin: inside the softening core a point oscillates at ω = √(G·M/ε³) ≈ 3.8e-13 rad/s, so
+   * ω·dt ≈ 1.2 at dt = 1e5 yr. Leapfrog is stable below ω·dt = 2, the Yoshida-4 composition the simulation
+   * uses only below ≈ 1.57 (computed for a harmonic oscillator). A heavier core or a longer dt crosses it.
+   */
   coreMass: 4e9 * M_SUN,
   /** Exponential disk: Σ ∝ e^(−R/scaleLength), cut at `cutoff`. */
   scaleLength: 1 * KPC,

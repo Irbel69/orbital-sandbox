@@ -92,5 +92,5 @@ These went to M4 (performance and polish); all but the trail mode label are done
 - **Rewind memory:** each entry is 256 + 68·n bytes; at the galaxy (401 bodies) 600 entries are ~16 MB. Snapshots are taken per second of wall time, so at 10 Myr/s they are 10 Myr apart.
 - **Trails in multi-star systems:** trails follow the largest star (Star A in the binary), so the planet's trail curls with the binary's motion; a barycentre frame would read better.
 - **Share link size:** the galaxy encodes to ~42 K characters (limit 60 K). More bodies need Export.
-- **Scrubber and keys:** after dragging the scrubber it keeps the focus, so B and other keys go to it until the user clicks the scene (form-field guard).
+- **Save slots in two tabs:** each save or delete reads, changes and writes the whole localStorage entry without locking, so two tabs writing at the same moment can lose one change (last write wins). Documented on `SaveSlots`; a `storage` event listener could refresh the list.
 - **Component tests:** `ScenarioMenu`, `SceneMenu` and the scrubber are verified by browser checks only.

@@ -60,7 +60,8 @@ export type ToWorker =
   | { type: 'load'; scenario: ScenarioId }
   /**
    * Loads a scene document (validated again in the worker; an invalid one is an error). dt, softening and
-   * collisions come from its base scenario. The focus is the first body with `view.focus` as its name.
+   * collisions come from its base scenario. The focus is the first body that is not a point with `view.focus`
+   * as its name.
    */
   | { type: 'loadDoc'; doc: SceneDoc }
   /**

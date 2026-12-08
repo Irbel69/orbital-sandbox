@@ -81,6 +81,15 @@ export function emptyPointCloud(): PointCloud {
 }
 
 /**
+ * Forgets the packed bodies (keeping the buffers), so the next `packPointBodies` rewrites every colour: a new
+ * scene can reuse the old one's ids in the same order with other colours.
+ */
+export function resetPointCloud(cloud: PointCloud): void {
+  cloud.count = 0;
+  cloud.ids.fill(0);
+}
+
+/**
  * Packs the frame's point bodies (those `colorOf` knows) into `cloud`: float32 positions relative to
  * `origin`, and their colours when the bodies or their order changed (`colorsChanged`). The arrays are
  * replaced by ones twice as large when too small (`grown`: the GPU buffers must be recreated).

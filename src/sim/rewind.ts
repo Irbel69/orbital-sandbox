@@ -134,9 +134,12 @@ export class RewindBuffer {
     return this.entries.some((e) => e.index === index);
   }
 
-  /** The entries, oldest first (strictly increasing time). */
-  list(): RewindEntryInfo[] {
-    return this.entries.map((e) => ({ index: e.index, time: e.time }));
+  /**
+   * The entries, oldest first (strictly increasing time); with `upTo`, only those at or before that time
+   * (after an undo to an earlier moment, the later ones stay held for a redo).
+   */
+  list(upTo = Infinity): RewindEntryInfo[] {
+    return this.entries.filter((e) => e.time <= upTo).map((e) => ({ index: e.index, time: e.time }));
   }
 
   /**

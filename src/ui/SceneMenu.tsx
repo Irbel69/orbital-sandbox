@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { encodeDoc, type SceneDoc } from '../sim/sceneDoc';
 import { formatDate } from './format';
 import { Menu } from './Menu';
-import { SHARE_LIMIT, SaveSlots, parseSceneFile, shareUrl, type SlotInfo } from './sceneIO';
+import { SHARE_LIMIT, SaveSlots, checkImportSize, parseSceneFile, shareUrl, type SlotInfo } from './sceneIO';
 
 export interface SceneActions {
   /** The current scene as a document (with the camera's focus and distance). */
@@ -40,7 +40,13 @@ export function SceneMenu({ actions }: { actions: SceneActions }) {
 
 function SceneMenuBody({ actions, close }: { actions: SceneActions; close: () => void }) {
   const [slots] = useState(openSlots);
-  const [list, setList] = useState<SlotInfo[]>(() => slots?.list() ?? []);
+  const [list, setList] = useState<SlotInfo[]>(() => {
+    try {
+      return slots?.list() ?? [];
+    } catch {
+      return []; // Unreadable storage: no slots to show (saving reports its own error).
+    }
+  });
   const [name, setName] = useState('');
   /** A name that exists: the overwrite question is shown. */
   const [confirm, setConfirm] = useState<string | null>(null);
@@ -107,6 +113,8 @@ function SceneMenuBody({ actions, close }: { actions: SceneActions; close: () =>
   const importFile = async (file: File | undefined) => {
     if (!file) return;
     try {
+      // Checked before reading, so a wrong (huge) file is not loaded into memory.
+      checkImportSize(file.size);
       const doc = parseSceneFile(await file.text());
       actions.load(doc);
       close();
@@ -165,8 +173,13 @@ function SceneMenuBody({ actions, close }: { actions: SceneActions; close: () =>
                 <button
                   type="button" className="danger" aria-label={`Delete ${s.name}`}
                   onClick={() => {
-                    slots!.delete(s.name);
-                    setList(slots!.list());
+                    try {
+                      slots!.delete(s.name);
+                      setList(slots!.list());
+                      setStatus(null);
+                    } catch (err) {
+                      fail(err);
+                    }
                   }}
                 >
                   ×

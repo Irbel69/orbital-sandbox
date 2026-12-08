@@ -68,3 +68,26 @@ export function templateHotkey(
   const m = /^(?:Digit|Numpad)([1-8])$/.exec(e.code);
   return m ? Number(m[1]) : null;
 }
+
+/** Elements that handle their own keys. */
+export const FORM_FIELDS = 'input, textarea, select, [contenteditable="true"]';
+/** The only keys a focused range slider uses; every other shortcut still works while it has the focus. */
+const RANGE_KEYS: ReadonlySet<string> = new Set([
+  'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown',
+]);
+
+/** The part of an event target that `fieldOwnsKey` reads (an `Element`, or a fake in tests). */
+export interface KeyTarget {
+  closest(selector: string): { matches(selector: string): boolean } | null;
+}
+
+/**
+ * True if a key aimed at `target` belongs to a form field rather than to the shortcuts: any key in a text
+ * field, select or editable element, but only the arrows, Home, End and Page keys on a range slider (which
+ * keeps the focus after a drag, and must not swallow Space, B or the camera's keys).
+ */
+export function fieldOwnsKey(target: KeyTarget | null, key: string): boolean {
+  const field = target?.closest(FORM_FIELDS);
+  if (!field) return false;
+  return field.matches('input[type="range"]') ? RANGE_KEYS.has(key) : true;
+}

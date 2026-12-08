@@ -43,6 +43,11 @@ function RewindScrubber({ onRewind, onPreview }: {
   useEffect(() => onPreview(picked !== null && at >= 0 ? entries[at].time : null), [picked, at, entries, onPreview]);
   useEffect(() => {
     const input = ref.current;
+    /** A pointer drag is under way: its release gives the focus back to the page. */
+    let dragging = false;
+    const onDown = () => {
+      dragging = true;
+    };
     const onCommit = () => {
       const { entries: list, onRewind: rewind } = latest.current;
       const id = pickedRef.current;
@@ -50,9 +55,16 @@ function RewindScrubber({ onRewind, onPreview }: {
       if (id !== null && k >= 0 && k < list.length - 1) rewind(id);
       pickedRef.current = null;
       setPicked(null);
+      // Dropped after a drag (not after a key step), so Space, B and the camera keys reach the scene again.
+      if (dragging) input?.blur();
+      dragging = false;
     };
+    input?.addEventListener('pointerdown', onDown);
     input?.addEventListener('change', onCommit);
-    return () => input?.removeEventListener('change', onCommit);
+    return () => {
+      input?.removeEventListener('pointerdown', onDown);
+      input?.removeEventListener('change', onCommit);
+    };
   }, []);
   const pick = (id: number | null) => {
     pickedRef.current = id;

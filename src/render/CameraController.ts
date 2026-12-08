@@ -5,6 +5,7 @@ import {
   isDoubleClick, landedPose, latLonOf, limitApproach, lockFromPose, orbitPose, quatSlerp, rollBy, rotateVec, surfaceFrame,
   type NearBody, type Quat, type Vec3,
 } from './cameraModes';
+import { fieldOwnsKey } from '../ui/keys';
 
 /**
  * - `locked`: orbits a body, which is the floating origin (as the M2 orbit camera).
@@ -62,7 +63,6 @@ const MOVE_CODES: Readonly<Record<string, string>> = {
   KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', KeyR: 'r', KeyF: 'f', KeyQ: 'q', KeyE: 'e',
   ArrowUp: 'arrowup', ArrowDown: 'arrowdown', ArrowLeft: 'arrowleft', ArrowRight: 'arrowright',
 };
-const FORM_FIELDS = 'input, textarea, select, [contenteditable="true"]';
 
 interface Flight {
   /** The look point at the start (world m); it blends onto the target body. */
@@ -613,7 +613,8 @@ export class CameraController {
     }
     if (e.ctrlKey || e.altKey || e.defaultPrevented) return;
     const target = typeof Element !== 'undefined' && e.target instanceof Element ? e.target : null;
-    if (target?.closest(FORM_FIELDS)) return;
+    // A text field keeps every key; a focused slider only its arrows (WASD still move the camera).
+    if (fieldOwnsKey(target, e.key)) return;
     const key = MOVE_CODES[e.code];
     if (!key) return;
     // Arrows would scroll the page (or move a focused slider); the camera takes them.

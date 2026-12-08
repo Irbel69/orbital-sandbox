@@ -104,6 +104,15 @@ describe('smallGalaxyScenario', () => {
     expect(drift).toBeLessThan(0.01);
     expect(drift).toBeLessThan(MAX_DRIFT);
   }, 30_000);
+
+  it('conserves energy tightly in the old, gentle configuration (1 M☉ points, a 1e6 M☉ core)', () => {
+    // Far from the stability limit (ω·dt ≈ 0.02 in the core), so any drift here is an integrator regression.
+    const sc = smallGalaxyScenario(1, GALAXY.stars, M_SUN, 1e6 * M_SUN);
+    const sim = simulate(sc);
+    const e0 = totalEnergy(sim.state, sc.softening);
+    for (let k = 0; k < 20; k++) sim.step();
+    expect(Math.abs((totalEnergy(sim.state, sc.softening) - e0) / e0)).toBeLessThan(MAX_DRIFT_GENTLE);
+  }, 30_000);
 });
 
 const MEAN_R = (2 - 26 * Math.exp(-4)) / (1 - 5 * Math.exp(-4));
@@ -114,3 +123,6 @@ const MAX_REL_MOMENTUM = 1e-13;
 // (seeds 2, 3, 7, 8). The plan's 1% is far looser; 5e-4 is 3.4× the worst seed. It stays bounded: over 2000
 // steps (200 Myr) at most 6.3e-4 for these seeds.
 const MAX_DRIFT = 5e-4;
+// The same 20 steps with 1 M☉ points around a 1e6 M☉ core: 1.42e-14 (seed 1), 5.45e-14, 7.25e-14,
+// 2.54e-12, 1.10e-13 (seeds 2, 3, 7, 8). 1e-10 is 39× the worst seed (7000× seed 1, the one tested).
+const MAX_DRIFT_GENTLE = 1e-10;

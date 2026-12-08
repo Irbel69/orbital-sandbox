@@ -165,8 +165,9 @@ function fail(err: unknown): void {
   scope.postMessage({ type: 'error', message });
 }
 
+/** The rewind entries up to the current time (an undo can go back past some, which a redo brings back). */
 function postRewindList(): void {
-  scope.postMessage({ type: 'rewindList', entries: rewind.list() });
+  scope.postMessage({ type: 'rewindList', entries: rewind.list(runner?.sim.time) });
 }
 
 /** The info of every body that exists now (for `restored`). */
@@ -182,7 +183,8 @@ function liveInfos(s: BodyState): BodyInfo[] {
 /**
  * Starts a new simulation with the settings of `base` (dt, softening, collisions), `bodies` and the clock at
  * `time`, and posts `loaded` and the (one-entry) rewind list. The focus is the first body named
- * `view.focus` (names need not be unique), else the base scenario's focus, else the first body.
+ * `view.focus` (names need not be unique), else the base scenario's focus, else the first body; point
+ * bodies are never the focus (the view has no visual for them), unless there is nothing else.
  */
 function start(base: Scenario, bodies: StartBody[], time: number, view: SceneView): void {
   const sim = new Simulation({ dt: base.dt, softening: base.softening, collisions: base.collisions });
@@ -211,8 +213,9 @@ function start(base: Scenario, bodies: StartBody[], time: number, view: SceneVie
   undo.clear();
   infos.clear();
   for (const b of added) infos.set(b.id, b);
-  const focus = added.find((b) => b.name === view.focus)
-    ?? added.find((b) => b.name === base.initialView.focus) ?? added[0];
+  const focusable = added.filter((b) => !b.point);
+  const focus = focusable.find((b) => b.name === view.focus)
+    ?? focusable.find((b) => b.name === base.initialView.focus) ?? focusable[0] ?? added[0];
   scope.postMessage({
     type: 'loaded', scenario: base.id, bodies: added, initialFocusId: focus.id,
     initialDistance: view.distance ?? base.initialView.distance,
@@ -314,6 +317,7 @@ function handle(msg: ToWorker): void {
         publisher.invalidate();
       }
       scope.postMessage({ type: 'restored', action: msg.type, bodies });
+      if (done) postRewindList();
       break;
     }
     case 'addBody': {

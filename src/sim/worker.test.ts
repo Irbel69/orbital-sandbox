@@ -530,6 +530,59 @@ describe('worker commands', () => {
     expect(ofType(take(), 'frame')[0].frame.time).toBe(timeBefore);
   });
 
+  it('after an undo or redo, reposts the rewind list without the entries later than the restored time', async () => {
+    const { send, take } = await startWorker();
+    send({ type: 'load', scenario: 'solar-system' });
+    const loaded = ofType(take(), 'loaded')[0];
+    vi.advanceTimersByTime(1550);
+    send({ type: 'removeBody', id: loaded.bodies.find((b) => b.name === 'Jupiter')!.id });
+    vi.advanceTimersByTime(1500);
+    send({ type: 'setPaused', paused: true });
+    vi.advanceTimersByTime(20);
+    const before = take();
+    const full = ofType(before, 'rewindList').at(-1)!.entries;
+    expect(full).toHaveLength(4);
+    const timeBefore = ofType(before, 'frame').at(-1)!.frame.time;
+
+    // Undo goes back to the moment of the delete, between the second and the third entry.
+    send({ type: 'undo' });
+    const undone = take();
+    vi.advanceTimersByTime(20);
+    const t = ofType(take(), 'frame')[0].frame.time;
+    expect(t).toBeGreaterThan(full[1].time);
+    expect(t).toBeLessThan(full[2].time);
+    expect(ofType(undone, 'rewindList')[0].entries).toEqual(full.slice(0, 2));
+
+    // Redo returns to the later time: every entry is in the past again.
+    send({ type: 'redo' });
+    expect(ofType(take(), 'rewindList')[0].entries).toEqual(full);
+    vi.advanceTimersByTime(20);
+    expect(ofType(take(), 'frame')[0].frame.time).toBe(timeBefore);
+
+    // Nothing to undo or redo: no list.
+    send({ type: 'redo' });
+    expect(ofType(take(), 'rewindList')).toHaveLength(0);
+  });
+
+  it('focuses view.focus only on a body that is not a point', async () => {
+    const { send, take } = await startWorker();
+    send({ type: 'setPaused', paused: true });
+    send({ type: 'load', scenario: 'earth-moon' });
+    take();
+    send({ type: 'requestDoc', requestId: 1, view: { focus: 'Moon' } });
+    const doc = ofType(take(), 'doc')[0].doc!;
+    // A point body named Moon comes first; the focus is the real Moon after it.
+    const pointMoon = { ...doc.bodies[1], point: true, p: [-4e8, 0, 0] as [number, number, number] };
+    send({ type: 'loadDoc', doc: { ...doc, bodies: [doc.bodies[0], pointMoon, doc.bodies[1]] } });
+    const loaded = ofType(take(), 'loaded')[0];
+    expect(loaded.initialFocusId).toBe(loaded.bodies[2].id);
+
+    // Only point bodies by that name: the base scenario's focus (Earth).
+    send({ type: 'loadDoc', doc: { ...doc, bodies: [doc.bodies[0], pointMoon] } });
+    const again = ofType(take(), 'loaded')[0];
+    expect(again.initialFocusId).toBe(again.bodies[0].id);
+  });
+
   it('serializes the scene (requestDoc) and loads it back (loadDoc)', async () => {
     const { send, take } = await startWorker();
     send({ type: 'setPaused', paused: true });
