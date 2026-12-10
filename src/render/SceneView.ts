@@ -21,7 +21,8 @@ import {
 import { fallbackFocus } from './focus';
 import { labelOffsetPx } from './labels';
 import {
-  MergeClock, approachDirection, ghostEndRadius, ghostRadius, mergeDurationMs, mergeOffset, mergeProgress, tweenRadius,
+  MergeClock, SINK_FLASH_ALPHA, SINK_FLASH_SIZE, ghostEndRadius, ghostRadius, mergeDurationMs, mergeOffset, mergeProgress,
+  sinkStart, tweenRadius,
 } from './mergeAnimation';
 import { Overlays, type OrbitsMode } from './overlayObjects';
 import { hoverRing, pickBody, type PickCandidate } from './picking';
@@ -158,16 +159,15 @@ interface Flash {
 
 /**
  * A merge's sink-in (`mergeAnimation.ts`): the absorbed body's own visual (kept for undo anyway, so nothing is
- * created or disposed) drawn relative to the survivor, moving from its last drawn offset into the centre.
+ * created or disposed) drawn relative to the survivor, sinking from contact into the centre.
  */
 interface MergeGhost {
   survivorId: number;
   /** Merge clock (ms) at the start. */
   start: number;
   duration: number;
-  /** Offset from the survivor's centre (m) when it was last drawn, and the unit approach direction. */
+  /** Offset from the survivor's centre (m) where the sink starts (`sinkStart`). */
   offset: Vec3;
-  dir: Vec3;
   radius: number;
   endRadius: number;
   /** Set once the absorbed body has left the frames: if it comes back (undo), the ghost ends. */
@@ -248,8 +248,6 @@ export class SceneView {
   private readonly radiusTweens = new Map<number, RadiusTween>();
   private readonly mergeClock = new MergeClock();
   private readonly ghostOffset: Vec3 = [0, 0, 0];
-  /** The frame rendered before `lastFrame`: the absorbed body's approach direction. */
-  private prevFrame: RenderFrame | null = null;
   /** The path of a body being placed (cyan). */
   private readonly prediction: DashedPath;
   /** The selected body's predicted path (O on, yellow). */
@@ -739,7 +737,6 @@ export class SceneView {
     for (let i = 0; i < frame.count; i++) index.set(frame.ids[i], i);
     const p = frame.positions;
     // From here on, the camera and the placement read this frame's positions.
-    if (frame !== this.lastFrame) this.prevFrame = this.lastFrame;
     this.lastFrame = frame;
     const mergeNow = this.mergeClock.advance(now, frame.time);
 
@@ -1047,6 +1044,9 @@ export class SceneView {
       }
       const group = this.index.has(f.survivorId) ? this.visuals.get(f.survivorId)?.group : undefined;
       const pos = f.sprite.position;
+      // While the survivor's sink-in plays, the flash is small, dim and at the contact rim (not pulled out in
+      // front), so the sinking body stays visible.
+      const sinking = this.radiusTweens.has(f.survivorId);
       if (group?.visible) {
         const r = group.scale.x;
         pos.set(group.position.x + f.normal[0] * r, group.position.y + f.normal[1] * r, group.position.z + f.normal[2] * r);
@@ -1055,13 +1055,13 @@ export class SceneView {
         // glow around the limb shows, as if from behind.
         const toCamera = this.flashOffset.subVectors(this.camera.position, pos);
         const d = toCamera.length();
-        if (d > 0) pos.addScaledVector(toCamera, Math.min(r, 0.5 * d) / d);
+        if (d > 0 && !sinking) pos.addScaledVector(toCamera, Math.min(r, 0.5 * d) / d);
       } else {
         pos.set(f.site[0] - origin[0], f.site[1] - origin[1], f.site[2] - origin[2]);
       }
-      const size = f.sizePx * flashGrowth(age) * worldPerPixel(pos.distanceTo(this.camera.position), fovY, heightPx);
+      const size = (sinking ? SINK_FLASH_SIZE : 1) * f.sizePx * flashGrowth(age) * worldPerPixel(pos.distanceTo(this.camera.position), fovY, heightPx);
       f.sprite.scale.set(size, size, 1);
-      f.sprite.material.opacity = flashAlpha(age);
+      f.sprite.material.opacity = (sinking ? SINK_FLASH_ALPHA : 1) * flashAlpha(age);
       f.sprite.visible = true;
     }
   }
@@ -1116,30 +1116,13 @@ export class SceneView {
       this.radiusTweens.set(ev.survivorId, { from, start: now, duration });
     }
     if (!this.visuals.has(ev.absorbedId) || this.mergeGhosts.has(ev.absorbedId)) return;
-    let offset: Vec3;
-    if (ai !== undefined) {
-      offset = [f.positions[3 * ai] - sx, f.positions[3 * ai + 1] - sy, f.positions[3 * ai + 2] - sz];
-    } else {
-      const d = rs + ra; // not drawn last frame: start at contact along the impact normal
-      offset = [ev.nx * d, ev.ny * d, ev.nz * d];
-    }
-    // The approach direction from the last two drawn frames (relative to the survivor in each).
-    let prev: Vec3 | null = null;
-    const pf = this.prevFrame;
-    if (pf && ai !== undefined) {
-      let pa = -1;
-      let ps = -1;
-      for (let k = 0; k < pf.count; k++) {
-        if (pf.ids[k] === ev.absorbedId) pa = k;
-        else if (pf.ids[k] === ev.survivorId) ps = k;
-      }
-      if (pa >= 0 && ps >= 0) {
-        const q = pf.positions;
-        prev = [q[3 * pa] - q[3 * ps], q[3 * pa + 1] - q[3 * ps + 1], q[3 * pa + 2] - q[3 * ps + 2]];
-      }
-    }
+    const contact = rs + ra;
+    // Last drawn offset, brought in to contact; not drawn last frame: at contact along the impact normal.
+    const drawn: Vec3 = ai !== undefined
+      ? [f.positions[3 * ai] - sx, f.positions[3 * ai + 1] - sy, f.positions[3 * ai + 2] - sz]
+      : [ev.nx * contact, ev.ny * contact, ev.nz * contact];
     this.mergeGhosts.set(ev.absorbedId, {
-      survivorId: ev.survivorId, start: now, duration, offset, dir: approachDirection([0, 0, 0], offset, prev),
+      survivorId: ev.survivorId, start: now, duration, offset: sinkStart(drawn, drawn, contact),
       radius: ra, endRadius: ghostEndRadius(ra, rs), gone: false,
     });
   }
@@ -1165,7 +1148,7 @@ export class SceneView {
         this.mergeGhosts.delete(id);
         continue;
       }
-      const o = mergeOffset(this.ghostOffset, g.offset, g.dir, t);
+      const o = mergeOffset(this.ghostOffset, g.offset, t);
       const group = visual.group;
       group.position.set(survivor.group.position.x + o[0], survivor.group.position.y + o[1], survivor.group.position.z + o[2]);
       const r = ghostRadius(g.radius, g.endRadius, t);
@@ -1374,7 +1357,6 @@ export class SceneView {
 
   private clearBodies(): void {
     this.clearMerges();
-    this.prevFrame = null;
     // A CSS2DObject takes its element out of the overlay when it is removed from its parent.
     for (const label of this.labels.values()) label.object.removeFromParent();
     this.labels.clear();

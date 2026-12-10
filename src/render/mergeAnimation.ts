@@ -1,25 +1,28 @@
 /**
  * The "sink-in" look of a merge (pure math, no Three.js). The physics merges two bodies the instant their
- * radii touch; the view keeps the absorbed body's visual as a ghost that moves from where it was last drawn
- * (relative to the survivor) into the survivor's centre, while the survivor's drawn radius grows from its old
- * radius to the merged one. Purely decorative: positions and radii in the simulation are untouched.
+ * radii touch; the view keeps the absorbed body's visual as a ghost that sinks from contact into the
+ * survivor's centre, while the survivor's drawn radius grows from its old radius to the merged one. Purely
+ * decorative: positions and radii in the simulation are untouched.
  */
 
 /** Shortest and longest sink-in (ms of the merge clock, see `MergeClock`). */
-export const MERGE_MIN_MS = 800;
-export const MERGE_MAX_MS = 1500;
-/** The Bezier control point lies this many start distances ahead along the approach direction. */
-const APPROACH_REACH = 0.5;
-/** The ghost shrinks over the last part of the animation, from this progress on. */
-const SHRINK_FROM = 0.5;
+export const MERGE_MIN_MS = 1200;
+export const MERGE_MAX_MS = 3500;
+/** The sink speeds up from rest over this first part of the animation, then moves inward at a steady speed. */
+const RAMP = 0.3;
+/** The ghost keeps its full size until this progress (it is already well inside by then), then shrinks. */
+const SHRINK_FROM = 0.85;
 /** At the end the ghost's radius is at most this fraction of the survivor's (pre-merge) radius: inside it. */
 export const GHOST_END_FRACTION = 0.5;
+/** While a survivor's sink-in plays, its impact flashes are this much smaller and dimmer, at the contact rim. */
+export const SINK_FLASH_SIZE = 0.4;
+export const SINK_FLASH_ALPHA = 0.45;
 
 type Vec3 = [number, number, number];
 
 /**
- * Duration (ms) of a sink-in: longer when the absorbed body is large next to the survivor (a planet into a
- * planet), short for a pebble into a planet. Clamped to [MERGE_MIN_MS, MERGE_MAX_MS].
+ * Duration (ms) of a sink-in: longer when the absorbed body is large next to the survivor (Mars into Earth,
+ * ratio 0.53: about 2.4 s), short for a pebble into a planet. Clamped to [MERGE_MIN_MS, MERGE_MAX_MS].
  */
 export function mergeDurationMs(absorbedRadius: number, survivorRadius: number): number {
   const ratio = survivorRadius > 0 ? absorbedRadius / survivorRadius : 1;
@@ -33,52 +36,37 @@ export function mergeProgress(elapsedMs: number, durationMs: number): number {
   return Math.min(1, Math.max(0, elapsedMs / durationMs));
 }
 
-/** Ease-out cubic: starts at full speed (the body keeps moving), slows into the centre. */
+/**
+ * Fraction of the way in at progress `t`: starts at rest (the on-screen approach speed, huge at high warp, is
+ * not carried over), accelerates evenly over the first RAMP, then sinks at a steady speed to the centre. Most
+ * of the time is spent with the ghost part in, part out.
+ */
 export function mergeEase(t: number): number {
   const c = Math.min(1, Math.max(0, t));
-  return 1 - (1 - c) ** 3;
+  const v = 1 / (1 - RAMP / 2); // the steady speed, so that the curve ends at exactly 1
+  return c < RAMP ? (v * c * c) / (2 * RAMP) : v * (RAMP / 2 + (c - RAMP));
 }
 
 /**
- * The ghost's offset from the survivor's centre at progress `t`, written into `out`: a quadratic Bezier from
- * `start` (the last drawn offset) to the centre, its control point `APPROACH_REACH`·|start| ahead along `dir`
- * (the unit approach direction), so the motion leaves along the approach instead of turning at once.
+ * Where the sink starts, written into `out`: the last drawn offset from the survivor's centre, brought in to
+ * the contact distance `contact` (sum of the radii) if it is farther. The display runs a frame behind the
+ * simulation, so at high warp the body was last drawn well short of the contact the physics merged at.
  */
-export function mergeOffset(out: Vec3, start: readonly number[], dir: readonly number[], t: number): Vec3 {
-  const u = mergeEase(t);
-  const reach = APPROACH_REACH * Math.hypot(start[0], start[1], start[2]);
-  // B(u) = (1-u)² P0 + 2u(1-u) C + u² · 0
-  const a = (1 - u) * (1 - u);
-  const b = 2 * u * (1 - u);
-  for (let k = 0; k < 3; k++) out[k] = a * start[k] + b * (start[k] + reach * dir[k]);
+export function sinkStart(out: Vec3, drawn: readonly number[], contact: number): Vec3 {
+  const d = Math.hypot(drawn[0], drawn[1], drawn[2]);
+  const k = d > contact && d > 0 ? contact / d : 1;
+  out[0] = drawn[0] * k;
+  out[1] = drawn[1] * k;
+  out[2] = drawn[2] * k;
   return out;
 }
 
-/**
- * Unit approach direction from the absorbed body's last two drawn offsets (`prev` → `curr`); when it did not
- * move (paused, or only one frame), straight in towards the centre. Written into `out`.
- */
-export function approachDirection(out: Vec3, curr: readonly number[], prev: readonly number[] | null): Vec3 {
-  if (prev) {
-    const dx = curr[0] - prev[0];
-    const dy = curr[1] - prev[1];
-    const dz = curr[2] - prev[2];
-    const d = Math.hypot(dx, dy, dz);
-    if (d > 0 && Number.isFinite(d)) {
-      out[0] = dx / d;
-      out[1] = dy / d;
-      out[2] = dz / d;
-      return out;
-    }
-  }
-  const r = Math.hypot(curr[0], curr[1], curr[2]);
-  if (r > 0) {
-    out[0] = -curr[0] / r;
-    out[1] = -curr[1] / r;
-    out[2] = -curr[2] / r;
-  } else {
-    out[0] = out[1] = out[2] = 0;
-  }
+/** The ghost's offset from the survivor's centre at progress `t`, written into `out`: straight in from `start`. */
+export function mergeOffset(out: Vec3, start: readonly number[], t: number): Vec3 {
+  const k = 1 - mergeEase(t);
+  out[0] = start[0] * k;
+  out[1] = start[1] * k;
+  out[2] = start[2] * k;
   return out;
 }
 
