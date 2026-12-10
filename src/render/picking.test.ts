@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { MIN_PICK_RADIUS_PX, pickBody, type PickCandidate } from './picking';
+import {
+  HOVER_RING_FADE_END, HOVER_RING_FADE_START, HOVER_RING_GAP_PX, HOVER_RING_MIN_PX, MIN_PICK_RADIUS_PX, hoverRing, pickBody,
+  type PickCandidate,
+} from './picking';
 
 const c = (id: number, sx: number, sy: number, radiusPx = 3, depth = 1): PickCandidate => ({ id, sx, sy, radiusPx, depth });
 
@@ -57,5 +60,19 @@ describe('pickBody', () => {
       const moonFront = c(2, 110, 100, 3, 0.3);
       expect(pickBody([planet, moonFront], 101, 100)).toBe(1);
     });
+  });
+});
+
+describe('hoverRing', () => {
+  it('sits just outside the disc, with a minimum size', () => {
+    expect(hoverRing(3, 800).radius).toBe(HOVER_RING_MIN_PX);
+    expect(hoverRing(50, 800)).toEqual({ radius: 50 + HOVER_RING_GAP_PX, opacity: 1 });
+  });
+
+  it('fades out when the body fills the view', () => {
+    expect(hoverRing(HOVER_RING_FADE_START * 800, 800).opacity).toBe(1);
+    expect(hoverRing(((HOVER_RING_FADE_START + HOVER_RING_FADE_END) / 2) * 800, 800).opacity).toBeCloseTo(0.5, 12);
+    expect(hoverRing(HOVER_RING_FADE_END * 800, 800).opacity).toBe(0);
+    expect(hoverRing(2000, 800).opacity).toBe(0);
   });
 });

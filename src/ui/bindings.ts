@@ -3,7 +3,9 @@ export const BINDINGS: readonly { group: string; items: readonly [keys: string, 
   {
     group: 'Mouse',
     items: [
+      ['Hover a body', 'Ring, name and brighter trail'],
       ['Click a body', 'Select it (opens the inspector)'],
+      ['Click the selected body', 'Fly there and lock the camera on it'],
       ['Click empty space', 'Deselect'],
       ['Double-click a body', 'Lock the camera on it (fly there, then follow)'],
       ['Left or right drag', 'Locked: orbit the body · free or landed: look around'],
@@ -15,6 +17,7 @@ export const BINDINGS: readonly { group: string; items: readonly [keys: string, 
     group: 'Touch',
     items: [
       ['Tap a body', 'Select it (opens the inspector)'],
+      ['Tap the selected body', 'Fly there and lock the camera on it'],
       ['Double-tap a body', 'Lock the camera on it'],
       ['Drag', 'Orbit the locked body, or look around'],
       ['Pinch', 'Zoom'],

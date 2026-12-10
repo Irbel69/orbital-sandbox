@@ -22,7 +22,7 @@ import {
 import { fallbackFocus } from './focus';
 import { labelOffsetPx } from './labels';
 import { Overlays, type OrbitsMode } from './overlayObjects';
-import { pickBody, type PickCandidate } from './picking';
+import { hoverRing, pickBody, type PickCandidate } from './picking';
 import { skyRotation } from './sky';
 import { TextureCache } from './textures';
 import { TrailLine } from './trailLine';
@@ -205,6 +205,22 @@ export class SceneView {
    * `setBodies`, which only clears it.
    */
   onFocusChange: ((id: number, auto: boolean) => void) | null = null;
+  /** The body under the mouse (screen-space picking, or its label), or null. */
+  private hoverId: number | null = null;
+  /** The mouse over the canvas (client px), null when it is elsewhere or a touch. */
+  private hoverPointer: { x: number; y: number } | null = null;
+  /** A mouse button is down on the canvas (a drag): no hover. */
+  private pointerDown = false;
+  /** The label the mouse is over (labels sit above the canvas). */
+  private labelHoverId: number | null = null;
+  /** The selected body (for the fly-to cursor). */
+  private selected: number | null = null;
+  /** The ring drawn around the hovered body, in the label layer. */
+  private readonly hoverRingEl: HTMLDivElement;
+  /** The canvas cursor last written (inline style), so an unchanged one costs no style write. */
+  private cursor = '';
+  /** The bodies projected this frame (labels and hover). */
+  private projected: Projected[] = [];
   /** A body clicked (canvas or label): `double` for a double click. */
   onBodyClick: ((id: number, double: boolean) => void) | null = null;
   /** A single click on the canvas that hit no body. */
@@ -283,6 +299,15 @@ export class SceneView {
     // Overlay above the canvas. Its root lets the pointer through (styles.css); only the labels catch it.
     this.labelRenderer.domElement.className = 'label-layer';
     canvas.after(this.labelRenderer.domElement);
+    this.hoverRingEl = document.createElement('div');
+    this.hoverRingEl.className = 'hover-ring';
+    this.hoverRingEl.hidden = true;
+    this.labelRenderer.domElement.appendChild(this.hoverRingEl);
+    canvas.addEventListener('pointermove', this.onHoverMove);
+    canvas.addEventListener('pointerdown', this.onHoverDown);
+    canvas.addEventListener('pointerup', this.onHoverUp);
+    canvas.addEventListener('pointercancel', this.onHoverUp);
+    canvas.addEventListener('pointerleave', this.onHoverLeave);
     this.controller = new CameraController(canvas, {
       onClick: (x, y) => this.pick(x, y, false),
       onDoubleClick: (x, y) => this.pick(x, y, true),
@@ -445,6 +470,7 @@ export class SceneView {
   /** The selected body (the inspector's): its orbit in 'selected' mode. */
   set selectedId(id: number | null) {
     this.overlays.selectedId = id;
+    this.selected = id;
   }
 
   /** The worker's latest `orbits` message. */
@@ -653,6 +679,10 @@ export class SceneView {
       sunDir.subVectors(this.light.position, visual.group.position).transformDirection(this.camera.matrixWorldInverse);
       visual.update(frame.time, sunDir);
     }
+    const width = this.canvas.clientWidth || 1;
+    const height = this.canvas.clientHeight || 1;
+    this.projected = this.projectBodies(width, height);
+    this.updateHover(width, height);
     this.updateTrails(frame, origin);
     this.updateDebris(frame, origin);
     this.updatePoints(frame, origin);
@@ -669,7 +699,7 @@ export class SceneView {
       this.screenshotDone = null;
       done(this.canvas.toDataURL('image/png'));
     }
-    this.updateLabels();
+    this.updateLabels(width, height);
     this.labelRenderer.render(this.scene, this.camera);
   }
 
@@ -694,6 +724,12 @@ export class SceneView {
     this.onTrailConfig = null;
     this.onTexturesPending = null;
     this.resizeObserver.disconnect();
+    this.canvas.removeEventListener('pointermove', this.onHoverMove);
+    this.canvas.removeEventListener('pointerdown', this.onHoverDown);
+    this.canvas.removeEventListener('pointerup', this.onHoverUp);
+    this.canvas.removeEventListener('pointercancel', this.onHoverUp);
+    this.canvas.removeEventListener('pointerleave', this.onHoverLeave);
+    this.canvas.style.cursor = '';
     this.dprQuery?.removeEventListener('change', this.onPixelRatioChange);
     this.dprQuery = null;
     this.controller.dispose();
@@ -811,6 +847,7 @@ export class SceneView {
       live[0] = p[3 * bi] - ref[0];
       live[1] = p[3 * bi + 1] - ref[1];
       live[2] = p[3 * bi + 2] - ref[2];
+      trail.highlight = id === this.hoverId;
       trail.update(live, ref, origin);
     }
   }
@@ -960,6 +997,12 @@ export class SceneView {
       e.stopPropagation();
       this.onBodyClick?.(info.id, false);
     });
+    text.addEventListener('pointerenter', (e) => {
+      if (e.pointerType !== 'touch') this.labelHoverId = info.id;
+    });
+    text.addEventListener('pointerleave', () => {
+      if (this.labelHoverId === info.id) this.labelHoverId = null;
+    });
     text.addEventListener('dblclick', (e) => {
       e.stopPropagation();
       this.onBodyClick?.(info.id, true);
@@ -977,14 +1020,75 @@ export class SceneView {
   }
 
   /**
-   * Declutters the labels of the bodies in front of the camera (larger radius wins, the focused body always)
-   * and moves each kept label just outside its body's drawn disc.
+   * The hovered body (the mouse over a body or its label; not a touch, not while a button is down or while
+   * placing), its ring, and the canvas cursor: `zoom-in` over the selected body (a click flies there and
+   * locks), `pointer` over another body.
    */
-  private updateLabels(): void {
-    if (!this.labelsOn) return;
-    const width = this.canvas.clientWidth || 1;
-    const height = this.canvas.clientHeight || 1;
-    const projected = this.projectBodies(width, height);
+  private updateHover(width: number, height: number): void {
+    const p = this.hoverPointer;
+    let id: number | null = null;
+    if (this.controller.pointerGestures && !this.pointerDown) {
+      if (this.labelHoverId !== null && this.index.has(this.labelHoverId)) id = this.labelHoverId;
+      else if (p) {
+        const rect = this.canvas.getBoundingClientRect();
+        id = pickBody(this.projected, p.x - rect.left, p.y - rect.top);
+      }
+    }
+    this.hoverId = id;
+    const hit = id === null ? undefined : this.projected.find((q) => q.id === id);
+    const ring = this.hoverRingEl;
+    if (hit) {
+      const { radius, opacity } = hoverRing(hit.radiusPx, Math.min(width, height));
+      ring.style.width = ring.style.height = `${(2 * radius).toFixed(1)}px`;
+      ring.style.transform = `translate(${(hit.sx - radius).toFixed(1)}px, ${(hit.sy - radius).toFixed(1)}px)`;
+      ring.style.opacity = opacity.toFixed(2);
+      ring.hidden = opacity === 0;
+    } else {
+      ring.hidden = true;
+    }
+    const flyTo = id !== null && id === this.selected && !(id === this.focusId && this.controller.mode === 'locked');
+    const cursor = !this.controller.pointerGestures || id === null ? '' : flyTo ? 'zoom-in' : 'pointer';
+    if (cursor !== this.cursor) {
+      this.canvas.style.cursor = cursor;
+      this.cursor = cursor;
+    }
+  }
+
+  private readonly onHoverMove = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch') {
+      this.hoverPointer = null;
+      return;
+    }
+    this.pointerDown = e.buttons !== 0;
+    this.hoverPointer = { x: e.clientX, y: e.clientY };
+  };
+
+  private readonly onHoverDown = (): void => {
+    this.pointerDown = true;
+  };
+
+  private readonly onHoverUp = (): void => {
+    this.pointerDown = false;
+  };
+
+  private readonly onHoverLeave = (): void => {
+    this.hoverPointer = null;
+  };
+
+  /**
+   * Declutters the labels of the bodies in front of the camera (larger radius wins, the focused and the
+   * hovered body always) and moves each kept label just outside its body's drawn disc. With labels off, only
+   * the hovered body's label shows.
+   */
+  private updateLabels(width: number, height: number): void {
+    const projected = this.projected;
+    if (!this.labelsOn) {
+      for (const l of this.labels.values()) l.object.visible = false;
+      const hit = this.hoverId === null ? undefined : projected.find((q) => q.id === this.hoverId);
+      const label = hit ? this.labels.get(hit.id) : undefined;
+      if (hit && label) this.placeLabel(label, hit, LABEL_MAX_OFFSET * Math.min(width, height));
+      return;
+    }
     const maxOffset = LABEL_MAX_OFFSET * Math.min(width, height);
     const candidates: LabelCandidate[] = [];
     for (const p of projected) {
@@ -1003,7 +1107,7 @@ export class SceneView {
         y: p.sy - d,
         width: label.width,
         height: label.height,
-        priority: p.id === this.focusId ? Infinity : (this.infos.get(p.id)?.radius ?? 0),
+        priority: p.id === this.focusId || p.id === this.hoverId ? Infinity : (this.infos.get(p.id)?.radius ?? 0),
       });
     }
     const kept = declutter(candidates, LABEL_MIN_DIST_PX, LABEL_BOX_GAP_PX);
@@ -1011,13 +1115,18 @@ export class SceneView {
     for (const p of projected) {
       const label = this.labels.get(p.id);
       if (!label || !kept.has(p.id)) continue;
-      label.object.visible = true;
-      const d = labelOffsetPx(p.radiusPx, maxOffset);
-      const transform = `translate(${d.toFixed(1)}px, ${(-d).toFixed(1)}px)`;
-      if (transform !== label.transform) {
-        label.text.style.transform = transform;
-        label.transform = transform;
-      }
+      this.placeLabel(label, p, maxOffset);
+    }
+  }
+
+  /** Shows a label just outside its body's drawn disc. */
+  private placeLabel(label: Label, p: Projected, maxOffset: number): void {
+    label.object.visible = true;
+    const d = labelOffsetPx(p.radiusPx, maxOffset);
+    const transform = `translate(${d.toFixed(1)}px, ${(-d).toFixed(1)}px)`;
+    if (transform !== label.transform) {
+      label.text.style.transform = transform;
+      label.transform = transform;
     }
   }
 

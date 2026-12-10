@@ -135,6 +135,9 @@ canvas.viewport:focus { outline: none; }
   font: 12px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.03em;
   text-shadow: 0 0 3px #000, 0 0 6px #000, 0 1px 2px #000; }
 .body-label:hover { color: #fff; text-decoration: underline; }
+/* Around the body under the mouse (SceneView sets its size, position and opacity). */
+.hover-ring { position: absolute; left: 0; top: 0; box-sizing: border-box; border: 1.5px solid rgba(223, 230, 243, 0.85);
+  border-radius: 50%; pointer-events: none; }
 
 /* Narrow screens (keep in sync with NARROW_QUERY in src/ui/layout.ts): the panels start collapsed (BodyTree,
    Inspector), the title row takes the whole width, the toggles scroll sideways in one row next to the actions,

@@ -131,11 +131,13 @@ export function App() {
     view.onFocusChange = (id, auto) => {
       if (!disposed) store.getState().locked(id, auto);
     };
-    // A click selects (the inspector) without moving the camera; a double click locks the camera on it.
+    // A click selects (the inspector) without moving the camera; a click on the selected body, or a double
+    // click, flies there and locks the camera on it (as Universe Sandbox).
     view.onBodyClick = (id, double) => {
       if (disposed) return;
-      if (double) store.getState().lock(id);
-      else store.getState().select(id);
+      const s = store.getState();
+      if (double || id === s.selectedId) s.lock(id);
+      else s.select(id);
     };
     // A click on empty space deselects.
     view.onEmptyClick = () => {

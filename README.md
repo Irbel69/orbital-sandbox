@@ -50,7 +50,9 @@ The bindings follow the modern Universe Sandbox. Press **F1** or **?** in the ap
 
 | Input | Action |
 |---|---|
+| Hover a body | Ring around it, its name and a brighter trail |
 | Click a body | Select it (opens the inspector) |
+| Click the selected body | Fly there and lock the camera on it |
 | Click empty space | Deselect |
 | Double-click a body | Lock the camera on it: fly there, then follow |
 | Left or right drag | Locked: orbit the body. Free or landed: look around |

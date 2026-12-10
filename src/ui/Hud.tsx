@@ -68,7 +68,7 @@ export function KeyHint() {
   if (placing) return null;
   return (
     <div className="hud-hint key-hint">
-      click select · double-click lock · drag orbit · scroll zoom · WASD RF fly · C land · 1–6 new body ·
+      click select · click again fly to · drag orbit · scroll zoom · WASD RF fly · C land · 1–6 new body ·
       Del delete · Ctrl+Z undo · B rewind · Tab hide UI · F1 help
     </div>
   );
