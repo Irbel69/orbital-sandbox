@@ -173,7 +173,7 @@ describe('worker commands', () => {
     send({ type: 'undo' });
     send({ type: 'redo' });
     const restored = ofType(take(), 'restored').at(-1)!.bodies!;
-    expect(restored.find((i) => i.name === 'Tool bag 1')).toMatchObject({ style: 'Spacecraft', color: '#e6e6e0' });
+    expect(restored.find((i) => i.name === 'Tool bag 1')).toMatchObject({ style: 'ToolBag', color: '#e6e6e0' });
   });
 
   it('predicts a trajectory, echoing the request id and the resolved velocity, and reports an impact', async () => {

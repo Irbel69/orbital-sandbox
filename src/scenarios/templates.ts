@@ -66,8 +66,8 @@ const fromGM = (category: TemplateCategory, name: string, description: string, g
   name, category, description, mass: gm / G, radius, color, ...(style ? { style } : {}),
 });
 
-const craft = (name: string, description: string, mass: number, radius: number, color: string): Data => ({
-  name, category: 'spacecraft', description, mass, radius, color, style: 'Spacecraft',
+const craft = (name: string, description: string, mass: number, radius: number, color: string, style: string): Data => ({
+  name, category: 'spacecraft', description, mass, radius, color, style,
 });
 
 /*
@@ -84,7 +84,8 @@ const craft = (name: string, description: string, mass: number, radius: number, 
  * 2019, Barnouin et al. 2019); Halley (Giotto/Vega: Sagdeev et al. 1988, 15 × 8 × 8 km).
  * Spacecraft: NASA fact sheets (ISS 419,725 kg and 109 m across; JWST 6,161 kg, sunshield 21 × 14 m;
  * Voyager 1 722 kg, 3.7 m dish); the Roadster's ~1,350 kg and ~4 m length (Tesla); the tool bag lost on
- * STS-126 (2008), ~13.6 kg. The radius of a spacecraft is half its largest dimension.
+ * STS-126 (2008), ~13.6 kg. The radius of a spacecraft is the bounding radius of its 3D model
+ * (src/render/spacecraftModels.ts, built at these dimensions), so 'real' scale draws it at its true size.
  *
  * The rocky planet, super-Earth and other generic planets have no texture: a texture replaces the colour,
  * and Earth's or Mars's would make them copies of those planets. The copies of the Solar System planets do
@@ -153,11 +154,11 @@ const DATA: Record<TemplateId, Data> = {
     mass: 2.2e14, radius: Math.cbrt(7.5 * 4 * 4) * 1e3, color: '#7a7570',
   },
 
-  'tesla-roadster': craft('Tesla Roadster', 'Launched on Falcon Heavy in 2018, Starman at the wheel', 1350, 2, '#c8102e'),
-  iss: craft('ISS', 'International Space Station, 420 t, 109 m across', 419_725, 54.5, '#d9d4c7'),
-  jwst: craft('JWST', 'James Webb Space Telescope, sunshield 21 × 14 m', 6161, 10.6, '#e8c36a'),
-  'voyager-1': craft('Voyager 1', 'The farthest probe, launched in 1977', 722, 1.85, '#bfc4c9'),
-  'tool-bag': craft('Tool bag', 'Lost on a spacewalk in 2008; seen from the ground', 13.6, 0.25, '#e6e6e0'),
+  'tesla-roadster': craft('Tesla Roadster', 'Launched on Falcon Heavy in 2018, Starman at the wheel', 1350, 2.19, '#c8102e', 'TeslaRoadster'),
+  iss: craft('ISS', 'International Space Station, 420 t, 109 m across', 419_725, 65.7, '#d9d4c7', 'ISS'),
+  jwst: craft('JWST', 'James Webb Space Telescope, sunshield 21 × 14 m', 6161, 11.1, '#e8c36a', 'JWST'),
+  'voyager-1': craft('Voyager 1', 'The farthest probe, launched in 1977', 722, 8.6, '#bfc4c9', 'Voyager1'),
+  'tool-bag': craft('Tool bag', 'Lost on a spacewalk in 2008; seen from the ground', 13.6, 0.28, '#e6e6e0', 'ToolBag'),
 };
 
 /** Every template, in catalog order. */
