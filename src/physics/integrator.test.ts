@@ -113,6 +113,28 @@ describe('position lock', () => {
     expect(s.indexOf(sun)).toBe(0);
   });
 
+  it('conserves the energy of the others around a locked source', () => {
+    // A fixed Sun is an external static potential: the planets' energy (kinetic + every pair's potential,
+    // the locked body's kinetic term 0) is conserved by the symplectic integrator.
+    const s = new BodyState();
+    s.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: M_SUN, radius: 7e8, locked: true });
+    const vc = Math.sqrt((G * M_SUN) / AU);
+    s.add({ x: AU, y: 0, z: 0, vx: 0, vy: vc, vz: 0, mass: M_EARTH, radius: 6.4e6 });
+    // A Mars-like body on an eccentric orbit (10% above circular speed), so the two also pull on each other.
+    const r2 = 1.524 * AU, v2 = 1.1 * Math.sqrt((G * M_SUN) / r2);
+    s.add({ x: 0, y: r2, z: 0, vx: -v2, vy: 0, vz: 0, mass: 6.4e23, radius: 3.4e6 });
+    const T = 2 * Math.PI * Math.sqrt(AU ** 3 / (G * M_SUN));
+    const e0 = totalEnergy(s);
+    let worst = 0;
+    for (let k = 0; k < 4000; k++) {
+      yoshida4(s, T / 400);
+      worst = Math.max(worst, Math.abs((totalEnergy(s) - e0) / e0));
+    }
+    expect([s.x[0], s.y[0], s.vx[0], s.vy[0]]).toEqual([0, 0, 0, 0]);
+    // Measured: worst relative drift 4.7e-11 over 10 Earth orbits at T/400; 1e-9 leaves a 20x margin.
+    expect(worst).toBeLessThan(1e-9);
+  });
+
   it('setLocked zeroes the velocity, and the flag survives clone and removal of another body', () => {
     const s = new BodyState(1);
     const a = s.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 1, radius: 1 });

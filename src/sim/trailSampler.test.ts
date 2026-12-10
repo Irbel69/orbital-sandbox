@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BodyState, Kind } from '../physics/state';
 import {
-  TRAIL_MAX_GAP_STEPS, TRAIL_MIN_TURN, TRAIL_RECORD, TRAIL_TICK_CAP, TrailSampler, readTrailRecords,
+  TRAIL_CAPACITY, TRAIL_MAX_GAP_STEPS, TRAIL_MIN_TURN, TRAIL_RECORD, TRAIL_TICK_CAP, TrailSampler, readTrailRecords,
 } from './trailSampler';
 
 /** A star at the origin and a planet on a circle of radius r at angle a, moving counter-clockwise at speed v. */
@@ -154,5 +154,25 @@ describe('TrailSampler', () => {
     expect(readTrailRecords(t.take())).toHaveLength(2); // first points again
     t.configure('origin', null, 2);
     expect(t.epoch).toBe(2);
+  });
+
+  it('ties the per-tick cap to the trail capacity: one tick fills at most a quarter of the ring', () => {
+    expect(TRAIL_TICK_CAP).toBe(TRAIL_CAPACITY / 4);
+  });
+
+  it('forgets the tracks of bodies not seen during a tick, but keeps them over a tick without steps', () => {
+    const sys = system(0);
+    const t = new TrailSampler();
+    t.configure('origin', null, 1);
+    t.sample(sys.s, 0, parentsOf(sys));
+    t.endTick();
+    expect(t.trackCount).toBe(2);
+    // Paused: a tick without a step keeps every track.
+    t.endTick();
+    expect(t.trackCount).toBe(2);
+    sys.s.removeById(sys.planet);
+    t.sample(sys.s, 1, new Map([[sys.star, null]]));
+    t.endTick();
+    expect(t.trackCount).toBe(1);
   });
 });

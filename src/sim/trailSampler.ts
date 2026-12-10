@@ -13,8 +13,14 @@ export const TRAIL_RECORD = 6;
 export const TRAIL_MIN_TURN = (0.5 * Math.PI) / 180;
 /** The largest turn the threshold widens to (rad), however fast the body goes round. */
 export const TRAIL_MAX_TURN = (8 * Math.PI) / 180;
-/** At most this many points per body per tick (a tick is one frame of the worker, 60 Hz). */
-export const TRAIL_TICK_CAP = 192;
+/** Points the main thread keeps per trail (`TrailLine`'s ring): about one orbit at 0.5° per point. */
+export const TRAIL_CAPACITY = 720;
+/**
+ * At most this many points per body per tick (a tick is one frame of the worker, 60 Hz): a quarter of the
+ * ring, so one frame never pushes out more than a quarter of a trail, and a trail always spans at least the
+ * last four frames (more points per frame would only be drawn once and dropped).
+ */
+export const TRAIL_TICK_CAP = TRAIL_CAPACITY / 4;
 /** A body that does not turn (a straight path, or at rest) still records a point this many steps apart. */
 export const TRAIL_MAX_GAP_STEPS = 64;
 /** The threshold for the next tick spreads the turn of the last one over this share of the cap. */
@@ -35,6 +41,8 @@ interface Track {
   /** The current threshold (rad) and its cosine. */
   turn: number;
   cosTurn: number;
+  /** Sampled during the current tick. */
+  seen: boolean;
 }
 
 export interface TrailSamplerOptions {
@@ -60,6 +68,8 @@ export class TrailSampler {
   private readonly tracks = new Map<number, Track>();
   private buf = new Float64Array(TRAIL_RECORD * 256);
   private n = 0;
+  /** A sample ran during the current tick (so tracks not seen in it belong to bodies that are gone). */
+  private sampled = false;
   private readonly exclude: (id: number) => boolean;
 
   constructor(opts: TrailSamplerOptions = {}) {
@@ -83,12 +93,19 @@ export class TrailSampler {
   reset(): void {
     this.tracks.clear();
     this.n = 0;
+    this.sampled = false;
+  }
+
+  /** The bodies tracked (for tests). */
+  get trackCount(): number {
+    return this.tracks.size;
   }
 
   /** Called after every step: records the points that are due. `parents` may be slightly stale. */
   sample(s: BodyState, time: number, parents: Parents): void {
     const mode = this.mode;
     if (mode === 'off') return;
+    this.sampled = true;
     let fi = -1;
     if (mode === 'focus') {
       fi = this.focusId === null ? -1 : s.indexOf(this.focusId);
@@ -115,10 +132,11 @@ export class TrailSampler {
       let turned = 0;
       if (!t || t.ref !== ref) {
         const turn = t?.turn ?? TRAIL_MIN_TURN;
-        t = { ref, vx, vy, vz, gap: 0, count: t?.count ?? 0, turned: 0, turn, cosTurn: Math.cos(turn) };
+        t = { ref, vx, vy, vz, gap: 0, count: t?.count ?? 0, turned: 0, turn, cosTurn: Math.cos(turn), seen: true };
         this.tracks.set(id, t);
         due = true;
       } else {
+        t.seen = true;
         t.gap++;
         const a = Math.hypot(t.vx, t.vy, t.vz);
         const b = Math.hypot(vx, vy, vz);
@@ -147,14 +165,23 @@ export class TrailSampler {
     }
   }
 
-  /** The end of a tick: adapts each body's threshold to the turn of this tick. */
+  /**
+   * The end of a tick: adapts each body's threshold to the turn of this tick, and forgets the bodies not seen
+   * in it (merged, deleted, no longer trailed) if it sampled at all (a paused tick keeps every track).
+   */
   endTick(): void {
-    for (const t of this.tracks.values()) {
+    for (const [id, t] of this.tracks) {
+      if (this.sampled && !t.seen) {
+        this.tracks.delete(id);
+        continue;
+      }
+      t.seen = false;
       t.turn = Math.min(TRAIL_MAX_TURN, Math.max(TRAIL_MIN_TURN, t.turned / (TARGET_SHARE * TRAIL_TICK_CAP)));
       t.cosTurn = Math.cos(t.turn);
       t.count = 0;
       t.turned = 0;
     }
+    this.sampled = false;
   }
 
   /** The records since the last call (a new array, which can be transferred). */

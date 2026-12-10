@@ -1,14 +1,14 @@
 import { G } from '../physics/constants';
-import { predictTrajectory } from '../physics/predict';
+import { TrajectoryStepper, predictTrajectory } from '../physics/predict';
 import { balanceMomentum } from '../physics/momentum';
 import { Simulation } from '../physics/simulation';
 import { Kind, type BodyInit, type BodyState } from '../physics/state';
 import { loadScenario } from '../scenarios';
 import type { Scenario, ScenarioId } from '../scenarios/types';
 import { nextName, templateById, type BodyTemplate } from '../scenarios/templates';
-import { circularVelocity, dominantBodyAt, velocityForSpeed } from './inspect';
+import { circularVelocity, dominantBodyAt, velocityForSpeed, type Parents } from './inspect';
 import { ParentHysteresis, computeOrbits, isBound } from './orbits';
-import { PATH_WORK_BUDGET, orbitPeriod, predictionSettings } from './prediction';
+import { PATH_SLICE_WORK, PATH_WORK_BUDGET, orbitPeriod, pairsPerStep, predictionSettings } from './prediction';
 import {
   frameTransferables, packFrame, type BodyInfo, type FromWorker, type ToWorker, type Vec3,
 } from './protocol';
@@ -53,6 +53,14 @@ let orbitsAt = -Infinity;
 let orbitsTime = NaN;
 /** The parents the orbit lines are drawn around: Hill parents with hysteresis, so chaos does not flicker. */
 const orbitParents = new ParentHysteresis();
+/**
+ * The parents of the 'parent' trails: Hill parents with their own hysteresis (updated once per recomputation
+ * of the Hill parents), so a parent that flaps in a chaotic system does not restart the trail every time.
+ */
+const trailParents = new ParentHysteresis();
+/** The Hill parents `trailParents` last saw, and what it made of them. */
+let trailRaw: Parents | null = null;
+let trailSmoothed: Parents = new Map();
 /** User edits of this scenario, for undo and redo. */
 const undo = new UndoStack();
 /** The info of every body of this scenario, including removed ones (an undo can bring them back). */
@@ -168,7 +176,7 @@ function emptyPrediction(requestId: number, velocity: Vec3, centerVelocity: Vec3
 /** Samples the trails after every step of `r` (reading `sim.state` each time: a restore replaces it). */
 function attachTrails(r: SimRunner): void {
   trails.reset();
-  r.afterStep = () => trails.sample(r.sim.state, r.sim.time, publisher.parents);
+  r.afterStep = () => trails.sample(r.sim.state, r.sim.time, trailSmoothed);
 }
 
 /** Reports an error to the main thread and stops the simulation, so a broken state is not stepped again. */
@@ -226,7 +234,8 @@ function start(base: Scenario, bodies: StartBody[], time: number, view: SceneVie
   runner.paused = paused || hidden;
   attachTrails(runner);
   publisher.reset();
-  orbitParents.reset();
+  resetParentHysteresis();
+  answerPathEmpty();
   undo.clear();
   infos.clear();
   for (const b of added) infos.set(b.id, b);
@@ -273,6 +282,7 @@ function handle(msg: ToWorker): void {
       undo.record(runner.sim);
       rewind.restore(runner.sim, msg.index);
       trails.reset();
+      resetParentHysteresis();
       paused = true;
       runner.paused = true;
       rewindAt = performance.now();
@@ -316,7 +326,8 @@ function handle(msg: ToWorker): void {
       // One parents computation per edit, after the mass change: the speed is relative to the same parent
       // that the hierarchy and inspect messages posted next will show (a velocity does not change parents).
       const parents = publisher.refresh(s);
-      if (msg.speed !== undefined) {
+      // A locked body stays at rest: its speed is not editable (the inspector disables the field).
+      if (msg.speed !== undefined && s.locked[s.indexOf(msg.id)] !== 1) {
         const v = velocityForSpeed(s, parents, msg.id, msg.speed);
         s.setVelocity(msg.id, v.vx, v.vy, v.vz);
       }
@@ -336,6 +347,7 @@ function handle(msg: ToWorker): void {
       let bodies: BodyInfo[] | null = null;
       if (done) {
         trails.reset();
+        resetParentHysteresis();
         bodies = liveInfos(runner.sim.state);
         publisher.invalidate();
       }
@@ -376,7 +388,7 @@ function handle(msg: ToWorker): void {
       break;
     }
     case 'predictPath': {
-      postPath(msg.requestId, msg.id);
+      startPath(msg.requestId, msg.id);
       break;
     }
     case 'predict': {
@@ -438,15 +450,36 @@ function handle(msg: ToWorker): void {
   }
 }
 
-/** Answers `predictPath`: the path of body `id` (see the protocol). */
-function postPath(requestId: number, id: number): void {
-  const empty = () => scope.postMessage({
-    type: 'path', requestId, id, parentId: null, points: new Float64Array(0), impactId: null,
-  });
+/** The selected body's path being integrated, a slice per tick (see `predictPath`). */
+interface PathJob {
+  requestId: number;
+  id: number;
+  parentId: number | null;
+  /** The parent's position when the request came: the points are relative to it. */
+  parent: Vec3;
+  stepper: TrajectoryStepper;
+  stepsPerSlice: number;
+}
+let pathJob: PathJob | null = null;
+
+const postEmptyPath = (requestId: number, id: number) => scope.postMessage({
+  type: 'path', requestId, id, parentId: null, points: new Float64Array(0), impactId: null,
+});
+
+/** Answers the path in progress, if any, with an empty one (superseded, or the scenario changed). */
+function answerPathEmpty(): void {
+  if (pathJob) postEmptyPath(pathJob.requestId, pathJob.id);
+  pathJob = null;
+}
+
+/** Starts answering `predictPath` (see the protocol): the first slice now, the rest in the next ticks. */
+function startPath(requestId: number, id: number): void {
+  answerPathEmpty();
   const s = runner?.sim.state;
   const i = s ? s.indexOf(id) : -1;
-  if (!runner || !s || i < 0 || s.kind[i] !== Kind.Massive) {
-    empty();
+  // A position-locked body has no path: it stays where it is.
+  if (!runner || !s || i < 0 || s.kind[i] !== Kind.Massive || s.locked[i] === 1) {
+    postEmptyPath(requestId, id);
     return;
   }
   const pid = publisher.parents.get(id) ?? null;
@@ -460,24 +493,51 @@ function postPath(requestId: number, id: number): void {
   for (let k = 0; k < s.count; k++) if (s.kind[k] === Kind.Massive && k !== i) others++;
   const settings = predictionSettings({ period, baseDt, massiveCount: others, budget: PATH_WORK_BUDGET, periodDt: true });
   if (settings.tooExpensive) {
-    empty();
+    postEmptyPath(requestId, id);
     return;
   }
   const rest = s.clone();
   rest.removeById(id);
-  const { points, impactId } = predictTrajectory(
+  const stepper = new TrajectoryStepper(
     rest,
-    { x: s.x[i], y: s.y[i], z: s.z[i], vx: s.vx[i], vy: s.vy[i], vz: s.vz[i], mass: s.mass[i], radius: s.radius[i] },
+    {
+      x: s.x[i], y: s.y[i], z: s.z[i], vx: s.vx[i], vy: s.vy[i], vz: s.vz[i], mass: s.mass[i], radius: s.radius[i],
+    },
     { dt: settings.dt, steps: settings.steps, sampleEvery: settings.sampleEvery, softening: runner.sim.softening },
   );
-  if (p >= 0) {
-    for (let k = 0; k < points.length; k += 3) {
-      points[k] -= s.x[p];
-      points[k + 1] -= s.y[p];
-      points[k + 2] -= s.z[p];
-    }
+  pathJob = {
+    requestId, id, parentId: p < 0 ? null : pid, parent: p < 0 ? [0, 0, 0] : [s.x[p], s.y[p], s.z[p]], stepper,
+    stepsPerSlice: Math.max(1, Math.floor(PATH_SLICE_WORK / pairsPerStep(others))),
+  };
+  advancePath();
+}
+
+/** Integrates one slice of the path in progress (at most PATH_SLICE_WORK pairs); posts it once done. */
+function advancePath(): void {
+  const job = pathJob;
+  if (!job || !job.stepper.advance(job.stepsPerSlice)) return;
+  pathJob = null;
+  const { points, impactId } = job.stepper.result();
+  const [px, py, pz] = job.parent;
+  for (let k = 0; k < points.length; k += 3) {
+    points[k] -= px;
+    points[k + 1] -= py;
+    points[k + 2] -= pz;
   }
-  scope.postMessage({ type: 'path', requestId, id, parentId: p < 0 ? null : pid, points, impactId }, [points.buffer]);
+  scope.postMessage(
+    { type: 'path', requestId: job.requestId, id: job.id, parentId: job.parentId, points, impactId }, [points.buffer],
+  );
+}
+
+/** `bound(id, parentId)` for ParentHysteresis over `state`. */
+const boundIn = (state: BodyState) => (id: number, pid: number) => isBound(state, state.indexOf(id), state.indexOf(pid));
+
+/** The state jumped (load, undo, redo, rewind): the parents of the orbit lines and the trails start over. */
+function resetParentHysteresis(): void {
+  orbitParents.reset();
+  trailParents.reset();
+  trailRaw = null;
+  trailSmoothed = new Map();
 }
 
 /** Posts the hierarchy and inspection messages that are due (or forced by an edit). */
@@ -486,11 +546,14 @@ function publish(): void {
   const now = performance.now();
   const { state, time } = runner.sim;
   for (const msg of publisher.publish(state, time, now)) scope.postMessage(msg);
+  if (publisher.parents !== trailRaw) {
+    // A new recomputation of the Hill parents (publish or an edit's refresh).
+    trailRaw = publisher.parents;
+    trailSmoothed = trailParents.update(trailRaw, (id) => state.indexOf(id) >= 0, boundIn(state));
+  }
   if (orbitsOn && (orbitsForced || (now - orbitsAt >= ORBITS_MS && time !== orbitsTime))) {
     // The parents of the publish just above: at most ORBITS_MS old.
-    const shown = orbitParents.update(
-      publisher.parents, (id) => state.indexOf(id) >= 0, (id, pid) => isBound(state, state.indexOf(id), state.indexOf(pid)),
-    );
+    const shown = orbitParents.update(publisher.parents, (id) => state.indexOf(id) >= 0, boundIn(state));
     scope.postMessage({ type: 'orbits', orbits: computeOrbits(state, shown) });
     orbitsAt = now;
     orbitsTime = time;
@@ -519,6 +582,7 @@ setInterval(() => {
   try {
     runner.tick(realDt);
     trails.endTick();
+    advancePath();
     // A snapshot per second of wall time while time runs (not paused or hidden); none at the same instant.
     if (!runner.paused && now - rewindAt >= REWIND_MS) {
       rewindAt = now;

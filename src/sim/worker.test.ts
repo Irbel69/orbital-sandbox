@@ -301,7 +301,10 @@ describe('worker commands', () => {
     send({ type: 'predictPath', requestId: 7, id: id('Earth') });
     const msgs = take();
     expect(ofType(msgs, 'frame')).toHaveLength(0); // advisory: no frame, no orbits forced
-    const [path] = ofType(msgs, 'path');
+    // 400 steps × 176 pairs is more than one slice: the rest comes with the next tick.
+    expect(ofType(msgs, 'path')).toHaveLength(0);
+    vi.advanceTimersByTime(20);
+    const [path] = ofType(take(), 'path');
     expect(path.requestId).toBe(7);
     expect(path.parentId).toBe(id('Sun'));
     expect(path.impactId).toBeNull();
@@ -315,6 +318,50 @@ describe('worker commands', () => {
     send({ type: 'predictPath', requestId: 8, id: 99999 });
     const [gone] = ofType(take(), 'path');
     expect(gone.points).toHaveLength(0);
+
+    // A position-locked body has no path (it stays put); a locked Sun still holds the Earth's path.
+    send({ type: 'setBody', id: id('Mars'), locked: true });
+    take();
+    send({ type: 'predictPath', requestId: 9, id: id('Mars') });
+    const [locked] = ofType(take(), 'path');
+    expect(locked.requestId).toBe(9);
+    expect(locked.points).toHaveLength(0);
+  });
+
+  it('integrates a path in slices of at most PATH_SLICE_WORK pairs, one per tick', async () => {
+    const { send, take } = await startWorker();
+    const { TrajectoryStepper } = await import('../physics/predict');
+    const { PATH_SLICE_WORK, pairsPerStep } = await import('./prediction');
+    const advance = vi.spyOn(TrajectoryStepper.prototype, 'advance');
+    send({ type: 'setPaused', paused: true });
+    send({ type: 'load', scenario: 'solar-system' });
+    const loaded = ofType(take(), 'loaded')[0] as LoadedMessage;
+    const id = (name: string) => loaded.bodies.find((b) => b.name === name)!.id;
+    // 20 more planets, so the whole budget is needed.
+    for (let k = 0; k < 20; k++) {
+      send({ type: 'addBody', template: 'rocky-planet', position: [(2 + 0.1 * k) * 1.496e11, 0, 0], velocity: 'circular' });
+    }
+    take();
+    send({ type: 'predictPath', requestId: 1, id: id('Earth') });
+    let ticks = 0;
+    let path: Extract<FromWorker, { type: 'path' }> | undefined;
+    while (!path && ticks < 50) {
+      [path] = ofType(take(), 'path');
+      if (!path) {
+        vi.advanceTimersByTime(17);
+        ticks++;
+      }
+    }
+    expect(path?.points.length).toBeGreaterThan(30);
+    expect(ticks).toBeGreaterThan(2);
+    const others = loaded.bodies.length + 20 - 1;
+    for (const [n] of advance.mock.calls) expect(n * pairsPerStep(others)).toBeLessThanOrEqual(PATH_SLICE_WORK);
+    // A newer request answers the one in progress (empty), so the client's one-in-flight throttle moves on.
+    send({ type: 'predictPath', requestId: 2, id: id('Earth') });
+    send({ type: 'predictPath', requestId: 3, id: id('Earth') });
+    const superseded = ofType(take(), 'path');
+    expect(superseded.map((m) => [m.requestId, m.points.length])).toEqual([[2, 0]]);
+    advance.mockRestore();
   });
 
   it('balances the momentum of an added star, and locks a body in place (setBody locked)', async () => {
@@ -443,6 +490,24 @@ describe('worker commands', () => {
         vi.doUnmock('../scenarios');
       }
     }
+  });
+
+  it('forgets the parent hysteresis on undo, so a restored body is drawn around its parent at once', async () => {
+    const { send, take } = await startWorker();
+    send({ type: 'setPaused', paused: true });
+    send({ type: 'load', scenario: 'solar-system' });
+    const loaded = ofType(take(), 'loaded')[0];
+    const id = (name: string) => loaded.bodies.find((b) => b.name === name)!.id;
+    send({ type: 'watchOrbits', on: true });
+    const moonParent = () => ofType(take(), 'orbits').at(-1)!.orbits.find((o) => o.id === id('Moon'))!.parentId;
+    expect(moonParent()).toBe(id('Earth'));
+    // Without the Earth the Moon goes round the Sun (at once: its old parent is gone).
+    send({ type: 'removeBody', id: id('Earth') });
+    expect(moonParent()).toBe(id('Sun'));
+    // The undo brings the Earth back; the Moon is bound to both, so a hysteresis that remembered the Sun
+    // would keep it for PARENT_CONFIRM updates.
+    send({ type: 'undo' });
+    expect(moonParent()).toBe(id('Earth'));
   });
 
   it('streams orbits for every massive body at about 2 Hz while watched', async () => {

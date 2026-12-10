@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AU } from './constants';
-import { predictTrajectory } from './predict';
+import { TrajectoryStepper, predictTrajectory } from './predict';
 import { BodyState, Kind, type BodyInit } from './state';
 import { M_EARTH, M_SUN, twoBody } from './testUtils';
 
@@ -117,5 +117,24 @@ describe('predictTrajectory', () => {
     ]) {
       expect(() => predictTrajectory(state, earth, opts)).toThrow(RangeError);
     }
+  });
+
+  it('gives the same result in slices (TrajectoryStepper), with or without an impact', () => {
+    const { state, earth, period } = sunAndEarth();
+    const opts = { dt: period / 200, steps: 403, sampleEvery: 4 };
+    const whole = predictTrajectory(state, earth, opts);
+    const stepper = new TrajectoryStepper(state, earth, opts);
+    let slices = 0;
+    while (!stepper.advance(37)) slices++;
+    expect(slices).toBe(10);
+    expect(stepper.stepsDone).toBe(403);
+    expect(stepper.result()).toEqual(whole);
+    // Straight into the Sun: stops at the contact in a slice, like the whole prediction.
+    const fall = { ...earth, vx: 0, vy: 0, vz: 0 };
+    const hitWhole = predictTrajectory(state, fall, opts);
+    expect(hitWhole.impactId).not.toBeNull();
+    const hit = new TrajectoryStepper(state, fall, opts);
+    while (!hit.done) hit.advance(5);
+    expect(hit.result()).toEqual(hitWhole);
   });
 });

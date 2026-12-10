@@ -214,6 +214,11 @@ export class SceneView {
   private hoverId: number | null = null;
   /** The mouse over the canvas (client px), null when it is elsewhere or a touch. */
   private hoverPointer: { x: number; y: number } | null = null;
+  /**
+   * The canvas's page offset for the per-frame hover pick, read in `resize` (the ResizeObserver, pixel-ratio
+   * changes) rather than by a layout query every frame. The canvas is fixed and full-window: it never scrolls.
+   */
+  private canvasRect = { left: 0, top: 0 };
   /** A mouse button is down on the canvas (a drag): no hover. */
   private pointerDown = false;
   /** The label the mouse is over (labels sit above the canvas). */
@@ -733,6 +738,8 @@ export class SceneView {
   resize(): void {
     const width = this.canvas.clientWidth || 1;
     const height = this.canvas.clientHeight || 1;
+    const rect = this.canvas.getBoundingClientRect();
+    this.canvasRect = { left: rect.left, top: rect.top };
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(width, height, false);
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
@@ -1057,8 +1064,7 @@ export class SceneView {
     if (this.controller.pointerGestures && !this.pointerDown) {
       if (this.labelHoverId !== null && this.index.has(this.labelHoverId)) id = this.labelHoverId;
       else if (p) {
-        const rect = this.canvas.getBoundingClientRect();
-        id = pickBody(this.projected, p.x - rect.left, p.y - rect.top);
+        id = pickBody(this.projected, p.x - this.canvasRect.left, p.y - this.canvasRect.top);
       }
     }
     this.hoverId = id;

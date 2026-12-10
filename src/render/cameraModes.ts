@@ -370,9 +370,12 @@ export function orbitFrame(rel: Vec3, normal: Vec3): Quat | null {
 
 /**
  * The direction of the relative angular momentum measured from two successive offsets from the parent
- * (prev × curr, unit), or null when the body did not move around it (paused, radial motion).
+ * (prev × curr, unit), or null when the body did not move around it (paused, radial motion) or turned by
+ * more than 90° between the two frames (at extreme warp, for example the Moon at 14 yr/s: the sampled turn
+ * is aliased, and the cross product could point either way).
  */
 export function measuredNormal(prev: Vec3, curr: Vec3): Vec3 | null {
+  if (!(prev[0] * curr[0] + prev[1] * curr[1] + prev[2] * curr[2] > 0)) return null;
   const n = cross(prev, curr);
   const scaleSq = (prev[0] ** 2 + prev[1] ** 2 + prev[2] ** 2) * (curr[0] ** 2 + curr[1] ** 2 + curr[2] ** 2);
   // Below ~1e-9 rad of motion the cross product is rounding noise.

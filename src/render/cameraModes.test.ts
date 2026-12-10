@@ -295,6 +295,13 @@ describe('rotating frame', () => {
     expect(measuredNormal([1, 0, 0], [2, 0, 0])).toBeNull(); // radial
   });
 
+  it('measuredNormal ignores a turn of more than 90° between frames (aliased: the Moon at 14 yr/s)', () => {
+    // Up to 90° the direction is measured; past it the sampled turn cannot be told from its opposite.
+    close(measuredNormal([1, 0, 0], [Math.cos(1.5), Math.sin(1.5), 0])!, [0, 0, 1], 12);
+    expect(measuredNormal([1, 0, 0], [Math.cos(1.7), Math.sin(1.7), 0])).toBeNull();
+    expect(measuredNormal([1, 0, 0], [Math.cos(3), -Math.sin(3), 0])).toBeNull();
+  });
+
   it('smoothNormal starts at the first measurement, follows with the time constant and keeps it without one', () => {
     expect(smoothNormal(null, [0, 0, 1], 0.016)).toEqual([0, 0, 1]);
     expect(smoothNormal([0, 0, 1], null, 0.016)).toEqual([0, 0, 1]);

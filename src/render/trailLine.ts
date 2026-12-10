@@ -1,8 +1,9 @@
 import * as THREE from 'three';
+import { TRAIL_CAPACITY } from '../sim/trailSampler';
 import { TrailBuffer } from './trails';
 
-/** Points kept per trail. The worker records one per 0.5° of turn (more at high warp): about one orbit. */
-export const TRAIL_CAPACITY = 720;
+/** Points kept per trail (shared with the worker's sampler, whose per-tick cap is tied to it). */
+export { TRAIL_CAPACITY };
 /** Opacity of the newest point; the oldest is 0. */
 const TRAIL_MAX_ALPHA = 0.6;
 /** A hovered body's trail: opaque at its head and in the body's full colour. */

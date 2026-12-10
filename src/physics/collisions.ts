@@ -170,8 +170,15 @@ function merge(
   const impactSpeed = Math.hypot(s.vx[small] - s.vx[big], s.vy[small] - s.vy[big], s.vz[small] - s.vz[big]);
   const impactEnergy = 0.5 * ((m1 * m2) / M) * impactSpeed * impactSpeed;
 
-  if (s.locked[big]) {
-    // A survivor with a position lock stays where it is, at rest (the lock absorbs the momentum).
+  if (s.locked[big] || s.locked[small]) {
+    // A lock on either body holds the merged one: it stays where the locked body is (the survivor's place
+    // if both are), at rest, locked (the lock absorbs the momentum).
+    if (!s.locked[big]) {
+      s.x[big] = s.x[small];
+      s.y[big] = s.y[small];
+      s.z[big] = s.z[small];
+      s.locked[big] = 1;
+    }
     s.vx[big] = 0;
     s.vy[big] = 0;
     s.vz[big] = 0;

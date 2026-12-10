@@ -86,8 +86,9 @@ export type ToWorker =
   | { type: 'setTrails'; mode: TrailMode; focusId: number | null; epoch: number }
   /**
    * The predicted path of existing body `id` (O, selected): integrated on a copy without debris, at most
-   * two periods around its Hill parent within PATH_WORK_BUDGET. Always answered by `path` (empty when the
-   * body is gone or it is too expensive).
+   * two periods around its Hill parent within PATH_WORK_BUDGET, in slices of PATH_SLICE_WORK per worker tick.
+   * Always answered by `path` (empty when the body is gone, position-locked or it is too expensive, or when a
+   * newer request or a load supersedes it).
    */
   | { type: 'predictPath'; requestId: number; id: number }
   | { type: 'setWarp'; warp: number }
