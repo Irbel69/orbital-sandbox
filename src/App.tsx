@@ -482,14 +482,25 @@ export function App() {
       <Help />
       {error && (
         <div className="error-overlay" role="alert">
-          {error}
+          <div className="dialog-head"><span className="dialog-title">{error === NO_WEBGL ? 'WebGL unavailable' : 'Simulation stopped'}</span></div>
+          <div className="error-body">
+            <p>{error}</p>
+            <p className="error-detail">
+              {error === NO_WEBGL
+                ? 'Orbital Sandbox needs WebGL 2: try another browser, or turn on hardware acceleration.'
+                : 'Reload the page to start again.'}
+            </p>
+          </div>
         </div>
       )}
       {!error && linkError && (
         <div className="error-overlay" role="alert">
-          <p>This link does not hold a scene that can be loaded.</p>
-          <p className="error-detail">{linkError}</p>
-          <button type="button" onClick={() => onLoadScenario('solar-system')}>Load the Solar System</button>
+          <div className="dialog-head"><span className="dialog-title">Link not loaded</span></div>
+          <div className="error-body">
+            <p>This link does not hold a scene that can be loaded.</p>
+            <p className="error-detail">{linkError}</p>
+            <button type="button" onClick={() => onLoadScenario('solar-system')}>Load the Solar System</button>
+          </div>
         </div>
       )}
     </>

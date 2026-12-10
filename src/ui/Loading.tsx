@@ -10,8 +10,8 @@ export function Loading() {
   if (!loading) return null;
   return (
     <div className="loading" role="status">
-      <span className="loading-spinner" aria-hidden="true" />
       {first ? 'Starting the simulation…' : 'Loading textures…'}
+      <span className="loading-bar" aria-hidden="true" />
     </div>
   );
 }

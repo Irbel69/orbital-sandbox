@@ -24,8 +24,10 @@ canvas.viewport:focus { outline: none; }
 /* No HUD text is selected by a drag (camera or placement) that crosses it; the fields and the inspector's
    values (name, parent, readouts) stay selectable, so they can be copied. */
 .hud input, .hud textarea, .inspector-head h2, .inspector-sub, .readouts dd { user-select: text; -webkit-user-select: text; }
+/* Keyboard focus: a 2px accent ring drawn inside the control, so a scrolling panel (tree, menus, the switch bank)
+   cannot clip it. */
 .hud :focus-visible, .help :focus-visible, .error-overlay :focus-visible, .show-ui:focus-visible {
-  outline: 1px solid var(--accent); outline-offset: 1px; }
+  outline: 2px solid var(--accent); outline-offset: -2px; }
 .hud button, .help button, .error-overlay button { font: inherit; letter-spacing: inherit; color: inherit; cursor: pointer;
   border-radius: 0; }
 .num { font-variant-numeric: tabular-nums; }

@@ -1,76 +1,9 @@
+/* Orbital Sandbox HUD, "Tactical Telemetry" (docs/plans/2026-12-10-ui-telemetry.md). An off-black substrate split
+   by 1px rules, uppercase monospace micro-type, one signal-orange accent for what is on, selected or needs
+   attention; square corners everywhere (the body dots and the hover ring stand for spheres). */
 @import './styles/tokens.css';
 @import './styles/base.css';
 @import './styles/panels.css';
 @import './styles/controls.css';
-/* Not restyled yet: overlays and the responsive rules. */
-.error-overlay { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(480px, 90vw);
-  padding: 14px 18px; color: #ffd2d2; background: rgba(40, 10, 14, 0.9); border: 1px solid rgba(255, 120, 120, 0.4);
-  border-radius: 10px; font: 14px/1.4 var(--mono); text-align: center; }
-.label-layer { position: fixed; inset: 0; pointer-events: none; user-select: none; -webkit-user-select: none; }
-.body-label { pointer-events: auto; cursor: pointer; white-space: nowrap; color: #dfe6f3;
-  font: 12px/1.2 var(--mono); letter-spacing: 0.03em;
-  text-shadow: 0 0 3px #000, 0 0 6px #000, 0 1px 2px #000; }
-.body-label:hover { color: #fff; text-decoration: underline; }
-/* Around the body under the mouse (SceneView sets its size, position and opacity). */
-.hover-ring { position: absolute; left: 0; top: 0; box-sizing: border-box; border: 1.5px solid rgba(223, 230, 243, 0.85);
-  border-radius: 50%; pointer-events: none; }
-
-/* Narrow screens (keep in sync with NARROW_QUERY in src/ui/layout.ts): the panels start collapsed (BodyTree,
-   Inspector), the title row takes the whole width, the toggles scroll sideways in one row next to the actions,
-   the time bar wraps, and the key hint (for keyboards) is hidden. */
-@media (max-width: 719.98px) {
-  .hud { padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
-    max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
-  .hud-top { flex: 1 1 100%; min-width: 0; margin-right: 0; font-size: 12px; }
-  /* The title shortens, not the row: overflow on the row would clip the menus' panels. */
-  .hud-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .hud-title-long { display: none; }
-  /* The menus open under the whole title row (not under their button, which may sit near the right edge). */
-  .hud .menu { position: static; }
-  .menu-panel { width: min(340px, 100%); box-sizing: border-box; }
-  .hud-toggles { flex: 1 1 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  .hud-toggles::-webkit-scrollbar { display: none; }
-  .hud-toggles button { flex: none; }
-  .tree { max-width: 100%; }
-  .tree[open] { width: min(210px, 100%); }
-  /* Leaves room on the left for the collapsed tree's summary (about 110 px). */
-  .inspector { width: min(302px, calc(100% - 116px)); }
-  .timebar { width: 100%; row-gap: 6px; white-space: normal; padding: 8px 10px; }
-  .timebar-slider { flex: 1 1 120px; width: auto; min-width: 100px; }
-  .key-hint { display: none; }
-  .palette button { padding: 4px 7px; }
-  .placement-hint { font-size: 11px; }
-}
-/* No hover means no keyboard to speak of: drop the key hint; make the targets finger-sized. */
-@media (hover: none) and (pointer: coarse) {
-  .key-hint, .hud-toggles kbd, .palette kbd { display: none; }
-  .hud button, .hud summary, .show-ui { min-height: 32px; }
-  .hud .menu-button, .hud-toggles button, .hud-actions button { min-height: 32px; }
-}
-
-.help-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center;
-  justify-content: center; z-index: 20; color: #dfe6f3;
-  font: 13px/1.4 var(--mono); }
-.help { width: min(920px, 94vw); box-sizing: border-box; scrollbar-color: rgba(255, 255, 255, 0.25) transparent; max-height: 88vh; overflow: auto; padding: 12px 16px; font-size: 12px;
-  background: rgba(12, 16, 26, 0.92); }
-.help-head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; margin-bottom: 8px; }
-.help-head button { background: none; border: none; font-size: 18px; line-height: 1; cursor: pointer; color: inherit; }
-.help-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: 4px 24px; }
-.help h2 { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.6; margin: 8px 0 4px; }
-.help dl { margin: 0; }
-.help dl > div { display: grid; grid-template-columns: minmax(0, 150px) 1fr; gap: 8px; padding: 2px 0; }
-.help dt kbd { font: inherit; color: #8fd8ff; }
-.help dd { margin: 0; opacity: 0.85; }
-
-/* Scenario and scene menus (top left, after the title). */
-.error-overlay p { margin: 0 0 8px; }
-.error-detail { font-size: 12px; opacity: 0.75; }
-.error-overlay button { font: inherit; color: inherit; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 6px; padding: 4px 12px; cursor: pointer; }
-.loading { position: fixed; left: 50%; top: 50%; transform: translate(-50%, 60px); display: flex; align-items: center; gap: 8px;
-  padding: 6px 12px; border-radius: 6px; background: rgba(12, 16, 26, 0.72); color: #9aa6bd; pointer-events: none;
-  font: 12px/1.4 var(--mono); }
-.loading-spinner { width: 10px; height: 10px; border: 2px solid rgba(143, 179, 255, 0.3); border-top-color: #8fb3ff;
-  border-radius: 50%; animation: loading-spin 0.8s linear infinite; }
-@keyframes loading-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .loading-spinner { animation: none; } }
+@import './styles/overlays.css';
+@import './styles/layout.css';

@@ -94,7 +94,7 @@
   background: var(--accent); border: 0; border-radius: 0; }
 .timebar input[type="range"]::-moz-range-thumb { width: 7px; height: 16px; background: var(--accent); border: 0;
   border-radius: 0; }
-.timebar input[type="range"]:focus-visible { outline-offset: 0; }
+.timebar input[type="range"]:focus-visible { outline-offset: 0; outline-width: 1px; }
 .timebar input[type="range"]:disabled { opacity: 0.35; cursor: default; }
 .timebar input[type="range"]:disabled::-webkit-slider-thumb { background: var(--fg-3); }
 .timebar input[type="range"]:disabled::-moz-range-thumb { background: var(--fg-3); }

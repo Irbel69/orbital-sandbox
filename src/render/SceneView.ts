@@ -57,9 +57,12 @@ const SKY_RADIUS = 1e6;
 const LABEL_BOX_GAP_PX = 2;
 /** Anchor distance for labels without a box; every label has one (measured or estimated), so it is a fallback. */
 const LABEL_MIN_DIST_PX = 18;
-/** Box estimate for a label not drawn yet, from the 12 px monospace font in styles.css (`.body-label`). */
-const LABEL_CHAR_PX = 7.6;
-const LABEL_HEIGHT_PX = 15;
+/**
+ * Box estimate for a label not drawn yet, from `.body-label` in styles.css: 10.5 px JetBrains Mono (0.6 em
+ * advance) with 0.08 em tracking, plus 6 px of leader rule and padding spread over a short name.
+ */
+const LABEL_CHAR_PX = 7.4;
+const LABEL_HEIGHT_PX = 14;
 /** A label never sits further than this fraction of the smaller viewport side from its body's centre. */
 const LABEL_MAX_OFFSET = 0.3;
 /** Debris particles: a fixed size in CSS px (PointsMaterial scales it by the pixel ratio) and a warm grey. */

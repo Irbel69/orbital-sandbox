@@ -40,7 +40,7 @@ Open them from **Scenarios** at the top left.
 | Small galaxy | 400 star clouds in a disk around a 4·10⁹ M☉ core; the disk turns in about 100 Myr. |
 | Legacy (2022) | The layout of the 2022 original: the Sun and eight planets lined up on one axis. |
 
-**Rewind:** a snapshot is kept every second of play. Drag the ⟲ slider in the time bar and release to go back, or press **B** to step back one snapshot. Rewinding pauses; **Ctrl+Z** returns to where you were.
+**Rewind:** a snapshot is kept every second of play. Drag the rewind slider in the time bar and release to go back, or press **B** to step back one snapshot. Rewinding pauses; **Ctrl+Z** returns to where you were.
 
 **Scene** (top left): share the scene as a link, save it under a name in this browser, or export and import it as a JSON file.
 
@@ -74,7 +74,7 @@ The bindings follow the modern Universe Sandbox. Press **F1** or **?** in the ap
 | Delete or Backspace | Delete the selected body |
 | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y | Undo / redo an edit (add, delete, property change) or a rewind |
 | B | Rewind to the previous snapshot (one per second of play) and pause |
-| ⟲ slider (time bar) | Drag to a snapshot, release to rewind there |
+| Rewind slider (time bar) | Drag to a snapshot, release to rewind there |
 | Tab | Hide or show the interface |
 | F10 | Save a screenshot (PNG) |
 | F1 or ? | Show the controls |
@@ -88,7 +88,7 @@ On a touch screen:
 | Double-tap a body | Lock the camera on it |
 | Drag | Orbit the locked body, or look around |
 | Pinch | Zoom |
-| ↶ ↷ ? ⤢ (top bar) | Undo, redo, help, hide the interface (a ⤢ button in the corner brings it back) |
+| Top bar buttons | Undo, redo, help, hide the interface (a button in the corner brings it back) |
 | Inspector buttons | Lock the camera, land or take off, delete |
 | Circular orbit / Cancel | Shown while placing a body |
 
