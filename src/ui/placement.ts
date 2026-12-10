@@ -1,10 +1,10 @@
-import { TEMPLATES, type TemplateId } from '../scenarios/templates';
+import type { TemplateId } from '../scenarios/templates';
 import type { Vec3 } from '../sim/protocol';
 
 /**
  * Placing a new body: idle → placing (a template is chosen; a ghost follows the pointer on the
  * placement plane) → aiming (pointer down fixed the position; dragging sets the velocity) → idle (release
- * or C commits, Esc cancels). Pure: `App`/`placementInput` feed it pointer and key events and carry out
+ * or C commits, Esc cancels). A release without a drag (a plain click) commits a circular orbit, like C. Pure: `App`/`placementInput` feed it pointer and key events and carry out
  * the commits.
  *
  * Positions and velocities are relative to the reference body `refId` (the focus when placement started):
@@ -12,10 +12,18 @@ import type { Vec3 } from '../sim/protocol';
  * arrives (`relativeTo`), so time can keep running while the user aims.
  */
 
-/** Pixels of drag that give the circular speed at the placed position (at any zoom). */
+/**
+ * Screen pixels of drag that give the circular speed at the placed position, at any zoom and view angle:
+ * the speed comes from the drag's length on the screen, only its direction from the placement plane.
+ */
 export const PX_PER_CIRCULAR = 100;
+/** A drag shorter than this (screen px) is a click: a circular orbit. */
+export const DRAG_DEAD_ZONE_PX = 4;
 /** Below this sine of the angle between the ray and the plane, the ray counts as parallel to it. */
 const MIN_RAY_SINE = 1e-9;
+
+/** A point on the screen (CSS px, client coordinates). */
+export type ScreenPoint = readonly [number, number];
 
 /** What a drag is measured against. */
 export interface AimFrame {
@@ -34,10 +42,15 @@ export type Placement =
   }
   | {
     mode: 'aiming'; template: TemplateId; refId: number | null; position: Vec3;
-    /** From the position to the pointer on the plane (m). */
+    /** Where the pointer went down on the screen. */
+    screen: ScreenPoint;
+    /**
+     * From the position to the pointer on the plane (m): only its direction is used (the last one on the
+     * plane when the pointer leaves it).
+     */
     drag: Vec3;
-    /** Metres per screen pixel at the position (the latest, so a wheel zoom while aiming counts). */
-    metresPerPx: number;
+    /** The drag's length on the screen (px): sets the speed. */
+    dragPx: number;
     /** Null until the worker's answer arrives. */
     frame: AimFrame | null;
     /** Released before `frame` arrived (a quick flick): the throw is fixed and commits when it does. */
@@ -49,9 +62,9 @@ export type Aiming = Extract<Placement, { mode: 'aiming' }>;
 export type PlacementEvent =
   /** A palette button (or N): place a body from `template` relative to `refId`. */
   | { type: 'start'; template: TemplateId; refId: number | null }
-  /** The pointer moved; `point` is where it meets the placement plane (null: it does not). */
-  | { type: 'move'; point: Vec3 | null; metresPerPx: number }
-  | { type: 'down'; point: Vec3 | null; metresPerPx: number }
+  /** The pointer moved to `screen`; `point` is where it meets the placement plane (null: it does not). */
+  | { type: 'move'; point: Vec3 | null; screen: ScreenPoint }
+  | { type: 'down'; point: Vec3 | null; screen: ScreenPoint }
   /** The pointer left the scene (over a panel, or out of the window): no ghost, but not a miss. */
   | { type: 'leave' }
   | { type: 'up' }
@@ -102,7 +115,8 @@ export function placementStep(
         const drag: Vec3 = ev.point
           ? [ev.point[0] - s.position[0], ev.point[1] - s.position[1], ev.point[2] - s.position[2]]
           : s.drag;
-        return { state: { ...s, drag, metresPerPx: ev.metresPerPx }, commit: null };
+        const dragPx = Math.hypot(ev.screen[0] - s.screen[0], ev.screen[1] - s.screen[1]);
+        return { state: { ...s, drag, dragPx }, commit: null };
       }
       return same;
     case 'leave':
@@ -112,8 +126,8 @@ export function placementStep(
       if (!ev.point) return { state: { ...s, ghost: null, missed: true }, commit: null };
       return {
         state: {
-          mode: 'aiming', template: s.template, refId: s.refId, position: ev.point, drag: [0, 0, 0],
-          metresPerPx: ev.metresPerPx, frame: null, released: false,
+          mode: 'aiming', template: s.template, refId: s.refId, position: ev.point, screen: ev.screen,
+          drag: [0, 0, 0], dragPx: 0, frame: null, released: false,
         },
         commit: null,
       };
@@ -126,6 +140,7 @@ export function placementStep(
     }
     case 'up': {
       if (s.mode !== 'aiming' || s.released) return same;
+      // A click (no drag) is a circular orbit at once; a throw needs the circular speed.
       const v = aimVelocity(s);
       // Released before the circular speed was known (a quick flick): hold the throw until it arrives.
       if (!v) return { state: { ...s, released: true }, commit: null };
@@ -169,25 +184,55 @@ export function defaultPlacementOffset(cameraRel: Vec3, distance: number): Vec3 
 /** The highest template hotkey. */
 export const MAX_TEMPLATE_HOTKEY = 8;
 
-/** The palette template on hotkey `n` (1 = the first … 8), or null if there is none. */
-export function templateForHotkey(n: number): TemplateId | null {
+/** The quick bar's template on hotkey `n` (1 = the first … 8), or null if there is none. */
+export function templateForHotkey(n: number, bar: readonly TemplateId[]): TemplateId | null {
   if (!Number.isInteger(n) || n < 1 || n > MAX_TEMPLATE_HOTKEY) return null;
-  return TEMPLATES[n - 1]?.id ?? null;
+  return bar[n - 1] ?? null;
 }
 
 /**
- * The velocity of a drag: the base velocity plus the drag vector scaled so that PX_PER_CIRCULAR pixels
- * (at `metresPerPx`) give the circular speed. Same direction as the drag.
+ * The velocity of a drag: the base velocity plus (dragPx / PX_PER_CIRCULAR) × the circular speed along the
+ * direction of `drag` on the plane. The speed depends on the screen length only, so foreshortening of an
+ * oblique view does not inflate it. A zero `drag` adds nothing.
  */
-export function dragVelocity(drag: Vec3, metresPerPx: number, frame: AimFrame): Vec3 {
-  const k = frame.circularSpeed / (PX_PER_CIRCULAR * metresPerPx);
+export function dragVelocity(drag: Vec3, dragPx: number, frame: AimFrame): Vec3 {
+  const len = Math.hypot(drag[0], drag[1], drag[2]);
+  const k = len > 0 ? (frame.circularSpeed * dragPx) / (PX_PER_CIRCULAR * len) : 0;
   const c = frame.baseVelocity;
   return [c[0] + drag[0] * k, c[1] + drag[1] * k, c[2] + drag[2] * k];
 }
 
-/** The velocity being aimed, or null until the frame is known. */
-export function aimVelocity(a: Aiming): Vec3 | null {
-  return a.frame ? dragVelocity(a.drag, a.metresPerPx, a.frame) : null;
+/** True while the aim is a click, not a throw: a drag inside the dead zone, or with no direction on the plane. */
+export function isClickAim(a: Aiming): boolean {
+  return a.dragPx < DRAG_DEAD_ZONE_PX || !(Math.hypot(a.drag[0], a.drag[1], a.drag[2]) > 0);
+}
+
+/** The velocity being aimed: 'circular' for a click, else the throw, or null until the frame is known. */
+export function aimVelocity(a: Aiming): Vec3 | 'circular' | null {
+  if (isClickAim(a)) return 'circular';
+  return a.frame ? dragVelocity(a.drag, a.dragPx, a.frame) : null;
+}
+
+/** What the worker's prediction says about the aimed body (see the `prediction` message). */
+export interface AimForecast {
+  /** The dominant body at the position, or null. */
+  centerId: number | null;
+  /** Bound to it (two-body energy < 0). */
+  bound: boolean;
+  /** The body the path hits first, or null. */
+  impactId: number | null;
+}
+
+/**
+ * The aim's outcome in a few words for the hint: "hits Mars", "orbit around Earth", "escapes Earth"; null if
+ * nothing is known. `nameOf` gives a body's name (undefined if unknown).
+ */
+export function forecastLabel(f: AimForecast | null, nameOf: (id: number) => string | undefined): string | null {
+  if (!f) return null;
+  if (f.impactId !== null) return `hits ${nameOf(f.impactId) ?? 'a body'}`;
+  if (f.centerId === null) return null;
+  const center = nameOf(f.centerId) ?? 'the dominant body';
+  return f.bound ? `orbit around ${center}` : `escapes ${center}`;
 }
 
 /**
@@ -201,4 +246,15 @@ export function rayPlaneZ(origin: Vec3, dir: Vec3, planeZ: number, maxDistance =
   const t = (planeZ - origin[2]) / dir[2];
   if (!(t > 0) || t * len > maxDistance) return null;
   return [origin[0] + t * dir[0], origin[1] + t * dir[1], planeZ];
+}
+
+/**
+ * A predicted path in the co-moving frame of the body it was tracked against: `points` − `tracked`, point by
+ * point (both x, y, z per point, in the same frame). Null if they do not match (no tracked body).
+ */
+export function comovingPath(points: Float64Array, tracked: Float64Array): Float64Array | null {
+  if (tracked.length === 0 || tracked.length !== points.length) return null;
+  const out = new Float64Array(points.length);
+  for (let i = 0; i < points.length; i++) out[i] = points[i] - tracked[i];
+  return out;
 }

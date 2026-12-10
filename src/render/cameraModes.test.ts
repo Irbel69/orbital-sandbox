@@ -3,7 +3,9 @@ import { sphericalToCartesian } from './cameraMath';
 import {
   DOLLY_MAX_FRACTION, LANDED_ALTITUDE, MAX_APPROACH_FRACTION, blendOffset, clampDolly, limitApproach, nearestBodyIndex, cameraBasis, flySpeed, flyStep, freeLook, isDoubleClick, landedPose, latLonOf,
   lockFromPose, nearestSurfaceDistance, orbitPose, quatFromAxisAngle, quatMultiply, quatSlerp, rollBy, rotateVec,
-  type Quat, type Vec3,
+  ROTATING_TAU_S, frameStep, measuredNormal, orbitFrame, smoothNormal, type Quat, type Vec3,
+  PARENT_BLEND_ANGLE, PARENT_BLEND_DISTANCE, PARENT_BLEND_HOLD_S, PARENT_BLEND_SNAP, PARENT_BLEND_TAU_S,
+  approachBlend, blendCentre, heldTurn, orbitTurn, parentBlendTarget,
 } from './cameraModes';
 
 const len = (v: Vec3) => Math.hypot(v[0], v[1], v[2]);
@@ -271,5 +273,148 @@ describe('nearestBodyIndex', () => {
     expect(nearestBodyIndex([97, 0, 0], positions, radii, 2)).toBe(1);
     expect(nearestBodyIndex([97, 0, 0], positions, radii, 2, (i) => i !== 1)).toBe(0);
     expect(nearestBodyIndex([0, 0, 0], positions, radii, 0)).toBe(-1);
+  });
+});
+
+describe('rotating frame', () => {
+  const close = (a: readonly number[], b: readonly number[], digits = 9) => a.forEach((v, k) => expect(v).toBeCloseTo(b[k], digits));
+
+  it('orbitFrame maps x to the radial direction and z to the normal made perpendicular', () => {
+    const q = orbitFrame([0, 5, 0], [0.1, 0.2, 1])!;
+    close(rotateVec(q, [1, 0, 0]), [0, 1, 0]);
+    const z = rotateVec(q, [0, 0, 1]);
+    expect(z[1]).toBeCloseTo(0, 12);
+    expect(Math.hypot(...z)).toBeCloseTo(1, 12);
+    close(rotateVec(q, [0, 1, 0]), [-z[2], 0, z[0]]); // y = z × x, tangential
+    expect(orbitFrame([0, 0, 0], [0, 0, 1])).toBeNull();
+    expect(orbitFrame([0, 0, 2], [0, 0, 1])).toBeNull();
+  });
+
+  it('measuredNormal is the unit angular momentum direction, null without motion', () => {
+    close(measuredNormal([1, 0, 0], [Math.cos(0.1), Math.sin(0.1), 0])!, [0, 0, 1], 12);
+    close(measuredNormal([1, 0, 0], [Math.cos(0.1), -Math.sin(0.1), 0])!, [0, 0, -1], 12);
+    expect(measuredNormal([1, 0, 0], [1, 0, 0])).toBeNull();
+    expect(measuredNormal([1, 0, 0], [2, 0, 0])).toBeNull(); // radial
+  });
+
+  it('measuredNormal ignores a turn of more than 90° between frames (aliased: the Moon at 14 yr/s)', () => {
+    // Up to 90° the direction is measured; past it the sampled turn cannot be told from its opposite.
+    close(measuredNormal([1, 0, 0], [Math.cos(1.5), Math.sin(1.5), 0])!, [0, 0, 1], 12);
+    expect(measuredNormal([1, 0, 0], [Math.cos(1.7), Math.sin(1.7), 0])).toBeNull();
+    expect(measuredNormal([1, 0, 0], [Math.cos(3), -Math.sin(3), 0])).toBeNull();
+  });
+
+  it('smoothNormal starts at the first measurement, follows with the time constant and keeps it without one', () => {
+    expect(smoothNormal(null, [0, 0, 1], 0.016)).toEqual([0, 0, 1]);
+    expect(smoothNormal([0, 0, 1], null, 0.016)).toEqual([0, 0, 1]);
+    const n = smoothNormal([0, 0, 1], [0, 1, 0], ROTATING_TAU_S)!;
+    // One time constant: 63% of the way (before renormalising), i.e. atan(0.632 / 0.368) from z.
+    expect(Math.atan2(n[1], n[2])).toBeCloseTo(Math.atan2(1 - Math.exp(-1), Math.exp(-1)), 12);
+  });
+
+  it('frameStep turns an offset with the frame: the parent stays in the same direction from the camera', () => {
+    const normal: Vec3 = [0, 0, 1];
+    let r: Quat = [0, 0, 0, 1];
+    let qPrev = orbitFrame([1, 0, 0], normal)!;
+    // A camera behind the body, looking past it at the parent: offset (+x, +z) from the body at angle 0.
+    const offset: Vec3 = [2, 0, 1];
+    for (let k = 1; k <= 90; k++) {
+      const a = (k * Math.PI) / 180;
+      const qNow = orbitFrame([Math.cos(a), Math.sin(a), 0], normal)!;
+      r = frameStep(r, qPrev, qNow);
+      qPrev = qNow;
+    }
+    // A quarter orbit later the offset has turned a quarter turn about the normal, like the radial direction.
+    close(rotateVec(r, offset), [0, 2, 1]);
+  });
+});
+
+describe('parent blend (locked camera at extreme warp)', () => {
+  const DEG = Math.PI / 180;
+
+  it('orbitTurn is the angle between two offsets from the parent, folded into [0, π]', () => {
+    expect(orbitTurn([1, 0, 0], [Math.cos(0.3), Math.sin(0.3), 0])).toBeCloseTo(0.3, 12);
+    expect(orbitTurn([1, 0, 0], [Math.cos(0.3), -Math.sin(0.3), 0])).toBeCloseTo(0.3, 12);
+    expect(orbitTurn([2, 0, 0], [-5, 0, 0])).toBeCloseTo(Math.PI, 12);
+    // 350° looks like 10°: a fold can only make a turn look smaller, never larger.
+    expect(orbitTurn([1, 0, 0], [Math.cos(350 * DEG), Math.sin(350 * DEG), 0])).toBeCloseTo(10 * DEG, 12);
+    expect(orbitTurn([1e11, 0, 0], [1e11, 1, 0])).toBeCloseTo(1e-11, 20); // tiny turns at large radii
+    expect(orbitTurn([0, 0, 0], [1, 0, 0])).toBe(0);
+  });
+
+  it('heldTurn takes a larger measurement at once and lets a smaller one decay with the hold time', () => {
+    expect(heldTurn(0.1, 0.5, 0.016)).toBe(0.5);
+    expect(heldTurn(0.5, 0.1, PARENT_BLEND_HOLD_S)).toBeCloseTo(0.5 * Math.exp(-1), 12);
+    expect(heldTurn(0.5, 0.4, 0.016)).toBeCloseTo(0.5 * Math.exp(-0.016 / PARENT_BLEND_HOLD_S), 12);
+    expect(heldTurn(0.5, 0.1, 0)).toBe(0.5);
+  });
+
+  it('heldTurn scales the held turn down at once when the simulated time per frame drops (lower warp)', () => {
+    expect(heldTurn(Math.PI, 0.01, 0, PARENT_BLEND_HOLD_S, 0.01)).toBeCloseTo(0.01 * Math.PI, 12);
+    expect(heldTurn(0.5, 0.6, 0, PARENT_BLEND_HOLD_S, 0.01)).toBe(0.6);
+    // More time per frame never raises the held value: only a measurement does.
+    expect(heldTurn(0.5, 0.1, 0, PARENT_BLEND_HOLD_S, 10)).toBe(0.5);
+  });
+
+  it('parentBlendTarget is 0 for slow orbits or a close camera, 1 when the orbit is both too fast and in view', () => {
+    const [a0, a1] = PARENT_BLEND_ANGLE;
+    const [d0, d1] = PARENT_BLEND_DISTANCE;
+    const r = 1.5e11;
+    expect(a0).toBeCloseTo(20 * DEG, 12);
+    expect(a1).toBeCloseTo(30 * DEG, 12);
+    // Slow: never, at any distance.
+    expect(parentBlendTarget(a0, 100 * r, r)).toBe(0);
+    expect(parentBlendTarget(1 * DEG, 100 * r, r)).toBe(0);
+    // Close: never, at any speed.
+    expect(parentBlendTarget(Math.PI, d0 * r, r)).toBe(0);
+    expect(parentBlendTarget(Math.PI, 0.01 * r, r)).toBe(0);
+    // Fast and far.
+    expect(parentBlendTarget(a1, d1 * r, r)).toBe(1);
+    expect(parentBlendTarget(Math.PI, 10 * r, r)).toBe(1);
+    // In between: the product of two smoothsteps, monotonic in both.
+    const mid = parentBlendTarget((a0 + a1) / 2, ((d0 + d1) / 2) * r, r);
+    expect(mid).toBeCloseTo(0.25, 12);
+    expect(parentBlendTarget(25 * DEG, 1.5 * r, r)).toBeGreaterThan(parentBlendTarget(22 * DEG, 1.5 * r, r));
+    expect(parentBlendTarget(25 * DEG, 1.5 * r, r)).toBeGreaterThan(parentBlendTarget(25 * DEG, 1.2 * r, r));
+    // No orbit to see.
+    expect(parentBlendTarget(Math.PI, 10 * r, 0)).toBe(0);
+    expect(parentBlendTarget(NaN, 10 * r, r)).toBe(0);
+  });
+
+  it('parentBlendTarget keeps the locked body on screen: its offset from the centre stays below 0.6 × distance', () => {
+    // The landscape half-width at a 45° field of view is ~0.74 × distance.
+    for (let x = 0.1; x < 5; x += 0.01) expect(parentBlendTarget(Math.PI, x, 1)).toBeLessThanOrEqual(0.6 * x + 1e-12);
+  });
+
+  it('approachBlend low-passes with the time constant, never overshoots, and snaps to exactly 0 or 1', () => {
+    expect(approachBlend(0, 1, PARENT_BLEND_TAU_S)).toBeCloseTo(1 - Math.exp(-1), 12);
+    expect(approachBlend(1, 0, PARENT_BLEND_TAU_S)).toBeCloseTo(Math.exp(-1), 12);
+    expect(approachBlend(0.3, 0.7, 0)).toBe(0.3);
+    expect(approachBlend(PARENT_BLEND_SNAP / 2, 0, 0.016)).toBe(0);
+    expect(approachBlend(1 - PARENT_BLEND_SNAP / 2, 1, 0.016)).toBe(1);
+    // A long stall does not jump past the target.
+    expect(approachBlend(0, 1, 100)).toBe(1);
+    // A few seconds after the target drops to 0, the blend is exactly 0 again (today's camera).
+    let w = 1;
+    for (let k = 0; k < 600; k++) w = approachBlend(w, 0, 1 / 60);
+    expect(w).toBe(0);
+  });
+
+  it('blendCentre slides from the body (exactly, at w = 0) to the parent', () => {
+    const body: Vec3 = [1.4e11, 5e10, 1e3];
+    const parent: Vec3 = [1e6, -2e6, 0];
+    expect(blendCentre(body, parent, 0)).toEqual(body);
+    expect(blendCentre(body, parent, 1)).toEqual(parent);
+    expectVec(blendCentre(body, parent, 0.25), [0, 1, 2].map((k) => body[k] + 0.25 * (parent[k] - body[k])) as Vec3, 0);
+  });
+
+  it('frameStep with a fraction applies only that share of the frame turn (the rotating frame fades out)', () => {
+    const normal: Vec3 = [0, 0, 1];
+    const q0 = orbitFrame([1, 0, 0], normal)!;
+    const q1 = orbitFrame([Math.cos(0.4), Math.sin(0.4), 0], normal)!;
+    const id: Quat = [0, 0, 0, 1];
+    expectSameRotation(frameStep(id, q0, q1, 1), frameStep(id, q0, q1));
+    expectSameRotation(frameStep(id, q0, q1, 0), id);
+    expectSameRotation(frameStep(id, q0, q1, 0.25), quatFromAxisAngle([0, 0, 1], 0.1));
   });
 });

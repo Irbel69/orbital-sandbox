@@ -2,14 +2,16 @@ import { useStore } from 'zustand';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { DAY } from '../physics/constants';
 import type { CameraMode } from '../render/CameraController';
+import type { OrbitsMode } from '../render/overlayObjects';
 import type { ScaleMode, TrailFrame } from '../render/SceneView';
 import type { HierarchyEntry, InspectData } from '../sim/inspect';
 import type { BodyInfo } from '../sim/protocol';
 import type { RewindEntryInfo } from '../sim/rewind';
-import type { TemplateId } from '../scenarios/templates';
+import { balancesByDefault, templateById, type TemplateId } from '../scenarios/templates';
+import { parseQuickBar, QUICK_BAR_KEY, togglePin } from './bodyCatalog';
 import type { ScenarioId } from '../scenarios/types';
 import { nextWarp } from './format';
-import { IDLE, placementStep, type Commit, type Placement, type PlacementEvent } from './placement';
+import { IDLE, placementStep, type AimForecast, type Commit, type Placement, type PlacementEvent } from './placement';
 import { acceptSample, smoothAchieved, snapWarp } from './warp';
 
 export const INITIAL_WARP = DAY;
@@ -22,14 +24,15 @@ export interface Display {
   grid: boolean;
   /** H: habitable zones. */
   habitable: boolean;
-  /** O: osculating orbits. */
-  orbits: boolean;
+  /** O: osculating orbits of every body, of the selected one (plus its predicted path), or none. */
+  orbits: OrbitsMode;
 }
 
 const INITIAL_DISPLAY: Display = {
-  labels: true, trails: 'star', scale: 'visual', grid: false, habitable: false, orbits: false,
+  labels: true, trails: 'origin', scale: 'visual', grid: false, habitable: false, orbits: 'off',
 };
-const NEXT_TRAILS: Record<TrailFrame, TrailFrame> = { off: 'star', star: 'focus', focus: 'off' };
+const NEXT_ORBITS: Record<OrbitsMode, OrbitsMode> = { off: 'all', all: 'selected', selected: 'off' };
+const NEXT_TRAILS: Record<TrailFrame, TrailFrame> = { origin: 'parent', parent: 'focus', focus: 'off', off: 'origin' };
 
 /**
  * UI state. React components read it with `useSim`; `App` mirrors it into `SimClient` and `SceneView`
@@ -52,6 +55,12 @@ export interface SimState {
   lockRequest: number;
   /** As the view reports it. */
   cameraMode: CameraMode;
+  /** K: the locked camera rotates with the locked body's orbit (as the view reports it). */
+  rotating: boolean;
+  setRotating(on: boolean): void;
+  /** Bumped by the K key and the HUD button: `App` toggles the view's rotating frame. */
+  rotatingRequest: number;
+  requestRotating(): void;
   /** The body in the inspector. A click selects without moving the camera; locking selects too. */
   selectedId: number | null;
   display: Display;
@@ -64,8 +73,18 @@ export interface SimState {
   error: string | null;
   /** Placing a new body (see placement.ts). */
   placement: Placement;
+  /**
+   * Balance momentum when the body being placed is added (the rest of the system takes the opposite
+   * momentum, so nothing drifts). Set when a placement starts (on for stars and stellar remnants,
+   * `balancesByDefault`); M toggles it.
+   */
+  balance: boolean;
+  toggleBalance(): void;
   /** Why a placement ended without the user asking (e.g. its reference body was deleted); null if none. */
   placementNotice: string | null;
+  /** What the latest prediction of the current aim says (orbit, escape, impact); null outside an aim. */
+  aimForecast: AimForecast | null;
+  setAimForecast(f: AimForecast | null): void;
 
   /** The loaded scenario, or the base scenario of a loaded scene; null before the first load. */
   scenario: ScenarioId | null;
@@ -90,8 +109,10 @@ export interface SimState {
   toggleLabels(): void;
   cycleTrails(): void;
   toggleScale(): void;
-  /** Flips one of the boolean overlays (grid, habitable zones, orbits). */
-  toggleOverlay(key: 'grid' | 'habitable' | 'orbits'): void;
+  /** Flips one of the boolean overlays (grid, habitable zones). */
+  toggleOverlay(key: 'grid' | 'habitable'): void;
+  /** O: orbits of every body → of the selected body only → none. */
+  cycleOrbits(): void;
   /** A scenario loaded: new bodies, lock and selection on the initial body, no hierarchy or inspection yet. */
   loaded(bodies: readonly BodyInfo[], lockedId: number): void;
   /**
@@ -134,6 +155,13 @@ export interface SimState {
   /** F1 or ?: the help overlay with every binding. */
   helpOpen: boolean;
   setHelp(open: boolean): void;
+  /** N or the palette's Add button: the catalog of every template. */
+  catalogOpen: boolean;
+  setCatalog(open: boolean): void;
+  /** The templates on the palette's quick bar, hotkeys 1–8 in order; saved in localStorage. */
+  quickBar: readonly TemplateId[];
+  /** Pins a template to the end of the quick bar or unpins it (a full bar takes no more). */
+  togglePin(template: TemplateId): void;
   /** A short message at the bottom of the screen (deleted, undone, …); null for none. `seq` restarts its timer. */
   toast: { text: string; seq: number } | null;
   showToast(text: string | null): void;
@@ -147,13 +175,35 @@ export interface SimState {
   setError(message: string): void;
 }
 
+type QuickBarStorage = Pick<Storage, 'getItem' | 'setItem'>;
+
 interface StoreOptions {
   /** Clock for warp and pause changes, in the same ms as `setStats`'s receivedAt. */
   now?: () => number;
+  /** Where the quick bar is kept: localStorage by default; null for none (the default bar, not saved). */
+  storage?: QuickBarStorage | null;
+}
+
+/** localStorage, or null where it is missing or blocked (tests, private modes). */
+function defaultStorage(): QuickBarStorage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readQuickBar(storage: QuickBarStorage | null): TemplateId[] {
+  try {
+    return parseQuickBar(storage?.getItem(QUICK_BAR_KEY) ?? null);
+  } catch {
+    return parseQuickBar(null);
+  }
 }
 
 export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
   const now = opts.now ?? (() => performance.now());
+  const storage = opts.storage === undefined ? defaultStorage() : opts.storage;
   /** When the warp or pause last changed, and the receive time of the last frame sampled. */
   let changedAt = -Infinity;
   let sampledAt: number | null = null;
@@ -167,6 +217,10 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     lockedId: null,
     lockRequest: 0,
     cameraMode: 'locked',
+    rotating: false,
+    setRotating: (on) => set({ rotating: on }),
+    rotatingRequest: 0,
+    requestRotating: () => set((s) => ({ rotatingRequest: s.rotatingRequest + 1 })),
     selectedId: null,
     display: INITIAL_DISPLAY,
     bodies: new Map(),
@@ -175,6 +229,10 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     error: null,
     placement: IDLE,
     placementNotice: null,
+    aimForecast: null,
+    setAimForecast: (f) => set({ aimForecast: get().placement.mode === 'aiming' ? f : null }),
+    balance: false,
+    toggleBalance: () => set((s) => ({ balance: !s.balance })),
     toast: null,
     rewind: [],
     scenario: null,
@@ -208,6 +266,7 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     cycleTrails: () => get().setDisplay({ trails: NEXT_TRAILS[get().display.trails] }),
     toggleScale: () => get().setDisplay({ scale: get().display.scale === 'real' ? 'visual' : 'real' }),
     toggleOverlay: (key) => get().setDisplay({ [key]: !get().display[key] }),
+    cycleOrbits: () => get().setDisplay({ orbits: NEXT_ORBITS[get().display.orbits] }),
     loaded: (bodies, lockedId) => {
       lostSelection = null;
       set({
@@ -256,8 +315,15 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
         };
       }),
     placementEvent: (ev) => {
-      const { state, commit, notice } = placementStep(get().placement, ev);
-      if (state !== get().placement) set({ placement: state });
+      const prev = get().placement;
+      const { state, commit, notice } = placementStep(prev, ev);
+      if (state !== prev) set({ placement: state });
+      // A forecast belongs to one aim.
+      if ((state.mode !== 'aiming' || prev.mode !== 'aiming') && get().aimForecast !== null) set({ aimForecast: null });
+      if (ev.type === 'start') {
+        const t = templateById(ev.template);
+        set({ balance: t !== undefined && balancesByDefault(t) });
+      }
       if (notice !== undefined) set({ placementNotice: notice });
       else if (ev.type === 'start' && get().placementNotice !== null) set({ placementNotice: null });
       return commit;
@@ -277,6 +343,19 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     setTexturesPending: (n) => set({ texturesPending: n }),
     helpOpen: false,
     setHelp: (open) => set({ helpOpen: open }),
+    catalogOpen: false,
+    setCatalog: (open) => set({ catalogOpen: open }),
+    quickBar: readQuickBar(storage),
+    togglePin: (template) => {
+      const quickBar = togglePin(get().quickBar, template);
+      if (quickBar === get().quickBar) return;
+      set({ quickBar });
+      try {
+        storage?.setItem(QUICK_BAR_KEY, JSON.stringify(quickBar));
+      } catch {
+        // Full or blocked storage: the bar still changes for this session.
+      }
+    },
     cancelPlacement: () => {
       get().placementEvent({ type: 'cancel' });
     },

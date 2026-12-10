@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AU } from './constants';
-import { predictTrajectory } from './predict';
+import { TrajectoryStepper, predictTrajectory } from './predict';
 import { BodyState, Kind, type BodyInit } from './state';
 import { M_EARTH, M_SUN, twoBody } from './testUtils';
 
@@ -48,6 +48,38 @@ describe('predictTrajectory', () => {
     // Half a period later it is on the far side.
     const h = 3 * (steps / 4);
     expect(points[h] / earth.x).toBeCloseTo(-1, 5);
+  });
+
+  it('tracks another body at the same samples, so the path can be drawn in its co-moving frame', () => {
+    // The same circular orbit around a Sun that moves at 30 km/s (both bodies boosted): in the world
+    // frame the path is a long helix-like smear; relative to the tracked Sun it stays on the circle.
+    const { state, sun, earth, period } = sunAndEarth();
+    const boost = 3e4;
+    state.vx[0] += boost;
+    const moving = { ...earth, vx: earth.vx + boost };
+    const steps = 200;
+    const { points, tracked } = predictTrajectory(state, moving, { dt: period / steps, steps, sampleEvery: 2, trackId: sun });
+    expect(tracked).not.toBeNull();
+    expect(tracked!.length).toBe(points.length);
+    expect(Array.from(tracked!.subarray(0, 3))).toEqual([state.x[0], state.y[0], state.z[0]]);
+    let maxDev = 0;
+    for (let k = 0; k < points.length; k += 3) {
+      const r = Math.hypot(points[k] - tracked![k], points[k + 1] - tracked![k + 1], points[k + 2] - tracked![k + 2]);
+      maxDev = Math.max(maxDev, Math.abs(r / AU - 1));
+    }
+    // Measured at 1.0035e-6, the same as without the boost to 8 digits (Galilean invariance): the
+    // Yoshida-4 radial wobble at T/200. 2e-6 keeps a 2× margin; a frame bug would be of order 1.
+    expect(maxDev).toBeLessThan(2e-6);
+    // The world-frame path moved by about boost × period: nowhere near a circle.
+    const last = points.length - 3;
+    expect(Math.hypot(points[last] - points[0], points[last + 1] - points[1])).toBeGreaterThan(0.9 * boost * period);
+  });
+
+  it('tracks nothing without trackId, or for an id that is not there', () => {
+    const { state, earth, period } = sunAndEarth();
+    const opts = { dt: period / 10, steps: 10, sampleEvery: 1 };
+    expect(predictTrajectory(state, earth, opts).tracked).toBeNull();
+    expect(predictTrajectory(state, earth, { ...opts, trackId: 999 }).tracked).toBeNull();
   });
 
   it('stops at an impact and reports the body it hits', () => {
@@ -117,5 +149,24 @@ describe('predictTrajectory', () => {
     ]) {
       expect(() => predictTrajectory(state, earth, opts)).toThrow(RangeError);
     }
+  });
+
+  it('gives the same result in slices (TrajectoryStepper), with or without an impact', () => {
+    const { state, earth, period } = sunAndEarth();
+    const opts = { dt: period / 200, steps: 403, sampleEvery: 4 };
+    const whole = predictTrajectory(state, earth, opts);
+    const stepper = new TrajectoryStepper(state, earth, opts);
+    let slices = 0;
+    while (!stepper.advance(37)) slices++;
+    expect(slices).toBe(10);
+    expect(stepper.stepsDone).toBe(403);
+    expect(stepper.result()).toEqual(whole);
+    // Straight into the Sun: stops at the contact in a slice, like the whole prediction.
+    const fall = { ...earth, vx: 0, vy: 0, vz: 0 };
+    const hitWhole = predictTrajectory(state, fall, opts);
+    expect(hitWhole.impactId).not.toBeNull();
+    const hit = new TrajectoryStepper(state, fall, opts);
+    while (!hit.done) hit.advance(5);
+    expect(hit.result()).toEqual(hitWhole);
   });
 });

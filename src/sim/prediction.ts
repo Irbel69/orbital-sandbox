@@ -15,6 +15,20 @@ const STEPS_PER_PERIOD = 200;
  * In the Solar System (11 bodies + the new one) that is ~4,760 steps, about 6.5 months at dt = 1 h.
  */
 export const PREDICT_WORK_BUDGET = 1e6;
+/**
+ * The work budget of the selected body's predicted path (O), refreshed every PATH_INTERVAL_MS while time
+ * runs: about 17 ms on the dev machine at 70 ns per pair (2.4–5 ms in Node on a fast one). The worker
+ * spreads it over ticks in slices of PATH_SLICE_WORK, so it never stalls one.
+ */
+export const PATH_WORK_BUDGET = 2.5e5;
+/**
+ * Pair evaluations of the path integrated per worker tick (and right away on the request): ~2.8 ms at the
+ * dev machine's 70 ns per pair, so the whole budget takes at most 7 ticks (~115 ms) and the path keeps
+ * its full quality (two periods at period/200).
+ */
+export const PATH_SLICE_WORK = 4e4;
+/** Wall time between two predicted-path requests while time runs (ms). */
+export const PATH_INTERVAL_MS = 1000;
 
 type Vec = readonly [number, number, number];
 
@@ -40,19 +54,32 @@ export interface PredictionSettings {
 }
 
 /**
+ * Pair evaluations of one prediction step with `massiveCount` massive bodies plus the predicted one: three
+ * force evaluations of M(M−1)/2 pairs (Yoshida-4) and M contact tests.
+ */
+export function pairsPerStep(massiveCount: number): number {
+  const m = massiveCount + 1;
+  return 3 * ((m * (m - 1)) / 2) + m;
+}
+
+/**
  * Settings for one trajectory prediction: about two periods of the orbit around the dominant body at the
  * scenario's dt (or period/200 if that is finer), at most MAX_PREDICT_STEPS and at most what the work
  * budget allows for `massiveCount` massive bodies (plus the new one); and a sampling interval that gives
  * at most ~600 points. An unbound orbit (period Infinity) gets the cap. The budget always wins: if it
  * allows fewer than 10 steps (more than ~260 massive bodies), the result is `tooExpensive` with 0 steps.
+ * `budget` (pair evaluations) defaults to PREDICT_WORK_BUDGET. With `periodDt`, a bound orbit is stepped at
+ * period/200 even when that is coarser than the scenario's dt (the selected body's path: two whole periods
+ * within a small budget, accurate enough for a preview).
  */
-export function predictionSettings(opts: { period: number; baseDt: number; massiveCount: number }): PredictionSettings {
-  const { period, baseDt, massiveCount } = opts;
+export function predictionSettings(
+  opts: { period: number; baseDt: number; massiveCount: number; budget?: number; periodDt?: boolean },
+): PredictionSettings {
+  const { period, baseDt, massiveCount, budget: work = PREDICT_WORK_BUDGET, periodDt = false } = opts;
   const bound = Number.isFinite(period) && period > 0;
-  const dt = bound ? Math.min(baseDt, period / STEPS_PER_PERIOD) : baseDt;
-  const m = massiveCount + 1;
-  const pairsPerStep = 3 * ((m * (m - 1)) / 2) + m;
-  const budget = Math.floor(PREDICT_WORK_BUDGET / pairsPerStep);
+  const finer = bound ? Math.min(baseDt, period / STEPS_PER_PERIOD) : baseDt;
+  const dt = bound && periodDt ? period / STEPS_PER_PERIOD : finer;
+  const budget = Math.floor(work / pairsPerStep(massiveCount));
   if (budget < MIN_PREDICT_STEPS) return { dt, steps: 0, sampleEvery: 1, tooExpensive: true };
   const wanted = bound ? Math.ceil((2 * period) / dt) : MAX_PREDICT_STEPS;
   const steps = Math.min(wanted, MAX_PREDICT_STEPS, budget);

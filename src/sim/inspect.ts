@@ -33,6 +33,8 @@ export interface InspectData {
   parentId: number | null;
   mass: number;
   radius: number;
+  /** Position lock (the body stays in place). */
+  locked: boolean;
   /** kg/m³; NaN when the radius is 0. */
   density: number;
   /** NaN without a parent. */
@@ -61,11 +63,13 @@ function parentIndex(s: BodyState, parents: Parents, id: number): number {
 export function inspectBody(s: BodyState, parents: Parents, id: number): InspectData | null {
   const i = s.indexOf(id);
   if (i < 0) return null;
-  const mass = s.mass[i], radius = s.radius[i];
+  const mass = s.mass[i], radius = s.radius[i], locked = s.locked[i] === 1;
   const density = radius > 0 ? mass / ((4 / 3) * Math.PI * radius ** 3) : NaN;
   const p = parentIndex(s, parents, id);
   if (p < 0) {
-    return { id, parentId: null, mass, radius, density, distanceToParent: NaN, speedRelParent: NaN, elements: null };
+    return {
+      id, parentId: null, mass, radius, locked, density, distanceToParent: NaN, speedRelParent: NaN, elements: null,
+    };
   }
   const rx = s.x[i] - s.x[p], ry = s.y[i] - s.y[p], rz = s.z[i] - s.z[p];
   const vx = s.vx[i] - s.vx[p], vy = s.vy[i] - s.vy[p], vz = s.vz[i] - s.vz[p];
@@ -82,6 +86,7 @@ export function inspectBody(s: BodyState, parents: Parents, id: number): Inspect
     parentId: s.id[p],
     mass,
     radius,
+    locked,
     density,
     distanceToParent: Math.hypot(rx, ry, rz),
     speedRelParent: Math.hypot(vx, vy, vz),

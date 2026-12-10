@@ -23,15 +23,15 @@ export const SCENARIO_CATALOG: readonly CatalogEntry[] = [
   },
   {
     id: 'binary-star', name: 'Binary star', defaultWarp: 7 * DAY,
-    description: 'Two 0.8 M☉ stars 0.2 AU apart, and a planet that circles both at 1.2 AU.',
+    description: 'Two stars of 0.8 solar masses 0.2 AU apart, and a planet that circles both at 1.2 AU.',
   },
   {
     id: 'rogue-planet', name: 'Rogue planet', defaultWarp: YEAR,
-    description: 'A 5 M♃ planet falls into the Solar System and passes 2 AU from the Sun, 11 years in.',
+    description: 'A planet of 5 Jupiter masses falls into the Solar System and passes 2 AU from the Sun, 11 years in.',
   },
   {
     id: 'small-galaxy', name: 'Small galaxy', defaultWarp: 1e7 * YEAR,
-    description: '400 star clouds in a disk around a 4·10⁹ M☉ core; the disk turns in about 100 Myr.',
+    description: '400 star clouds in a disk around a core of 4 billion solar masses; the disk turns in about 100 Myr.',
   },
   {
     id: 'legacy-2022', name: 'Legacy (2022)', defaultWarp: DAY,

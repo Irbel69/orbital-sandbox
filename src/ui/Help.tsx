@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { BINDINGS } from './bindings';
+import { Bracketed } from './Bracketed';
+import { CloseIcon } from './icons';
 import { simStore, useSim } from './store';
 
 const { setHelp } = simStore.getState();
@@ -18,13 +20,13 @@ export function Help() {
         className="help panel" role="dialog" aria-modal="true" aria-label="Controls" onClick={(e) => e.stopPropagation()}
       >
         <div className="help-head">
-          <span>Controls</span>
-          <button ref={closeRef} type="button" onClick={() => setHelp(false)} aria-label="Close help (Esc)">×</button>
+          <span className="dialog-title">Controls</span>
+          <button ref={closeRef} type="button" onClick={() => setHelp(false)} aria-label="Close help (Esc)"><CloseIcon /></button>
         </div>
         <div className="help-groups">
           {BINDINGS.map((g) => (
             <section key={g.group}>
-              <h2>{g.group}</h2>
+              <h2><Bracketed>{g.group}</Bracketed></h2>
               <dl>
                 {g.items.map(([keys, action]) => (
                   <div key={keys}>

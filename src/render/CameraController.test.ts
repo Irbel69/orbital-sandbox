@@ -505,3 +505,236 @@ describe('CameraController review fixes', () => {
     expect(onZoom).not.toHaveBeenCalled();
   });
 });
+
+describe('CameraController rotating frame (K)', () => {
+  /** Body 1 on a circle of radius 1e11 around body 2 at the origin, at angle `a()` (counter-clockwise). */
+  function orbiting(a: () => number): CameraWorld {
+    const at = (): Vec3 => [1e11 * Math.cos(a()), 1e11 * Math.sin(a()), 0];
+    return {
+      position: (id) => (id === 1 ? at() : id === 2 ? [0, 0, 0] : null),
+      radius: () => 1,
+      axes: () => ({ pole: [0, 0, 1], primeMeridian: [1, 0, 0] }),
+      nearestBody: (p) => ({ center: at(), radius: 1, distance: dist(p, at()) - 1 }),
+      parent: (id) => (id === 1 ? 2 : null),
+    };
+  }
+  /** The parent's direction as the camera sees it (camera axes). */
+  function parentInView(c: CameraController): Vec3 {
+    const p = pose(c);
+    const d: Vec3 = [-p.world[0], -p.world[1], -p.world[2]];
+    const n = Math.hypot(...d);
+    const { right, up, forward } = cameraBasis(p.q);
+    const dot = (u: Vec3) => (u[0] * d[0] + u[1] * d[1] + u[2] * d[2]) / n;
+    return [dot(right), dot(up), dot(forward)];
+  }
+
+  it('keeps the parent fixed on screen while the locked body orbits, and folds the turn in when turned off', () => {
+    const { c } = setup();
+    const onRotating = vi.fn();
+    c.onRotatingChange = onRotating;
+    let angle = 0;
+    const w = orbiting(() => angle);
+    c.jumpTo(1, 1e9);
+    c.update(0, w);
+    expect(c.setRotating(true)).toBe(true);
+    expect(onRotating).toHaveBeenLastCalledWith(true);
+    c.update(16, w);
+    angle = 0.001;
+    c.update(32, w);
+    const start = parentInView(c);
+    for (let k = 1; k <= 120; k++) {
+      angle = 0.001 + (k * Math.PI) / 240; // half an orbit over 2 s
+      c.update(32 + 16 * k, w);
+    }
+    const end = parentInView(c);
+    for (let k = 0; k < 3; k++) expect(end[k]).toBeCloseTo(start[k], 6);
+    const before = pose(c);
+    c.setRotating(false);
+    expect(onRotating).toHaveBeenLastCalledWith(false);
+    c.update(32 + 16 * 121, w);
+    const after = pose(c);
+    for (let k = 0; k < 3; k++) expect(after.world[k]).toBeCloseTo(before.world[k], -2); // m, at 1e11 m: no jump
+    for (let k = 0; k < 4; k++) expect(Math.abs(after.q[k])).toBeCloseTo(Math.abs(before.q[k]), 6);
+  });
+
+  it('is off outside locked mode, and turns off when the camera unlocks', () => {
+    const { c, key } = setup();
+    const w = orbiting(() => 0);
+    c.jumpTo(1, 1e9);
+    c.update(0, w);
+    c.setRotating(true);
+    key('keydown', 'w'); // flying unlocks
+    c.update(16, w);
+    key('keyup', 'w');
+    expect(c.mode).toBe('free');
+    expect(c.rotating).toBe(false);
+    expect(c.setRotating(true)).toBe(false);
+  });
+});
+
+describe('CameraController parent blend (extreme warp)', () => {
+  const R = 1e11;
+  const DEG = Math.PI / 180;
+  /** Body 1 (radius 1e6) on a circle of radius R around body 2 at the origin; `state` drives angle and time. */
+  function system(state: { angle: number; time: number; parent: boolean }): CameraWorld {
+    const at = (): Vec3 => [R * Math.cos(state.angle), R * Math.sin(state.angle), 0];
+    return {
+      position: (id) => (id === 1 ? at() : id === 2 && state.parent ? [0, 0, 0] : null),
+      radius: (id) => (id === 1 ? 1e6 : id === 2 ? 7e8 : null),
+      axes: () => ({ pole: [0, 0, 1], primeMeridian: [1, 0, 0] }),
+      nearestBody: (p) => ({ center: at(), radius: 1e6, distance: dist(p, at()) - 1e6 }),
+      parent: (id) => (id === 1 && state.parent ? 2 : null),
+      time: () => state.time,
+    };
+  }
+  /** Runs `frames` updates 16 ms apart; each turns the body by `turn` rad and advances the time by 1 s. */
+  function run(c: CameraController, w: CameraWorld, state: { angle: number; time: number }, frames: number,
+    turn: number, t0: number, each?: () => void): number {
+    let t = t0;
+    for (let k = 0; k < frames; k++) {
+      state.angle += turn;
+      state.time += turn === 0 ? 0 : 1;
+      t += 16;
+      c.update(t, w);
+      each?.();
+    }
+    return t;
+  }
+
+  it('slides the centre to the parent when the orbit is too fast to follow and in view; the lock stays', () => {
+    const { c } = setup();
+    const state = { angle: 0, time: 0, parent: true };
+    const w = system(state);
+    c.maxDistance = 1e15;
+    c.jumpTo(1, 3 * R);
+    c.update(0, w);
+    let maxStep = 0;
+    let prev = c.parentBlend;
+    expect(prev).toBe(0);
+    run(c, w, state, 300, 137 * DEG, 0, () => {
+      maxStep = Math.max(maxStep, Math.abs(c.parentBlend - prev));
+      prev = c.parentBlend;
+    });
+    expect(c.parentBlend).toBe(1);
+    expect(c.lockedId).toBe(1);
+    expect(c.mode).toBe('locked');
+    expect(Math.hypot(...c.origin)).toBeLessThan(1e-6 * R); // centred on the parent
+    expect(c.distance).toBe(3 * R);
+    // Never a jump: the weight moves at most dt / τ per frame (the low-pass).
+    expect(maxStep).toBeLessThanOrEqual(0.016 / 0.5 + 1e-12);
+    // The camera keeps looking at the parent, which stays put on screen while the body circles.
+    const p = pose(c);
+    expect(dist(p.world, [0, 0, 0])).toBeCloseTo(3 * R, -3);
+  });
+
+  it('stays exactly on the body at slow warp, even zoomed far out', () => {
+    const { c } = setup();
+    const state = { angle: 0, time: 0, parent: true };
+    const w = system(state);
+    c.jumpTo(1, 10 * R);
+    c.update(0, w);
+    run(c, w, state, 200, 2 * DEG, 0, () => {
+      expect(c.origin).toEqual([R * Math.cos(state.angle), R * Math.sin(state.angle), 0]);
+    });
+  });
+
+  it('stays exactly on the body at extreme warp when zoomed in close', () => {
+    const { c } = setup();
+    const state = { angle: 0, time: 0, parent: true };
+    const w = system(state);
+    c.jumpTo(1, 0.1 * R);
+    c.update(0, w);
+    run(c, w, state, 200, 137 * DEG, 0, () => {
+      expect(c.origin).toEqual([R * Math.cos(state.angle), R * Math.sin(state.angle), 0]);
+    });
+  });
+
+  it('holds while time stands still, and slides back to the body after the warp drops', () => {
+    const { c } = setup();
+    const state = { angle: 0, time: 0, parent: true };
+    const w = system(state);
+    c.jumpTo(1, 3 * R);
+    c.update(0, w);
+    let t = run(c, w, state, 300, 137 * DEG, 0);
+    t = run(c, w, state, 200, 0, t); // paused
+    expect(Math.hypot(...c.origin)).toBeLessThan(1e-6 * R);
+    run(c, w, state, 600, 1 * DEG, t);
+    expect(c.origin).toEqual([R * Math.cos(state.angle), R * Math.sin(state.angle), 0]);
+  });
+
+  it('does not slide when zooming out right after the warp drops (the held turn follows the warp)', () => {
+    const { c } = setup();
+    const state = { angle: 0, time: 0, parent: true };
+    const w = system(state);
+    c.jumpTo(1, 0.1 * R); // close: no blend, but the fast turn is measured and held
+    c.update(0, w);
+    let t = run(c, w, state, 100, 137 * DEG, 0);
+    expect(c.parentBlend).toBe(0);
+    c.distance = 3 * R;
+    // 100 times less simulated time per frame.
+    for (let k = 0; k < 300; k++) {
+      state.angle += 1.37 * DEG;
+      state.time += 0.01;
+      t += 16;
+      c.update(t, w);
+      expect(c.parentBlend).toBe(0);
+    }
+  });
+
+  it('slides back without a jump when the parent disappears', () => {
+    const { c } = setup();
+    const state = { angle: 0, time: 0, parent: true };
+    const w = system(state);
+    c.jumpTo(1, 3 * R);
+    c.update(0, w);
+    let t = run(c, w, state, 300, 137 * DEG, 0);
+    state.parent = false;
+    const before = [...c.origin] as Vec3;
+    t += 16;
+    c.update(t, w); // the body stands still this frame
+    expect(dist(c.origin, before)).toBeLessThan(0.05 * R);
+    run(c, w, state, 600, 137 * DEG, t);
+    expect(c.origin).toEqual([R * Math.cos(state.angle), R * Math.sin(state.angle), 0]);
+  });
+
+  it('unlocking keeps the exact pose while the centre is on the parent; zoom limits are unchanged', () => {
+    const { c, key, wheel } = setup();
+    const state = { angle: 0, time: 0, parent: true };
+    const w = system(state);
+    c.maxDistance = 1e15;
+    c.jumpTo(1, 3 * R);
+    c.update(0, w);
+    const t = run(c, w, state, 300, 137 * DEG, 0);
+    const before = pose(c);
+    key('keydown', 'q'); // roll only: stays locked
+    key('keyup', 'q');
+    key('keydown', 'w'); // flying unlocks, from the current pose
+    c.update(t, w); // dt = 0: no motion this update
+    key('keyup', 'w');
+    expect(c.mode).toBe('free');
+    const after = pose(c);
+    expect(dist(after.world, before.world)).toBeLessThan(1);
+    // Locked zoom still stops at minDistance from the locked body.
+    c.jumpTo(1, 2e6);
+    c.minDistance = 1.5e6;
+    for (let k = 0; k < 50; k++) wheel(-500);
+    expect(c.distance).toBe(1.5e6);
+  });
+
+  it('fades the rotating frame out: with the centre on the parent the view no longer co-rotates', () => {
+    const { c } = setup();
+    const state = { angle: 0, time: 0, parent: true };
+    const w = system(state);
+    c.jumpTo(1, 3 * R);
+    c.update(0, w);
+    c.setRotating(true);
+    // 45°/frame: the rotating frame can still measure it, but it is too fast to follow.
+    const t = run(c, w, state, 300, 45 * DEG, 0);
+    const q0 = pose(c).q;
+    run(c, w, state, 20, 45 * DEG, t);
+    const q1 = pose(c).q;
+    for (let k = 0; k < 4; k++) expect(q1[k]).toBeCloseTo(q0[k], 9);
+    expect(Math.hypot(...c.origin)).toBeLessThan(1e-6 * R);
+    expect(c.rotating).toBe(true);
+  });
+});

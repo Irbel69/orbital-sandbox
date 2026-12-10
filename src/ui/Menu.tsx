@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ChevronDown } from './icons';
 
 /**
  * A button that opens a panel below it. A click outside, Esc (inside the menu) or `close()` closes it.
@@ -27,7 +28,7 @@ export function Menu(props: { label: string; title: string; children: (close: ()
       }}
     >
       <button type="button" className="menu-button" aria-expanded={open} title={props.title} onClick={() => setOpen(!open)}>
-        {props.label} ▾
+        {props.label} <ChevronDown />
       </button>
       {open && <div className="menu-panel panel">{props.children(close)}</div>}
     </div>

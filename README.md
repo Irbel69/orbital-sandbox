@@ -17,7 +17,7 @@ Orbital Sandbox is a 3D Newtonian gravity sandbox that runs in the browser, in t
 ## Features
 
 - **The real Solar System:** the Sun, the eight planets and the Moon at J2000. The ephemeris comes from JPL's approximate orbital elements and is checked against Horizons (see "How it works").
-- **Create and throw:** pick a template (asteroid, moon, rocky planet, gas giant, red dwarf, Sun-like star), click to place it, or drag to throw it. A dashed line predicts its path and marks where it will hit something.
+- **Create and throw:** pick a template (asteroid, moon, rocky planet, gas giant, red dwarf, Sun-like star), click to put it on a circular orbit around whatever dominates there, or drag to throw it (100 px of drag is the circular speed, at any zoom or view angle). A dashed line predicts its path and marks where it will hit something, and the hint says what it will orbit or escape.
 - **Collisions:** bodies merge, keeping mass and momentum. Energetic impacts flash and throw out a cone of debris particles.
 - **Camera:** orbit a body, fly freely with WASD, or land on a surface and look around. The camera follows the body it is locked on.
 - **Overlays:** orbits (osculating conics), habitable zones, a polar grid, labels, trails, and icon or true scale.
@@ -40,7 +40,7 @@ Open them from **Scenarios** at the top left.
 | Small galaxy | 400 star clouds in a disk around a 4·10⁹ M☉ core; the disk turns in about 100 Myr. |
 | Legacy (2022) | The layout of the 2022 original: the Sun and eight planets lined up on one axis. |
 
-**Rewind:** a snapshot is kept every second of play. Drag the ⟲ slider in the time bar and release to go back, or press **B** to step back one snapshot. Rewinding pauses; **Ctrl+Z** returns to where you were.
+**Rewind:** a snapshot is kept every second of play. Drag the rewind slider in the time bar and release to go back, or press **B** to step back one snapshot. Rewinding pauses; **Ctrl+Z** returns to where you were.
 
 **Scene** (top left): share the scene as a link, save it under a name in this browser, or export and import it as a JSON file.
 
@@ -50,7 +50,9 @@ The bindings follow the modern Universe Sandbox. Press **F1** or **?** in the ap
 
 | Input | Action |
 |---|---|
+| Hover a body | Ring around it, its name and a brighter trail |
 | Click a body | Select it (opens the inspector) |
+| Click the selected body | Fly there and lock the camera on it |
 | Click empty space | Deselect |
 | Double-click a body | Lock the camera on it: fly there, then follow |
 | Left or right drag | Locked: orbit the body. Free or landed: look around |
@@ -61,16 +63,18 @@ The bindings follow the modern Universe Sandbox. Press **F1** or **?** in the ap
 | ↑ / ↓ | Locked: zoom. Free: move forward or back. Landed: look up or down |
 | ← / → | Locked: orbit. Free or landed: turn |
 | C | Land on the selected body; press again to take off |
-| G / H / O | Grid / habitable zones / orbits |
+| K | Rotating frame: the locked camera turns with the body's orbit, so its parent (the Sun for Earth) stays fixed on screen |
+| G / H / O | Grid / habitable zones / orbits (all, selected body only with its predicted path, off) |
 | I | Icons (minimum on-screen size) or real scale |
-| L / T | Labels / trails (around the largest star, around the locked body, off) |
+| L / T | Labels / trails (in the simulation frame, around each body's parent, around the locked body, off) |
 | Space | Pause or resume |
 | , / . (or < / >) | Slower / faster |
-| 1–6 | Place a body: asteroid, moon, rocky planet, gas giant, red dwarf, Sun-like star. Then click to place, drag to throw, or C for a circular orbit |
+| 1–6 | Place a body: asteroid, moon, rocky planet, gas giant, red dwarf, Sun-like star. Then click for a circular orbit, drag to throw (100 px = circular speed), or C for a circular orbit at the pointer |
+| M (while placing) | Balance momentum: the rest of the system takes the opposite momentum, so nothing drifts (on by default for stars) |
 | Delete or Backspace | Delete the selected body |
 | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y | Undo / redo an edit (add, delete, property change) or a rewind |
 | B | Rewind to the previous snapshot (one per second of play) and pause |
-| ⟲ slider (time bar) | Drag to a snapshot, release to rewind there |
+| Rewind slider (time bar) | Drag to a snapshot, release to rewind there |
 | Tab | Hide or show the interface |
 | F10 | Save a screenshot (PNG) |
 | F1 or ? | Show the controls |
@@ -84,7 +88,7 @@ On a touch screen:
 | Double-tap a body | Lock the camera on it |
 | Drag | Orbit the locked body, or look around |
 | Pinch | Zoom |
-| ↶ ↷ ? ⤢ (top bar) | Undo, redo, help, hide the interface (a ⤢ button in the corner brings it back) |
+| Top bar buttons | Undo, redo, help, hide the interface (a button in the corner brings it back) |
 | Inspector buttons | Lock the camera, land or take off, delete |
 | Circular orbit / Cancel | Shown while placing a body |
 
@@ -108,7 +112,7 @@ The simulation lives in a Web Worker, so the main thread only draws. The worker 
 
 - **Three.js** with a floating origin and a logarithmic depth buffer, so one scene can hold a landed camera 13 km above Earth and a galaxy 10²⁰ m across.
 - **Body visuals:** textured spheres oriented by their IAU pole and spin. Earth has clouds and night lights, atmospheres have a glow shell, and Saturn has its rings.
-- **Effects:** bloom on the Sun and impact flashes; a Milky Way sky in galactic orientation; trails stored in float64 relative to a reference body.
+- **Effects:** bloom on the Sun and impact flashes; a Milky Way sky in galactic orientation; trails sampled in the worker after every physics step (so they stay smooth at any warp) and stored in float64 relative to a reference body.
 - **Interface:** a React HUD backed by a zustand store. It never touches the scene during a frame.
 
 ## The 2022 original
@@ -134,7 +138,8 @@ CI (GitHub Actions) runs lint, typecheck, tests and the build on every pull requ
 
 ## Credits
 
-- Planet, Moon, Sun, ring and Milky Way textures: [Solar System Scope](https://www.solarsystemscope.com/textures/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), based on NASA imagery. Details and changes are in [`public/textures/ATTRIBUTION.md`](public/textures/ATTRIBUTION.md).
+- Planet, Moon, Sun and ring textures: [Solar System Scope](https://www.solarsystemscope.com/textures/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), based on NASA imagery.
+- Milky Way panorama: [ESO/S. Brunier](https://www.eso.org/public/images/eso0932a/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Details and changes are in [`public/textures/ATTRIBUTION.md`](public/textures/ATTRIBUTION.md).
 - Ephemeris check data: [NASA/JPL Horizons](https://ssd.jpl.nasa.gov/horizons/). Approximate orbital elements: E. M. Standish, JPL.
 - Built with [three.js](https://threejs.org/), [React](https://react.dev/), [zustand](https://github.com/pmndrs/zustand), [lz-string](https://github.com/pieroxy/lz-string), [Vite](https://vite.dev/), [Vitest](https://vitest.dev/) and TypeScript.
 - Integrator: H. Yoshida, "Construction of higher order symplectic integrators", Physics Letters A 150 (1990).

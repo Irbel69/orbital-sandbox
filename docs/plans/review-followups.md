@@ -30,7 +30,7 @@ From the final M2 review:
 
 ## M4 (inspector)
 
-- **Trail sampling at high warp (open after M4):** trails are sampled on the main thread from interpolated frames, at most once per rendered frame. At 1 yr/s Mercury does ~4 orbits per second, so a 60 Hz display gets ~15 samples per orbit (fewer on a slow frame) and the trail is a jagged polygon. Sample in the worker at sim-step resolution (by the same `shouldSample` rule) and ship new trail points with each frame.
+- **Trail sampling at high warp (done 2026-12-10, `sim/trailSampler.ts`):** trails are sampled on the main thread from interpolated frames, at most once per rendered frame. At 1 yr/s Mercury does ~4 orbits per second, so a 60 Hz display gets ~15 samples per orbit (fewer on a slow frame) and the trail is a jagged polygon. Sample in the worker at sim-step resolution (by the same `shouldSample` rule) and ship new trail points with each frame.
 
 - **Display rules:** done in M4 (`src/sim/inspect.ts`): hyperbolic true anomaly in (−π, π]; ω is NaN ("—") when e < 1e-6, and the anomaly is then the argument of latitude.
 - **Hill radius:** done in M4: capped at d/2 (`computeParents`). The Eggleton Roche lobe would be more accurate for very unequal close binaries if it ever matters.

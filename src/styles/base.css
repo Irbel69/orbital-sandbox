@@ -1,0 +1,73 @@
+/* HUD (docs/plans/2026-12-10-ui-telemetry.md): the page, the HUD frame, panels and the shared button grammar. */
+html, body, #root { margin: 0; height: 100%; background: var(--sub-solid); overflow: hidden; }
+canvas.viewport { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+canvas.viewport:active { cursor: grabbing; }
+canvas.viewport:focus { outline: none; }
+.is-placing canvas.viewport, .is-placing canvas.viewport:active { cursor: crosshair; }
+/* While placing a body, the tree, the inspector and the labels let the pointer through to the scene (dimmed);
+   the palette, the toggles and the time bar stay usable. */
+.is-placing .tree, .is-placing .inspector { opacity: 0.35; }
+.is-placing .tree, .is-placing .tree *, .is-placing .inspector, .is-placing .inspector *,
+.is-placing .body-label { pointer-events: none; }
+
+/* ---------------------------------------------------------------- frame */
+.hud { position: fixed; inset: 0; pointer-events: none; color: var(--fg); user-select: none; -webkit-user-select: none;
+  font: 12px/1.35 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: 0.01em;
+  -webkit-font-smoothing: antialiased;
+  /* Three rows: the header, the side panels (tree left, inspector right, in one cell so a wide pair overlaps
+     instead of overflowing) and the bottom stack. Padded by the safe-area insets (notches, home bar). */
+  box-sizing: border-box; display: grid; grid-template: "header" auto "main" minmax(0, 1fr) "bottom" auto / minmax(0, 1fr);
+  row-gap: 8px; padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
+.hud[hidden] { display: none; }
+.hud a, .hud button, .hud input, .hud select, .hud summary, .hud label { pointer-events: auto; }
+/* No HUD text is selected by a drag (camera or placement) that crosses it; the fields and the inspector's
+   values (name, parent, readouts) stay selectable, so they can be copied. */
+.hud input, .hud textarea, .inspector-head h2, .inspector-sub, .readouts dd { user-select: text; -webkit-user-select: text; }
+/* Keyboard focus: a 2px accent ring drawn inside the control, so a scrolling panel (tree, menus, the switch bank)
+   cannot clip it. */
+.hud :focus-visible, .help :focus-visible, .error-overlay :focus-visible, .show-ui:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: -2px; }
+.hud button, .help button, .error-overlay button { font: inherit; letter-spacing: inherit; color: inherit; cursor: pointer;
+  border-radius: 0; }
+.num { font-variant-numeric: tabular-nums; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.icon-svg { display: block; flex: none; }
+/* Bracketed micro-label: [ BODIES ] 10 */
+.micro, .panel summary, .inspector h3, .scene-menu h3, .help h2 {
+  font-size: 10px; font-weight: 500; letter-spacing: 0.12em; text-transform: uppercase; color: var(--fg-3); }
+.bracket { color: var(--line-2); font-weight: 400; }
+kbd { font: 500 10px/1 var(--mono); letter-spacing: 0.04em; color: var(--fg-2); text-transform: uppercase;
+  display: inline-block; min-width: 9px; padding: 2px 3px; border: 1px solid var(--line-2); border-bottom-width: 2px;
+  text-align: center; background: var(--sunk); }
+
+/* Panels: substrate + 1px rule; inside, 1px dividers, never nested boxes. */
+.panel { pointer-events: auto; background: var(--scan), var(--sub); border: 1px solid var(--line); border-radius: 0;
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+.panel summary { display: flex; align-items: center; gap: 6px; cursor: pointer; padding: 8px 12px; list-style: none;
+  user-select: none; }
+.panel summary::-webkit-details-marker { display: none; }
+.panel summary::before { content: '+'; width: 8px; color: var(--fg-3); }
+.panel[open] > summary::before { content: '\2212'; }
+.panel summary:hover { color: var(--fg); }
+.panel[open] > summary { border-bottom: 1px solid var(--line); }
+.panel-count { margin-left: auto; color: var(--fg-2); letter-spacing: 0.04em; }
+.panel-empty { margin: 0; padding: 10px 12px; color: var(--fg-3); font-size: 11px; }
+
+/* Shared button grammar: square, 1px rule, hover raises, :active presses. */
+.btn, .hud-actions button, .show-ui, .inspector-actions button, .timebar button, .placement-actions button,
+.hud .menu-button, .hud .menu-action, .scene-menu button, .error-overlay button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box;
+  min-height: 26px; padding: 0 10px; background: var(--sub); color: var(--fg); border: 1px solid var(--line);
+  font: 500 11px/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; white-space: nowrap;
+  transition: background-color var(--t-fast), border-color var(--t-fast), transform var(--t-fast) var(--ease); }
+.btn:hover:not(:disabled), .hud-actions button:hover, .show-ui:hover, .inspector-actions button:hover:not(:disabled),
+.timebar button:hover, .placement-actions button:hover, .hud .menu-button:hover, .hud .menu-action:hover,
+.scene-menu button:hover:not(:disabled), .error-overlay button:hover {
+  background: var(--raise); border-color: var(--line-2); }
+.hud button:active:not(:disabled), .hud .menu-action:active, .error-overlay button:active, .show-ui:active {
+  transform: translateY(1px); }
+.hud button:disabled { opacity: 0.4; cursor: default; }
+.hud .danger { color: var(--danger); }
+.inspector-actions .danger:hover:not(:disabled), .scene-menu .danger:hover { border-color: var(--danger);
+  background: var(--danger-dim); }

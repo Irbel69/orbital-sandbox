@@ -1,9 +1,9 @@
 import type { PerspectiveCamera } from 'three';
 import { clampElevation, logLerp, pinchDistance, smoothstep, worldPerPixel, zoomDistance } from './cameraMath';
 import {
-  FLY_BOOST, FLY_TAU_S, MAX_LANDED_PITCH, blendOffset, cameraBasis, clampDolly, flySpeed, flyStep, freeLook, headingOf,
-  isDoubleClick, landedPose, latLonOf, limitApproach, lockFromPose, orbitPose, quatSlerp, rollBy, rotateVec, surfaceFrame,
-  type NearBody, type Quat, type Vec3,
+  FLY_BOOST, FLY_TAU_S, MAX_LANDED_PITCH, approachBlend, blendCentre, blendOffset, cameraBasis, clampDolly, flySpeed, flyStep, frameStep, freeLook,
+  headingOf, heldTurn, isDoubleClick, landedPose, latLonOf, limitApproach, lockFromPose, measuredNormal, orbitFrame, orbitPose, orbitTurn, parentBlendTarget,
+  quatMultiply, quatSlerp, rollBy, rotateVec, smoothNormal, surfaceFrame, type NearBody, type Quat, type Vec3,
 } from './cameraModes';
 import { fieldOwnsKey } from '../ui/keys';
 
@@ -24,6 +24,10 @@ export interface CameraWorld {
   axes(id: number): { pole: Vec3; primeMeridian: Vec3 } | null;
   /** The body whose surface is nearest to `p` (its centre, radius and surface distance); null without bodies. */
   nearestBody(p: Vec3): NearBody | null;
+  /** The body's Hill parent, for the rotating frame (K) and the parent blend; null for none. */
+  parent?(id: number): number | null;
+  /** The displayed simulation time (s): the parent blend measures only while it advances. */
+  time?(): number;
 }
 
 export interface CameraControllerOptions {
@@ -33,6 +37,8 @@ export interface CameraControllerOptions {
   /** Every wheel or pinch zoom. */
   onZoom?: () => void;
   onModeChange?: (mode: CameraMode) => void;
+  /** The rotating frame (K) was turned on or off (off also when the camera leaves locked mode). */
+  onRotatingChange?: (on: boolean) => void;
   /** Where held keys are read from (the window); null for none. */
   keyTarget?: Pick<Window, 'addEventListener' | 'removeEventListener'> | null;
   /** The vertical field of view (rad) and the viewport height (CSS px), for pan scaling. */
@@ -63,6 +69,44 @@ const MOVE_CODES: Readonly<Record<string, string>> = {
   KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', KeyR: 'r', KeyF: 'f', KeyQ: 'q', KeyE: 'e',
   ArrowUp: 'arrowup', ArrowDown: 'arrowdown', ArrowLeft: 'arrowleft', ArrowRight: 'arrowright',
 };
+
+/**
+ * The rotating frame (K): `r` is the accumulated turn of the orbit frame (radial from the parent, normal
+ * along the relative angular momentum) since it was turned on; the locked pose is rotated by it.
+ */
+interface RotatingFrame {
+  r: Quat;
+  /** The frame of the last update, the body and parent it was measured for, and the smoothed normal. */
+  qPrev: Quat | null;
+  relPrev: Vec3 | null;
+  bodyId: number | null;
+  parentId: number | null;
+  normal: Vec3 | null;
+}
+
+/**
+ * The parent blend: at extreme warp, zoomed out, the locked camera's centre slides from the body towards its
+ * Hill parent (`blendCentre`), so the parent stops whirling around the screen. `w` is the low-passed weight.
+ */
+interface ParentBlend {
+  bodyId: number | null;
+  /** The parent the centre slides to; it changes only once `w` is back at 0. */
+  parentId: number | null;
+  /** body − parent at the last update (kept while the parent is gone, so `w` fades out without a jump). */
+  rel: Vec3 | null;
+  /** body − parent at the last update that advanced the time, and that time. */
+  relPrev: Vec3 | null;
+  timePrev: number | null;
+  /** Simulated seconds between the last two measurements (null before two). */
+  simStep: number | null;
+  /** The held turn per frame (rad, `heldTurn`). */
+  turn: number;
+  w: number;
+}
+
+const freshBlend = (bodyId: number | null): ParentBlend => (
+  { bodyId, parentId: null, rel: null, relPrev: null, timePrev: null, simStep: null, turn: 0, w: 0 }
+);
 
 interface Flight {
   /** The look point at the start (world m); it blends onto the target body. */
@@ -153,6 +197,8 @@ export class CameraController {
   /** A lock requested on a body missing from the frames; applied by the first update that has it. */
   private pendingLock: { id: number; d1: number; since: number } | null = null;
   private world: CameraWorld | null = null;
+  private rot: RotatingFrame | null = null;
+  private blend: ParentBlend = freshBlend(null);
 
   /** The floating origin (world m) and the camera relative to it, from the last update. */
   origin: Vec3 = [0, 0, 0];
@@ -181,12 +227,14 @@ export class CameraController {
   private readonly keyTarget: CameraControllerOptions['keyTarget'];
   private readonly viewport: () => { fovY: number; heightPx: number };
   onModeChange: ((mode: CameraMode) => void) | null;
+  onRotatingChange: ((on: boolean) => void) | null;
 
   constructor(private readonly el: HTMLElement, opts: CameraControllerOptions = {}) {
     this.onClick = opts.onClick ?? (() => {});
     this.onDoubleClick = opts.onDoubleClick ?? (() => {});
     this.onZoom = opts.onZoom ?? (() => {});
     this.onModeChange = opts.onModeChange ?? null;
+    this.onRotatingChange = opts.onRotatingChange ?? null;
     this.keyTarget = opts.keyTarget ?? null;
     this.viewport = opts.viewport ?? (() => ({ fovY: Math.PI / 4, heightPx: 1 }));
     el.addEventListener('pointerdown', this.onDown);
@@ -236,8 +284,38 @@ export class CameraController {
     return Number.isFinite(d) && d > 0 ? d : this.distance;
   }
 
+  /** The rotating frame (K) is on. */
+  get rotating(): boolean {
+    return this.rot !== null;
+  }
+
+  /**
+   * K: the locked camera co-rotates with the line from the locked body's parent to it (Universe Sandbox's
+   * Rotating Camera), so the parent stays fixed on screen. Only in locked mode; returns whether it is on.
+   * Turning it off keeps the current view: the frame's turn is folded into the orbit angles and roll.
+   */
+  setRotating(on: boolean): boolean {
+    if (on === this.rotating) return on;
+    if (on) {
+      if (this.modeValue !== 'locked') return false;
+      this.rot = { r: [0, 0, 0, 1], qPrev: null, relPrev: null, bodyId: null, parentId: null, normal: null };
+    } else {
+      const l = this.last;
+      if (l && this.modeValue === 'locked' && !this.transition) {
+        const lock = lockFromPose(l.offset, l.q);
+        this.azimuth = lock.azimuth;
+        this.elevation = lock.elevation;
+        this.roll = lock.roll;
+      }
+      this.rot = null;
+    }
+    this.onRotatingChange?.(on);
+    return on;
+  }
+
   /** Jumps (no animation) to orbit body `id` at `distance`. */
   jumpTo(id: number | null, distance: number): void {
+    this.setRotating(false);
     this.lockedId = id;
     this.pendingLock = null;
     this.distance = distance;
@@ -246,7 +324,13 @@ export class CameraController {
     this.transition = null;
     this.free = null;
     this.landed = null;
+    this.blend = freshBlend(id);
     this.setMode('locked');
+  }
+
+  /** The parent blend's weight now (0: centred on the locked body, 1: on its parent). */
+  get parentBlend(): number {
+    return this.blend.w;
   }
 
   /**
@@ -284,6 +368,8 @@ export class CameraController {
     this.transition = null;
     this.free = null;
     this.landed = null;
+    // The flight starts from the current centre (this.look) and ends on the new body's own centre.
+    this.blend = freshBlend(id);
     this.setMode('locked');
   }
 
@@ -427,7 +513,8 @@ export class CameraController {
       q = f.q;
     } else {
       const pos = this.lockedId === null ? null : world.position(this.lockedId);
-      let look: Vec3 = pos ?? this.look;
+      const centre = pos ? this.advanceBlend(world, pos, dt) : null;
+      let look: Vec3 = centre ?? this.look;
       if (this.flight) {
         const fl = this.flight;
         const t = smoothstep((now - fl.start) / FLY_MS);
@@ -438,11 +525,17 @@ export class CameraController {
       }
       this.look = look;
       const pose = orbitPose(this.distance, this.azimuth, this.elevation, this.roll);
+      let position = pose.position;
+      q = pose.quaternion;
+      if (this.rot && pos) {
+        this.advanceFrame(this.rot, world, pos, dt, 1 - this.blend.w);
+        position = rotateVec(this.rot.r, position);
+        q = quatMultiply(this.rot.r, q);
+      }
       refId = pos ? this.lockedId : null;
       refPos = pos ?? look;
-      camWorld = add(look, pose.position);
-      q = pose.quaternion;
-      lockedLocal = pose.position;
+      camWorld = add(look, position);
+      lockedLocal = position;
       this.nearest = world.nearestBody(camWorld)?.distance ?? Infinity;
     }
 
@@ -492,8 +585,87 @@ export class CameraController {
 
   // --- modes ----------------------------------------------------------------------------------------------
 
+  /**
+   * Advances the rotating frame to this update: the radial direction from the locked body's parent, and the
+   * orbit normal measured from the motion since the last update (r × Δr) and low-passed. A new body or parent
+   * starts the measurement over without a jump (`r` is kept); without a parent `r` stays as it is.
+   */
+  private advanceFrame(rot: RotatingFrame, world: CameraWorld, pos: Vec3, dt: number, fraction: number): void {
+    const id = this.lockedId;
+    const pid = id === null ? null : (world.parent?.(id) ?? null);
+    const ppos = pid === null ? null : world.position(pid);
+    if (!ppos || rot.bodyId !== id || rot.parentId !== pid) {
+      rot.bodyId = id;
+      rot.parentId = pid;
+      rot.qPrev = null;
+      rot.relPrev = null;
+      rot.normal = null;
+      if (!ppos) return;
+    }
+    const rel = sub(pos, ppos);
+    const measured = rot.relPrev ? measuredNormal(rot.relPrev, rel) : null;
+    // While nothing moves (paused), keep the last offset: the next motion is measured from it.
+    if (measured || !rot.relPrev) rot.relPrev = rel;
+    rot.normal = smoothNormal(rot.normal, measured, dt);
+    const qNow = rot.normal ? orbitFrame(rel, rot.normal) : null;
+    if (!qNow) return;
+    if (rot.qPrev) rot.r = frameStep(rot.r, rot.qPrev, qNow, fraction);
+    rot.qPrev = qNow;
+  }
+
+  /**
+   * Advances the parent blend to this update and returns the locked camera's centre (world m): the body
+   * itself (exactly) while `w` is 0. The turn of the body around its parent per frame is measured only
+   * while the displayed time advances (paused, the blend holds); the target weight is
+   * `parentBlendTarget(turn, distance, |body − parent|)`, approached with a low-pass. A new parent is
+   * taken only once `w` is back at 0; while the parent is gone, or not the parent any more, `w` fades to 0
+   * around the last offset (kept relative to the body), so the centre never jumps.
+   */
+  private advanceBlend(world: CameraWorld, pos: Vec3, dt: number): Vec3 {
+    if (this.blend.bodyId !== this.lockedId) this.blend = freshBlend(this.lockedId);
+    const b = this.blend;
+    const id = this.lockedId;
+    const hillParent = id === null ? null : (world.parent?.(id) ?? null);
+    if (b.parentId !== hillParent && b.w === 0) {
+      b.parentId = hillParent;
+      b.rel = null;
+      b.relPrev = null;
+      b.timePrev = null;
+      b.simStep = null;
+      b.turn = 0;
+    }
+    const ppos = b.parentId === null ? null : world.position(b.parentId);
+    const live = ppos !== null && b.parentId === hillParent;
+    if (ppos) b.rel = sub(pos, ppos);
+    let target = 0;
+    if (live && b.rel) {
+      const time = world.time?.() ?? null;
+      const advanced = time === null || b.timePrev === null || time > b.timePrev;
+      if (time !== null && b.timePrev !== null && time < b.timePrev) b.relPrev = null; // rewound
+      if (advanced) {
+        const step = time !== null && b.timePrev !== null ? time - b.timePrev : null;
+        const ratio = step !== null && b.simStep !== null && b.simStep > 0 ? step / b.simStep : 1;
+        if (b.relPrev) b.turn = heldTurn(b.turn, orbitTurn(b.relPrev, b.rel), dt, undefined, ratio);
+        b.relPrev = b.rel;
+        b.simStep = step;
+      }
+      if (time !== null) b.timePrev = time;
+      target = parentBlendTarget(b.turn, this.distance, Math.hypot(b.rel[0], b.rel[1], b.rel[2]));
+    }
+    b.w = approachBlend(b.w, target, dt);
+    if (b.w === 0 || !b.rel) return pos;
+    return blendCentre(pos, sub(pos, b.rel), b.w);
+  }
+
   private setMode(mode: CameraMode): void {
     if (mode === this.modeValue) return;
+    // The parent blend belongs to the locked camera; it starts over when the camera locks again.
+    if (mode !== 'locked') this.blend = freshBlend(this.lockedId);
+    // Unlocking (free flight, landing) turns the rotating frame off; the pose of the last update is kept.
+    if (mode !== 'locked' && this.rot) {
+      this.rot = null;
+      this.onRotatingChange?.(false);
+    }
     this.modeValue = mode;
     this.onModeChange?.(mode);
   }

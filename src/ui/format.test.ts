@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DAY, YEAR } from '../physics/constants';
-import { formatDate, formatDuration, formatWarp, nextWarp, WARP_STEPS } from './format';
+import { compactNumber, formatDate, formatDuration, formatWarp, nextWarp, WARP_STEPS } from './format';
 
 describe('format', () => {
   it('formats durations with the largest fitting unit', () => {
@@ -65,6 +65,22 @@ describe('format', () => {
     expect(nextWarp(1e12, 1)).toBe(1e6 * YEAR); // 1e12 s is ~32 kyr
     expect(nextWarp(1e12, -1)).toBe(1e3 * YEAR);
     expect(nextWarp(1e20, -1)).toBe(1e7 * YEAR);
+  });
+
+  it('compactNumber: 4 significant figures with separators while short, else a mantissa × 10ⁿ', () => {
+    expect(compactNumber(5513.6)).toEqual({ mantissa: '5,514', exponent: null });
+    expect(compactNumber(0.687)).toEqual({ mantissa: '0.687', exponent: null });
+    expect(compactNumber(1_234_567)).toEqual({ mantissa: '1,235,000', exponent: null }); // 9 characters: fits
+    // A neutron star's density: 5.64e17 would be 23 characters.
+    expect(compactNumber(5.6431e17)).toEqual({ mantissa: '5.64', exponent: 17 });
+    expect(compactNumber(5.64e12)).toEqual({ mantissa: '5.64', exponent: 12 });
+    expect(compactNumber(9.996e12)).toEqual({ mantissa: '1.00', exponent: 13 }); // rounding moves the exponent
+    expect(compactNumber(1.2e-5)).toEqual({ mantissa: '1.20', exponent: -5 });
+    expect(compactNumber(-3.5e14)).toEqual({ mantissa: '−3.50', exponent: 14 });
+    expect(compactNumber(0)).toEqual({ mantissa: '0', exponent: null });
+    expect(compactNumber(NaN)).toEqual({ mantissa: '—', exponent: null });
+    // A narrower width switches sooner.
+    expect(compactNumber(123_456, 5)).toEqual({ mantissa: '1.23', exponent: 5 });
   });
 
   it('formats the simulated date from J2000', () => {

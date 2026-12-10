@@ -55,6 +55,16 @@ describe('docFromState', () => {
     expect('view' in doc).toBe(false);
   });
 
+  it('keeps the position lock through a document', () => {
+    const { sim, infos } = loaded('earth-moon');
+    const earthId = [...infos.values()].find((b) => b.name === 'Earth')!.id;
+    sim.state.setLocked(earthId, true);
+    const doc = validateDoc(decodeDoc(encodeDoc(docFromState(sim.state, infos, 'earth-moon', 0))));
+    expect(doc.bodies[0].locked).toBe(true);
+    expect('locked' in doc.bodies[1]).toBe(false);
+    expect(() => validateDoc({ ...doc, bodies: [{ ...doc.bodies[0], locked: 'yes' }] })).toThrow(/bodies\[0\]\.locked/);
+  });
+
   it('throws for a massive body without info', () => {
     const { sim, infos } = loaded('earth-moon');
     sim.state.add({ x: 1e9, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 1, radius: 1 });

@@ -170,12 +170,26 @@ function merge(
   const impactSpeed = Math.hypot(s.vx[small] - s.vx[big], s.vy[small] - s.vy[big], s.vz[small] - s.vz[big]);
   const impactEnergy = 0.5 * ((m1 * m2) / M) * impactSpeed * impactSpeed;
 
-  s.x[big] = (m1 * s.x[big] + m2 * s.x[small]) / M;
-  s.y[big] = (m1 * s.y[big] + m2 * s.y[small]) / M;
-  s.z[big] = (m1 * s.z[big] + m2 * s.z[small]) / M;
-  s.vx[big] = (m1 * s.vx[big] + m2 * s.vx[small]) / M;
-  s.vy[big] = (m1 * s.vy[big] + m2 * s.vy[small]) / M;
-  s.vz[big] = (m1 * s.vz[big] + m2 * s.vz[small]) / M;
+  if (s.locked[big] || s.locked[small]) {
+    // A lock on either body holds the merged one: it stays where the locked body is (the survivor's place
+    // if both are), at rest, locked (the lock absorbs the momentum).
+    if (!s.locked[big]) {
+      s.x[big] = s.x[small];
+      s.y[big] = s.y[small];
+      s.z[big] = s.z[small];
+      s.locked[big] = 1;
+    }
+    s.vx[big] = 0;
+    s.vy[big] = 0;
+    s.vz[big] = 0;
+  } else {
+    s.x[big] = (m1 * s.x[big] + m2 * s.x[small]) / M;
+    s.y[big] = (m1 * s.y[big] + m2 * s.y[small]) / M;
+    s.z[big] = (m1 * s.z[big] + m2 * s.z[small]) / M;
+    s.vx[big] = (m1 * s.vx[big] + m2 * s.vx[small]) / M;
+    s.vy[big] = (m1 * s.vy[big] + m2 * s.vy[small]) / M;
+    s.vz[big] = (m1 * s.vz[big] + m2 * s.vz[small]) / M;
+  }
   s.radius[big] = Math.cbrt(s.radius[big] ** 3 + s.radius[small] ** 3);
   s.mass[big] = M;
   s.invalidate();

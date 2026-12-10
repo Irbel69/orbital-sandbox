@@ -50,21 +50,56 @@ export class TrailBuffer {
   }
 }
 
+/** Values per trail record (see `TRAIL_RECORD` in sim/trailSampler.ts): id, time, refId, x, y, z. */
+export const FEED_RECORD = 6;
+/** Pending records kept at most (about 10 s of the heaviest stream); the oldest are dropped beyond it. */
+export const FEED_MAX_PENDING = 200_000;
+
 /**
- * Whether to append `curr` (a position relative to the trail's reference body), given the last sample:
- * when it has swept more than `minAngle` radians around the reference, or its distance changed by more
- * than 2%.
+ * Trail records from the worker, held until the displayed time reaches them: frames are drawn one interval
+ * behind the worker (interpolation), and a point appended early would put the trail ahead of its body.
+ * Records arrive in time order. Records of another epoch (an older trail mode or focus) are dropped.
  */
-export function shouldSample(
-  last: readonly [number, number, number] | null,
-  curr: readonly [number, number, number],
-  minAngle: number,
-): boolean {
-  if (!last) return true;
-  const rl = Math.hypot(last[0], last[1], last[2]);
-  const rc = Math.hypot(curr[0], curr[1], curr[2]);
-  if (rl === 0 || rc === 0) return rl !== rc;
-  if (Math.abs(rc - rl) / rl > 0.02) return true;
-  const cos = (last[0] * curr[0] + last[1] * curr[1] + last[2] * curr[2]) / (rl * rc);
-  return Math.acos(Math.min(1, Math.max(-1, cos))) > minAngle;
+export class TrailFeed {
+  private chunks: Float64Array[] = [];
+  /** Read position (values) in the first chunk. */
+  private at = 0;
+  private pendingValues = 0;
+  epoch = 0;
+
+  get pending(): number {
+    return this.pendingValues / FEED_RECORD;
+  }
+
+  push(records: Float64Array, epoch: number): void {
+    if (epoch !== this.epoch || records.length < FEED_RECORD) return;
+    this.chunks.push(records);
+    this.pendingValues += records.length;
+    while (this.pendingValues > FEED_MAX_PENDING * FEED_RECORD && this.chunks.length > 1) {
+      const first = this.chunks.shift() as Float64Array;
+      this.pendingValues -= first.length - this.at;
+      this.at = 0;
+    }
+  }
+
+  /** Hands every record up to `time` (inclusive) to `sink`, oldest first, and forgets it. */
+  drain(time: number, sink: (id: number, refId: number, x: number, y: number, z: number) => void): void {
+    while (this.chunks.length > 0) {
+      const c = this.chunks[0];
+      while (this.at < c.length) {
+        if (c[this.at + 1] > time) return;
+        sink(c[this.at], c[this.at + 2], c[this.at + 3], c[this.at + 4], c[this.at + 5]);
+        this.at += FEED_RECORD;
+        this.pendingValues -= FEED_RECORD;
+      }
+      this.chunks.shift();
+      this.at = 0;
+    }
+  }
+
+  clear(): void {
+    this.chunks = [];
+    this.at = 0;
+    this.pendingValues = 0;
+  }
 }

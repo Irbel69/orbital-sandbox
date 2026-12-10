@@ -74,3 +74,25 @@ export function formatDate(t: number): string {
   const year = y < 0 ? `-${pad(-y, 4)}` : pad(y, 4);
   return `${year}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
 }
+
+/** A number for a narrow column: `mantissa` alone, or `mantissa` × 10^`exponent` when `exponent` is set. */
+export interface CompactNumber {
+  mantissa: string;
+  exponent: number | null;
+}
+
+const PLAIN = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 4 });
+
+/**
+ * `v` with 4 significant figures and thousands separators ("5,514", "0.687") while that takes at most
+ * `maxChars` characters and |v| ≥ 0.001; otherwise 3 significant figures × 10ⁿ ("5.64" and 17), which the
+ * caller sets with a superscript exponent. Negative values use a true minus sign; non-finite ones are "—".
+ */
+export function compactNumber(v: number, maxChars = 9): CompactNumber {
+  if (!Number.isFinite(v)) return { mantissa: '—', exponent: null };
+  if (v === 0) return { mantissa: '0', exponent: null };
+  const plain = PLAIN.format(v).replace('-', '−');
+  if (Math.abs(v) >= 1e-3 && plain.length <= maxChars) return { mantissa: plain, exponent: null };
+  const [m, e] = v.toExponential(2).split('e');
+  return { mantissa: m.replace('-', '−'), exponent: Number(e) };
+}

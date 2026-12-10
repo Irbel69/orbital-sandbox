@@ -221,8 +221,22 @@ describe('RewindBuffer', () => {
     expect(buf.bytes).toBe(0);
   });
 
-  it('entryBytes counts 8 float64 and one uint32 per body, plus a fixed overhead', () => {
-    expect(RewindBuffer.entryBytes(10) - RewindBuffer.entryBytes(0)).toBe(10 * (8 * 8 + 4));
+  it('entryBytes counts 8 float64, one uint32 and one lock byte per body, plus a fixed overhead', () => {
+    expect(RewindBuffer.entryBytes(10) - RewindBuffer.entryBytes(0)).toBe(10 * (8 * 8 + 4 + 1));
     expect(RewindBuffer.entryBytes(0)).toBeGreaterThan(0);
+  });
+});
+
+describe('packState', () => {
+  it('keeps the position lock', async () => {
+    const { packState, restoreState } = await import('./rewind');
+    const sim = new Simulation({ dt: 1 });
+    sim.state.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 1, radius: 1 });
+    const b = sim.state.add({ x: 1, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 1, radius: 1, locked: true });
+    const packed = packState(sim);
+    sim.state.setLocked(b, false);
+    restoreState(sim, packed);
+    expect(sim.state.locked[sim.state.indexOf(b)]).toBe(1);
+    expect(sim.state.locked[0]).toBe(0);
   });
 });

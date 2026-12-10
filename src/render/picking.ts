@@ -42,3 +42,22 @@ export function pickBody(
   }
   return best === null ? null : best.id;
 }
+
+/** The hover ring stands this far outside the body's drawn disc, and is never smaller than the minimum. */
+export const HOVER_RING_GAP_PX = 4;
+export const HOVER_RING_MIN_PX = 10;
+/** The ring fades out while the disc's radius grows from FADE_START to FADE_END of the smaller viewport side. */
+export const HOVER_RING_FADE_START = 0.25;
+export const HOVER_RING_FADE_END = 0.4;
+
+/**
+ * The hover ring around a body drawn `radiusPx` in radius, on a viewport whose smaller side is `viewMinPx`:
+ * its radius (px) and opacity. With the camera very close the body fills the view, and a ring around it
+ * would only frame the screen: it fades out.
+ */
+export function hoverRing(radiusPx: number, viewMinPx: number): { radius: number; opacity: number } {
+  const radius = Math.max(radiusPx + HOVER_RING_GAP_PX, HOVER_RING_MIN_PX);
+  const f = radiusPx / Math.max(1, viewMinPx);
+  const t = (f - HOVER_RING_FADE_START) / (HOVER_RING_FADE_END - HOVER_RING_FADE_START);
+  return { radius, opacity: Math.min(1, Math.max(0, 1 - t)) };
+}

@@ -25,7 +25,7 @@ describe('packFrame', () => {
     expect(f.positions[3 * ic]).toBe(7);
 
     const buffers = frameTransferables(f);
-    expect(buffers).toHaveLength(4);
-    expect(new Set(buffers).size).toBe(4);
+    expect(buffers).toHaveLength(5); // ids, kinds, radii, positions and the trail points
+    expect(new Set(buffers).size).toBe(5);
   });
 });

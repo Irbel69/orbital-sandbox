@@ -5,6 +5,7 @@ import type { HierarchyEntry, InspectData } from './inspect';
 import type { OrbitInfo } from './orbits';
 import type { RewindEntryInfo } from './rewind';
 import type { SceneDoc, SceneView } from './sceneDoc';
+import type { TrailMode } from './trailSampler';
 
 /** Static, per-body data sent once when a scenario loads. */
 export interface BodyInfo {
@@ -54,6 +55,13 @@ export interface FrameSnapshot {
   radii: Float64Array;
   /** x0, y0, z0, x1, ... in metres. */
   positions: Float64Array;
+  /**
+   * Trail points recorded since the last frame, after every physics step (`TrailSampler`): records of
+   * `TRAIL_RECORD` values (id, time, reference id or 0, x, y, z relative to the reference), oldest first.
+   */
+  trail: Float64Array;
+  /** The epoch of the `setTrails` the trail points were recorded under. */
+  trailEpoch: number;
 }
 
 export type ToWorker =
@@ -71,6 +79,18 @@ export type ToWorker =
   | { type: 'rewindTo'; index: number }
   /** Serializes the current scene (massive bodies; no debris) with `view`. Answered by `doc`. */
   | { type: 'requestDoc'; requestId: number; view?: SceneView }
+  /**
+   * The trail frame (see `TrailMode`) and, for 'focus', the locked body. Every trail starts over; the points
+   * then carry `epoch`, so the main thread can drop those recorded under an earlier setting.
+   */
+  | { type: 'setTrails'; mode: TrailMode; focusId: number | null; epoch: number }
+  /**
+   * The predicted path of existing body `id` (O, selected): integrated on a copy without debris, at most
+   * two periods around its Hill parent within PATH_WORK_BUDGET, in slices of PATH_SLICE_WORK per worker tick.
+   * Always answered by `path` (empty when the body is gone, position-locked or it is too expensive, or when a
+   * newer request or a load supersedes it).
+   */
+  | { type: 'predictPath'; requestId: number; id: number }
   | { type: 'setWarp'; warp: number }
   | { type: 'setPaused'; paused: boolean }
   /** The page is hidden: stop stepping without touching the user's paused setting. */
@@ -83,7 +103,7 @@ export type ToWorker =
    * Edits a body; omitted fields are kept. `speed` (m/s) is relative to the parent, keeping the direction
    * (see `velocityForSpeed`). An id that no longer exists is ignored; an invalid value is an error.
    */
-  | { type: 'setBody'; id: number; mass?: number; radius?: number; speed?: number }
+  | { type: 'setBody'; id: number; mass?: number; radius?: number; speed?: number; locked?: boolean }
   /** Deletes a body; an id that no longer exists is ignored. */
   | { type: 'removeBody'; id: number }
   /**
@@ -99,8 +119,13 @@ export type ToWorker =
    * An unknown template or a non-finite value is an error that stops the simulation ("addBody: …").
    * With `relativeTo`, `position` and a `velocity` vector are relative to that body's state when the command
    * arrives (so time may run while the user aims); a `relativeTo` that no longer exists ignores the command.
+   * With `balance`, the rest of the system takes the opposite momentum (`balanceMomentum`), so nothing drifts;
+   * the velocity relative to every other body is kept.
    */
-  | { type: 'addBody'; template: TemplateId; position: Vec3; velocity: Vec3 | 'circular'; relativeTo?: number }
+  | {
+    type: 'addBody'; template: TemplateId; position: Vec3; velocity: Vec3 | 'circular'; relativeTo?: number;
+    balance?: boolean;
+  }
   /**
    * Predicts the path of the body `addBody` would create, without creating it. Always answered by
    * `prediction`; invalid input (or a `relativeTo` that is gone) gets an empty one (not an error). Does not
@@ -108,7 +133,7 @@ export type ToWorker =
    */
   | {
     type: 'predict'; requestId: number; template: TemplateId; position: Vec3; velocity: Vec3 | 'circular';
-    relativeTo?: number;
+    relativeTo?: number; balance?: boolean;
   };
 
 export interface LoadedMessage {
@@ -156,17 +181,31 @@ export type FromWorker =
    * `centerVelocity` is the velocity of the dominant body at the position ([0, 0, 0] if none or invalid),
    * so the UI can measure a drag against the circular speed there. With `relativeTo`, `velocity`,
    * `centerVelocity` and `points` are relative to that body's state at the time of the prediction.
+   * `centerId` is that dominant body (null if none or invalid), and `bound` says whether the new body's
+   * two-body orbit around it is bound (negative energy; false when there is none), so the UI can say what
+   * the aimed body will orbit. `centerPoints` (transferred) are the dominant body's positions at the same
+   * samples, in the same frame as `points` (empty when there is none), so the path can be drawn in its
+   * co-moving frame: a moon's orbit stays a loop instead of smearing along the planet's own orbit.
    */
   | {
-    type: 'prediction'; requestId: number; velocity: Vec3; centerVelocity: Vec3; points: Float64Array;
-    impactId: number | null; tooExpensive: boolean;
+    type: 'prediction'; requestId: number; velocity: Vec3; centerVelocity: Vec3; centerId: number | null;
+    bound: boolean; points: Float64Array; centerPoints: Float64Array; impactId: number | null; tooExpensive: boolean;
+  }
+  /**
+   * The answer to `predictPath`: points (x, y, z, m; transferred) relative to `parentId`'s position at the
+   * time of the prediction (absolute when null), and the body it hits first, or null.
+   */
+  | {
+    type: 'path'; requestId: number; id: number; parentId: number | null; points: Float64Array; impactId: number | null;
   }
   /** Merges since the last tick; posted only when there are any. */
   | { type: 'collisions'; events: CollisionInfo[] }
   /** Something in the worker threw; the simulation has stopped. */
   | { type: 'error'; message: string };
 
-export function packFrame(s: BodyState, time: number, achievedWarp: number): FrameSnapshot {
+export function packFrame(
+  s: BodyState, time: number, achievedWarp: number, trail: Float64Array = new Float64Array(0), trailEpoch = 0,
+): FrameSnapshot {
   const n = s.count;
   const positions = new Float64Array(3 * n);
   for (let i = 0; i < n; i++) {
@@ -182,9 +221,11 @@ export function packFrame(s: BodyState, time: number, achievedWarp: number): Fra
     kinds: s.kind.slice(0, n),
     radii: s.radius.slice(0, n),
     positions,
+    trail,
+    trailEpoch,
   };
 }
 
 export function frameTransferables(f: FrameSnapshot): ArrayBuffer[] {
-  return [f.ids.buffer, f.kinds.buffer, f.radii.buffer, f.positions.buffer] as ArrayBuffer[];
+  return [f.ids.buffer, f.kinds.buffer, f.radii.buffer, f.positions.buffer, f.trail.buffer] as ArrayBuffer[];
 }

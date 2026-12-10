@@ -17,11 +17,13 @@ describe('keyAction', () => {
     for (const k of ['g', 'G']) expect(key(k)).toBe('grid');
     for (const k of ['h', 'H']) expect(key(k)).toBe('habitable');
     for (const k of ['o', 'O']) expect(key(k)).toBe('orbits');
+    for (const k of ['m', 'M']) expect(key(k)).toBe('balance');
+    for (const k of ['k', 'K']) expect(key(k)).toBe('rotating');
     // R is the camera's up key now (CameraController), not a shortcut.
     expect(key('r')).toBeNull();
     for (const k of ['c', 'C']) expect(key(k)).toBe('land');
     expect(key('Escape')).toBe('cancel');
-    expect(key('n')).toBeNull(); // N moved to the 1–8 template hotkeys
+    for (const k of ['n', 'N']) expect(key(k)).toBe('catalog');
     expect(key('Tab')).toBe('hideUi');
     expect(key('F10')).toBe('screenshot');
     expect(key('F1')).toBe('help');

@@ -1,32 +1,34 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { RenderFrame } from '../sim/interpolate';
 import type { OrbitInfo } from '../sim/orbits';
 import type { BodyInfo, CollisionInfo } from '../sim/protocol';
+import type { TrailMode } from '../sim/trailSampler';
 import { defaultPlacementOffset, rayPlaneZ } from '../ui/placement';
+import { GlowOutputPass, GlowPass } from './bloomPasses';
 import { createBodyVisual, type BodyVisual } from './bodyVisual';
+import { DashedPath } from './dashedPath';
 import { CameraController, type CameraMode, type CameraWorld } from './CameraController';
 import { displayRadius, worldPerPixel } from './cameraMath';
 import { nearestBodyIndex } from './cameraModes';
 import { declutter, type LabelCandidate } from './declutter';
 import {
-  FLASH_MAX, FLASH_MS, addCapped, dashLength, emptyPointCloud, flashAlpha, flashGrowth, flashSizePx, packDebris,
+  FLASH_MAX, FLASH_MS, addCapped, emptyPointCloud, flashAlpha, flashGrowth, flashSizePx, packDebris,
   packPointBodies, resetPointCloud,
 } from './effects';
 import { fallbackFocus } from './focus';
 import { labelOffsetPx } from './labels';
-import { Overlays } from './overlayObjects';
-import { pickBody, type PickCandidate } from './picking';
+import { Overlays, type OrbitsMode } from './overlayObjects';
+import { hoverRing, pickBody, type PickCandidate } from './picking';
 import { skyRotation } from './sky';
 import { TextureCache } from './textures';
 import { TrailLine } from './trailLine';
+import { TrailFeed } from './trails';
 
-/** Reference body of the orbit trails: none, the (largest) star, or the focused body. */
-export type TrailFrame = 'off' | 'star' | 'focus';
+/** The frame of the orbit trails: the world (simulation origin), each body's Hill parent, the locked body, or none. */
+export type TrailFrame = TrailMode;
 /** 'visual' keeps every body at least MIN_RADIUS_PX on screen; 'real' draws the true radius. */
 export type ScaleMode = 'visual' | 'real';
 
@@ -37,7 +39,41 @@ const FOCUS_DISTANCE_RADII = 8;
 /** Star light: a PointLight without decay, so every planet is lit alike. Tuned by eye under ACES. */
 const LIGHT_INTENSITY = 3;
 const BLOOM = { strength: 1.2, radius: 0.6, threshold: 1.0 };
-const SKY_INTENSITY = 0.35;
+/**
+ * Milky Way tone curve, on the panorama's linear colour c: gain · c^gamma, then scaled down to luminance
+ * ≤ maxLuminance. The ESO panorama is dark (median sRGB 8/255). Gain 2.5 makes the band clearly visible under
+ * ACES; gamma 1.4 pushes the faint star field and the JPEG grain back towards black, so planets and labels
+ * stand out (gain 6, gamma 1.15 looked fine on a whole-sky preview but grainy at the 50° view, where one
+ * texel of the 4k file is 1.5 px). The cap keeps every star below the bloom threshold (1), so none blooms.
+ */
+const SKY_TONE = { gain: 2.5, gamma: 1.4, maxLuminance: 0.9 };
+/** Sky panorama by GPU: 4k where the GPU takes it, else 2k (`sky.ts` has the frame). */
+const SKY_FILES = { large: '4k_milky_way_eso.jpg', small: '2k_milky_way_eso.jpg' };
+const SKY_VERTEX = /* glsl */ `
+varying vec2 vUv;
+#include <common>
+#include <logdepthbuf_pars_vertex>
+void main() {
+  vUv = vec2(1.0 - uv.x, uv.y); // seen from inside: read the panorama mirrored, so the sky is not (sky.ts)
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  #include <logdepthbuf_vertex>
+}`;
+const SKY_FRAGMENT = /* glsl */ `
+uniform sampler2D uMap;
+uniform float uGain;
+uniform float uGamma;
+uniform float uMaxLuminance;
+varying vec2 vUv;
+#include <common>
+#include <logdepthbuf_pars_fragment>
+void main() {
+  #include <logdepthbuf_fragment>
+  vec3 c = uGain * pow(texture2D(uMap, vUv).rgb, vec3(uGamma));
+  c *= min(1.0, uMaxLuminance / max(luminance(c), 1e-6));
+  gl_FragColor = vec4(c, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
 /**
  * Radius of the sky sphere, which is centred on the camera. Any value between the near (1) and far planes
  * works, since it is drawn first and without depth; well below far keeps it clear of float32 clipping.
@@ -50,9 +86,12 @@ const SKY_RADIUS = 1e6;
 const LABEL_BOX_GAP_PX = 2;
 /** Anchor distance for labels without a box; every label has one (measured or estimated), so it is a fallback. */
 const LABEL_MIN_DIST_PX = 18;
-/** Box estimate for a label not drawn yet, from the 12 px monospace font in styles.css (`.body-label`). */
-const LABEL_CHAR_PX = 7.6;
-const LABEL_HEIGHT_PX = 15;
+/**
+ * Box estimate for a label not drawn yet, from `.body-label` in styles.css: 10.5 px JetBrains Mono (0.6 em
+ * advance) with 0.08 em tracking, plus 6 px of leader rule and padding spread over a short name.
+ */
+const LABEL_CHAR_PX = 7.4;
+const LABEL_HEIGHT_PX = 14;
 /** A label never sits further than this fraction of the smaller viewport side from its body's centre. */
 const LABEL_MAX_OFFSET = 0.3;
 /** Debris particles: a fixed size in CSS px (PointsMaterial scales it by the pixel ratio) and a warm grey. */
@@ -69,9 +108,8 @@ const MAX_DISTANCE = 1e15;
 /** Linear flash colour, above 1 so the bloom pass (threshold 1) picks it up while it is bright. */
 const FLASH_COLOR = new THREE.Color(4, 2.9, 1.7);
 const PREDICTION_COLOR = 0x4fd8ff;
-const IMPACT_MARKER_COLOR = new THREE.Color(1, 0.12, 0.08);
-/** Diameter of the red impact marker at the end of a prediction that hits a body (CSS px). */
-const IMPACT_MARKER_PX = 14;
+/** The selected body's predicted path (O): yellow, as in Universe Sandbox. */
+const PATH_COLOR = 0xffd24a;
 /** Opacity of the ghost of a body being placed. */
 const GHOST_OPACITY = 0.45;
 /** The placement plane is not hit further than this many camera distances away (near its horizon). */
@@ -115,12 +153,6 @@ interface Flash {
   site: Vec3;
 }
 
-/** The predicted path, relative to body `refId` (absolute when null), in float32 on the GPU. */
-interface Prediction {
-  refId: number | null;
-  impact: boolean;
-}
-
 /**
  * Three.js view of the simulation. Positions arrive in float64 metres. Each frame the focus position is
  * subtracted on the CPU (floating origin), so the GPU only ever sees small coordinates. A logarithmic depth
@@ -134,15 +166,15 @@ export class SceneView {
   private readonly controller: CameraController;
   private readonly composer: EffectComposer;
   private readonly renderPass: RenderPass;
-  private readonly bloomPass: UnrealBloomPass;
-  private readonly outputPass = new OutputPass();
+  private readonly bloomPass: GlowPass;
+  private readonly outputPass: GlowOutputPass;
   private readonly textures: TextureCache;
   private readonly sphere = new THREE.SphereGeometry(1, 96, 48);
   /** For the body the camera stands on: at 1.002 R the 96-segment sphere's facets show on the horizon. */
   private readonly fineSphere = new THREE.SphereGeometry(1, 256, 128);
   /** The body currently drawn with `fineSphere`. */
   private fineId: number | null = null;
-  private readonly sky: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
+  private readonly sky: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
   private readonly light = new THREE.PointLight(0xffffff, LIGHT_INTENSITY, 0, 0);
   private readonly visuals = new Map<number, BodyVisual>();
   private readonly labelRenderer = new CSS2DRenderer();
@@ -150,13 +182,15 @@ export class SceneView {
   /** Grid (G), habitable zones (H) and orbits (O). */
   private readonly overlays = new Overlays();
   private labelsOn = true;
-  /** One per non-star body. */
+  /** One per body that is not a point body (stars too: in the 'origin' frame they move). */
   private readonly trails = new Map<number, TrailLine>();
-  private trailMode: TrailFrame = 'star';
+  private trailMode: TrailFrame = 'origin';
+  /** Trail points from the worker, waiting for the displayed time to reach them. */
+  private readonly trailFeed = new TrailFeed();
   private scale: ScaleMode = 'visual';
-  /** The body the trails were last sampled around; when it changes they start over. */
-  private trailRefId: number | null = null;
   private readonly infos = new Map<number, BodyInfo>();
+  /** Body id → Hill parent id, from the latest hierarchy (for the rotating frame). */
+  private parents = new Map<number, number | null>();
   /** Per frame: body id → index in the frame. Reused across frames. */
   private readonly index = new Map<number, number>();
   /** Per body per frame: the direction to the star in view space. */
@@ -179,9 +213,10 @@ export class SceneView {
   private readonly glowTexture: THREE.Texture;
   private readonly flashes: Flash[] = [];
   private readonly flashOffset = new THREE.Vector3();
-  private readonly predictionLine: THREE.Line<THREE.BufferGeometry, THREE.LineDashedMaterial>;
-  private readonly impactMarker: THREE.Sprite;
-  private prediction: Prediction | null = null;
+  /** The path of a body being placed (cyan). */
+  private readonly prediction: DashedPath;
+  /** The selected body's predicted path (O on, yellow). */
+  private readonly path: DashedPath;
   /** The body being placed, drawn translucent at an offset from its reference body. */
   private readonly ghost: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
   private ghostSpec: { refId: number | null; offset: Vec3; radius: number } | null = null;
@@ -204,11 +239,39 @@ export class SceneView {
    * `setBodies`, which only clears it.
    */
   onFocusChange: ((id: number, auto: boolean) => void) | null = null;
+  /** The body under the mouse (screen-space picking, or its label), or null. */
+  private hoverId: number | null = null;
+  /** The mouse over the canvas (client px), null when it is elsewhere or a touch. */
+  private hoverPointer: { x: number; y: number } | null = null;
+  /**
+   * The canvas's page offset for the per-frame hover pick, read in `resize` (the ResizeObserver, pixel-ratio
+   * changes) rather than by a layout query every frame. The canvas is fixed and full-window: it never scrolls.
+   */
+  private canvasRect = { left: 0, top: 0 };
+  /** A mouse button is down on the canvas (a drag): no hover. */
+  private pointerDown = false;
+  /** The label the mouse is over (labels sit above the canvas). */
+  private labelHoverId: number | null = null;
+  /** The selected body (for the fly-to cursor). */
+  private selected: number | null = null;
+  /** The ring drawn around the hovered body, in the label layer. */
+  private readonly hoverRingEl: HTMLDivElement;
+  /** The canvas cursor last written (inline style), so an unchanged one costs no style write. */
+  private cursor = '';
+  /** The bodies projected this frame (labels and hover). */
+  private projected: Projected[] = [];
   /** A body clicked (canvas or label): `double` for a double click. */
   onBodyClick: ((id: number, double: boolean) => void) | null = null;
   /** A single click on the canvas that hit no body. */
   onEmptyClick: (() => void) | null = null;
   onCameraModeChange: ((mode: CameraMode) => void) | null = null;
+  /** The rotating frame (K) was turned on or off (off also when the camera unlocks or a scenario loads). */
+  onRotatingChange: ((on: boolean) => void) | null = null;
+  /**
+   * The trail setting the worker must sample with changed (the mode, or the locked body in 'focus' mode):
+   * send it as `setTrails`. Points of an older epoch are dropped.
+   */
+  onTrailConfig: ((mode: TrailFrame, focusId: number | null, epoch: number) => void) | null = null;
   /** The number of texture loads in flight changed (for a loading indicator). */
   onTexturesPending: ((pending: number) => void) | null = null;
 
@@ -227,6 +290,8 @@ export class SceneView {
       const visual = this.visuals.get(id);
       return visual && this.lastFrame && this.index.has(id) ? visual.axes(this.lastFrame.time) : null;
     },
+    parent: (id) => this.parents.get(id) ?? null,
+    time: () => this.lastFrame?.time ?? 0,
     nearestBody: (p) => {
       const f = this.lastFrame;
       if (!f) return null;
@@ -240,7 +305,10 @@ export class SceneView {
   };
 
   constructor(private readonly canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
+    // No antialiasing on the canvas: the composer draws everything off screen, and the canvas only receives the
+    // OutputPass's full-screen triangle, where a multisampled drawing buffer changes nothing but costs memory
+    // and a resolve every frame.
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: true });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.textures = new TextureCache(this.renderer.capabilities.getMaxAnisotropy());
@@ -248,13 +316,16 @@ export class SceneView {
     this.camera.up.set(0, 0, 1);
     this.scene.add(new THREE.AmbientLight(0xffffff, 0.05), this.light);
     // RenderPass draws into a half-float target, so the Sun's colour above 1 survives until the bloom
-    // threshold; OutputPass then applies ACES tone mapping and the sRGB conversion. The target is
-    // multisampled: the canvas's own antialiasing does not apply to off-screen passes.
-    this.composer = new EffectComposer(
-      this.renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }),
-    );
+    // threshold; the output pass then adds the glow and applies ACES tone mapping and the sRGB conversion.
+    // The target is multisampled: the canvas's own antialiasing does not apply to off-screen passes. Nothing
+    // draws into it after the scene, so it is resolved once a frame (see `bloomPasses.ts`).
+    // Only its colour is read afterwards, so the multisampled depth is not resolved (a second blit a frame).
+    this.composer = new EffectComposer(this.renderer, new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType, samples: 4, resolveDepthBuffer: false,
+    }));
     this.renderPass = new RenderPass(this.scene, this.camera);
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), BLOOM.strength, BLOOM.radius, BLOOM.threshold);
+    this.bloomPass = new GlowPass(new THREE.Vector2(1, 1), BLOOM.strength, BLOOM.radius, BLOOM.threshold);
+    this.outputPass = new GlowOutputPass(this.bloomPass);
     this.composer.addPass(this.renderPass);
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(this.outputPass);
@@ -264,24 +335,33 @@ export class SceneView {
     this.glowTexture = createGlowTexture();
     this.debris = createDebris();
     this.points = createPoints(this.glowTexture);
-    this.predictionLine = createPredictionLine();
-    this.impactMarker = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: this.glowTexture, color: IMPACT_MARKER_COLOR, depthTest: false, depthWrite: false, transparent: true,
-    }));
-    this.impactMarker.visible = false;
-    this.impactMarker.renderOrder = 2;
+    this.prediction = new DashedPath(PREDICTION_COLOR, this.glowTexture);
+    this.path = new DashedPath(PATH_COLOR, this.glowTexture, 0.6);
     this.ghost = new THREE.Mesh(this.sphere, new THREE.MeshBasicMaterial({
       transparent: true, opacity: GHOST_OPACITY, depthWrite: false,
     }));
     this.ghost.visible = false;
-    this.scene.add(this.debris, this.points, this.predictionLine, this.impactMarker, this.ghost, this.overlays.root);
+    this.scene.add(
+      this.debris, this.points, this.prediction.line, this.prediction.marker, this.path.line, this.path.marker, this.ghost,
+      this.overlays.root,
+    );
     // Overlay above the canvas. Its root lets the pointer through (styles.css); only the labels catch it.
     this.labelRenderer.domElement.className = 'label-layer';
     canvas.after(this.labelRenderer.domElement);
+    this.hoverRingEl = document.createElement('div');
+    this.hoverRingEl.className = 'hover-ring';
+    this.hoverRingEl.hidden = true;
+    this.labelRenderer.domElement.appendChild(this.hoverRingEl);
+    canvas.addEventListener('pointermove', this.onHoverMove);
+    canvas.addEventListener('pointerdown', this.onHoverDown);
+    canvas.addEventListener('pointerup', this.onHoverUp);
+    canvas.addEventListener('pointercancel', this.onHoverUp);
+    canvas.addEventListener('pointerleave', this.onHoverLeave);
     this.controller = new CameraController(canvas, {
       onClick: (x, y) => this.pick(x, y, false),
       onDoubleClick: (x, y) => this.pick(x, y, true),
       onModeChange: (mode) => this.onCameraModeChange?.(mode),
+      onRotatingChange: (on) => this.onRotatingChange?.(on),
       keyTarget: window,
       viewport: () => ({ fovY: THREE.MathUtils.degToRad(this.camera.fov), heightPx: this.canvas.clientHeight || 1 }),
     });
@@ -299,6 +379,7 @@ export class SceneView {
     this.requestSky();
     this.clearFlashes();
     this.setPrediction(null);
+    this.setPath(null);
     this.setGhost(null);
     this.overlays.clear();
     this.lastFrame = null;
@@ -325,11 +406,21 @@ export class SceneView {
     this.infos.set(b.id, b);
     this.pendingSince.set(b.id, performance.now());
     this.labels.set(b.id, this.createLabel(b, visual.group));
-    if (!b.star) {
-      const trail = new TrailLine(b.color);
-      this.scene.add(trail.line);
-      this.trails.set(b.id, trail);
-    }
+    const trail = new TrailLine(b.color);
+    this.scene.add(trail.line);
+    this.trails.set(b.id, trail);
+  }
+
+  /** Trail points that came with a frame (`FrameSnapshot.trail`), drawn once the displayed time reaches them. */
+  addTrailRecords(records: Float64Array, epoch: number): void {
+    this.trailFeed.push(records, epoch);
+  }
+
+  /** Starts every trail over under a new epoch and reports the setting (`onTrailConfig`). */
+  restartTrails(): void {
+    this.clearTrails();
+    this.trailFeed.epoch++;
+    this.onTrailConfig?.(this.trailMode, this.trailMode === 'focus' ? this.focusId : null, this.trailFeed.epoch);
   }
 
   /**
@@ -342,6 +433,7 @@ export class SceneView {
     this.clearTrails();
     this.clearFlashes();
     this.setPrediction(null);
+    this.setPath(null);
   }
 
   /**
@@ -379,35 +471,23 @@ export class SceneView {
    * reference body's current position, so it stays attached to it while time runs.
    */
   setPrediction(p: { points: Float64Array; refId: number | null; impact: boolean } | null): void {
-    const line = this.predictionLine;
-    if (!p || p.points.length < 6) {
-      this.prediction = null;
-      line.visible = false;
-      this.impactMarker.visible = false;
-      return;
-    }
-    // A new geometry per path: disposing the old one frees its GPU buffers (replacing only the attribute
-    // would leak one buffer per prediction, ten a second while aiming).
-    line.geometry.dispose();
-    const geometry = new THREE.BufferGeometry();
-    const positions = new Float32Array(p.points);
-    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    line.geometry = geometry;
-    line.computeLineDistances();
-    const distances = geometry.getAttribute('lineDistance');
-    const dash = dashLength(distances.getX(distances.count - 1));
-    line.material.dashSize = dash;
-    line.material.gapSize = 0.6 * dash;
-    const n = positions.length;
-    this.impactMarker.userData.offset = [p.points[n - 3], p.points[n - 2], p.points[n - 1]];
-    this.prediction = { refId: p.refId, impact: p.impact };
+    this.prediction.set(p);
   }
 
-  /** Orbit trails around the star, around the focused body, or none. Changing it clears them. */
+  /**
+   * The selected body's predicted path (`path` messages): points relative to body `refId`, dashed and
+   * yellow, with a red marker at an impact. Null hides it.
+   */
+  setPath(p: { points: Float64Array; refId: number | null; impact: boolean } | null): void {
+    this.path.set(p);
+  }
+
+
+  /** The frame of the orbit trails. Changing it starts them over. */
   set trailFrame(frame: TrailFrame) {
     if (frame === this.trailMode) return;
     this.trailMode = frame;
-    this.clearTrails();
+    this.restartTrails();
   }
 
   get trailFrame(): TrailFrame {
@@ -432,9 +512,15 @@ export class SceneView {
     this.overlays.showHabitable = on;
   }
 
-  /** O: osculating orbits (from `setOrbits`). */
-  set showOrbits(on: boolean) {
-    this.overlays.showOrbits = on;
+  /** O: osculating orbits (from `setOrbits`): all, only the selected body's, or none. */
+  set showOrbits(mode: OrbitsMode) {
+    this.overlays.showOrbits = mode;
+  }
+
+  /** The selected body (the inspector's): its orbit in 'selected' mode. */
+  set selectedId(id: number | null) {
+    this.overlays.selectedId = id;
+    this.selected = id;
   }
 
   /** The worker's latest `orbits` message. */
@@ -469,7 +555,7 @@ export class SceneView {
   /** Jump (no animation) to a focus and distance, for example after loading a scenario. */
   setView(focusId: number, distance: number): void {
     const changed = focusId !== this.focusId;
-    this.focusId = focusId;
+    this.setFocusId(focusId);
     this.controller.jumpTo(focusId, distance);
     this.controller.minDistance = 1.5 * (this.infos.get(focusId)?.radius ?? 1);
     // Zooming out stops at 20 times the scenario's view (but never below the Solar System's 1e15 m).
@@ -488,7 +574,7 @@ export class SceneView {
     if (!info) return;
     const locked = this.controller.mode === 'locked';
     if (id === this.focusId && (locked || auto)) return;
-    this.focusId = id;
+    this.setFocusId(id);
     if (auto && !locked) {
       this.controller.setLockTarget(id);
     } else {
@@ -496,6 +582,30 @@ export class SceneView {
       this.controller.lockOn(id, FOCUS_DISTANCE_RADII * info.radius);
     }
     this.onFocusChange?.(id, auto);
+  }
+
+  /** The locked body changes; trails relative to it start over. */
+  private setFocusId(id: number | null): void {
+    if (id === this.focusId) return;
+    this.focusId = id;
+    if (this.trailMode === 'focus') this.restartTrails();
+  }
+
+  /** The latest hierarchy: every body's Hill parent. */
+  setParents(entries: readonly (readonly [number, number | null])[]): void {
+    this.parents = new Map(entries);
+  }
+
+  /**
+   * K: the locked camera co-rotates with the line from the locked body's parent to it, so the parent stays
+   * fixed on screen. Only while locked; returns whether it is on. 'focus' trails stay in world axes.
+   */
+  set rotatingFrame(on: boolean) {
+    this.controller.setRotating(on);
+  }
+
+  get rotatingFrame(): boolean {
+    return this.controller.rotating;
   }
 
   get cameraMode(): CameraMode {
@@ -602,7 +712,8 @@ export class SceneView {
       if (next !== null) this.focusOn(next, true);
     }
 
-    // The floating origin: the locked body (or the flight's look point), else the camera itself.
+    // The floating origin: the locked camera's centre (the locked body, slid towards its parent at extreme
+    // warp, or the flight's look point), else the camera itself.
     this.controller.update(now, this.world);
     const origin = this.controller.origin;
     this.origin = origin;
@@ -636,11 +747,15 @@ export class SceneView {
       sunDir.subVectors(this.light.position, visual.group.position).transformDirection(this.camera.matrixWorldInverse);
       visual.update(frame.time, sunDir);
     }
+    const width = this.canvas.clientWidth || 1;
+    const height = this.canvas.clientHeight || 1;
+    this.projected = this.projectBodies(width, height);
+    this.updateHover(width, height);
     this.updateTrails(frame, origin);
     this.updateDebris(frame, origin);
     this.updatePoints(frame, origin);
     this.updateFlashes(origin, now, fovY, heightPx);
-    this.updatePrediction(frame, origin, fovY, heightPx);
+    this.updatePaths(origin, fovY, heightPx);
     this.updateGhost(origin, fovY, heightPx);
     this.overlays.update({
       position: (id) => this.refPosition(id), infos: this.infos, ids: index.keys(), origin,
@@ -652,7 +767,7 @@ export class SceneView {
       this.screenshotDone = null;
       done(this.canvas.toDataURL('image/png'));
     }
-    this.updateLabels();
+    this.updateLabels(width, height);
     this.labelRenderer.render(this.scene, this.camera);
   }
 
@@ -660,6 +775,8 @@ export class SceneView {
   resize(): void {
     const width = this.canvas.clientWidth || 1;
     const height = this.canvas.clientHeight || 1;
+    const rect = this.canvas.getBoundingClientRect();
+    this.canvasRect = { left: rect.left, top: rect.top };
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(width, height, false);
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
@@ -674,8 +791,16 @@ export class SceneView {
     this.onBodyClick = null;
     this.onEmptyClick = null;
     this.onCameraModeChange = null;
+    this.onRotatingChange = null;
+    this.onTrailConfig = null;
     this.onTexturesPending = null;
     this.resizeObserver.disconnect();
+    this.canvas.removeEventListener('pointermove', this.onHoverMove);
+    this.canvas.removeEventListener('pointerdown', this.onHoverDown);
+    this.canvas.removeEventListener('pointerup', this.onHoverUp);
+    this.canvas.removeEventListener('pointercancel', this.onHoverUp);
+    this.canvas.removeEventListener('pointerleave', this.onHoverLeave);
+    this.canvas.style.cursor = '';
     this.dprQuery?.removeEventListener('change', this.onPixelRatioChange);
     this.dprQuery = null;
     this.controller.dispose();
@@ -686,9 +811,8 @@ export class SceneView {
     this.debris.material.dispose();
     this.points.geometry.dispose();
     this.points.material.dispose();
-    this.predictionLine.geometry.dispose();
-    this.predictionLine.material.dispose();
-    this.impactMarker.material.dispose();
+    this.prediction.dispose();
+    this.path.dispose();
     this.ghost.material.dispose();
     this.glowTexture.dispose();
     this.sphere.dispose();
@@ -726,15 +850,22 @@ export class SceneView {
    * without depth test or write, so every body draws over it. Not `scene.background`: three turns an
    * equirectangular background into a cube render target (4096² per face for an 8k panorama, ≈ 0.5 GB).
    * 4k (≈ 43 MB with mipmaps) where the GPU takes it, else 2k. See `sky.ts` for the frame (galactic) and
-   * the rotation into the ecliptic world. Black until the texture arrives (`requestSky`).
+   * the rotation into the ecliptic world, `SKY_TONE` for the brightness. Black until the texture arrives
+   * (`requestSky`).
    */
-  private createSky(): THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial> {
-    const material = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(SKY_INTENSITY, SKY_INTENSITY, SKY_INTENSITY), // linear: backgroundIntensity
+  private createSky(): THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial> {
+    const material = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: null },
+        uGain: { value: SKY_TONE.gain },
+        uGamma: { value: SKY_TONE.gamma },
+        uMaxLuminance: { value: SKY_TONE.maxLuminance },
+      },
+      vertexShader: SKY_VERTEX,
+      fragmentShader: SKY_FRAGMENT,
       side: THREE.BackSide,
       depthTest: false,
       depthWrite: false,
-      toneMapped: true,
       visible: false,
     });
     const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), material);
@@ -754,30 +885,48 @@ export class SceneView {
    */
   private requestSky(): void {
     const material = this.sky.material;
-    if (material.map) return;
-    const file = this.renderer.capabilities.maxTextureSize >= 4096 ? '4k_stars_milky_way.jpg' : '2k_stars_milky_way.jpg';
+    const map = material.uniforms.uMap;
+    if (map.value) return;
+    const file = this.renderer.capabilities.maxTextureSize >= 4096 ? SKY_FILES.large : SKY_FILES.small;
     this.textures.request(file, (texture) => {
-      material.map = texture;
+      map.value = texture;
       material.visible = true;
-      material.needsUpdate = true;
     });
   }
 
   /**
-   * Samples each trail relative to the reference body (the largest star, or the focus) and places it. The
-   * reference's own trail and those of bodies missing from the frame are hidden.
+   * Appends the trail points the displayed time has reached, then draws each trail at its reference body with
+   * the body's live position as its last vertex. A trail whose body or reference is not in the frame is hidden;
+   * a point relative to another reference than the trail's (a new Hill parent) starts it over.
    */
   private updateTrails(frame: RenderFrame, origin: Vec3): void {
-    const refId = this.trailMode === 'off' ? null : this.trailMode === 'focus' ? this.focusId : this.largestStar();
-    if (refId !== this.trailRefId) {
-      this.clearTrails();
-      this.trailRefId = refId;
-    }
-    const ri = refId === null ? undefined : this.index.get(refId);
+    this.trailFeed.drain(frame.time, (id, refId, x, y, z) => {
+      const trail = this.trails.get(id);
+      if (!trail) return;
+      if (trail.refId !== refId) {
+        trail.clear();
+        trail.refId = refId;
+      }
+      trail.append(x, y, z);
+    });
+    const p = frame.positions;
+    const live: Vec3 = [0, 0, 0];
+    const ref: Vec3 = [0, 0, 0];
     for (const [id, trail] of this.trails) {
       const bi = this.index.get(id);
-      if (ri === undefined || bi === undefined || id === refId) trail.line.visible = false;
-      else trail.update(frame.positions, bi, frame.positions, ri, origin);
+      const ri = trail.refId > 0 ? this.index.get(trail.refId) : -1;
+      if (this.trailMode === 'off' || trail.refId < 0 || bi === undefined || ri === undefined) {
+        trail.line.visible = false;
+        continue;
+      }
+      ref[0] = ri < 0 ? 0 : p[3 * ri];
+      ref[1] = ri < 0 ? 0 : p[3 * ri + 1];
+      ref[2] = ri < 0 ? 0 : p[3 * ri + 2];
+      live[0] = p[3 * bi] - ref[0];
+      live[1] = p[3 * bi + 1] - ref[1];
+      live[2] = p[3 * bi + 2] - ref[2];
+      trail.highlight = id === this.hoverId;
+      trail.update(live, ref, origin);
     }
   }
 
@@ -868,30 +1017,12 @@ export class SceneView {
     }
   }
 
-  /** Places the prediction line (and the impact marker) at its reference body; hidden if that body is gone. */
-  private updatePrediction(frame: RenderFrame, origin: Vec3, fovY: number, heightPx: number): void {
-    const p = this.prediction;
-    const line = this.predictionLine;
-    const marker = this.impactMarker;
-    if (!p) return;
-    let ref: Vec3 = [0, 0, 0];
-    if (p.refId !== null) {
-      const ri = this.index.get(p.refId);
-      if (ri === undefined) {
-        line.visible = false;
-        marker.visible = false;
-        return;
-      }
-      ref = [frame.positions[3 * ri], frame.positions[3 * ri + 1], frame.positions[3 * ri + 2]];
-    }
-    line.position.set(ref[0] - origin[0], ref[1] - origin[1], ref[2] - origin[2]);
-    line.visible = true;
-    marker.visible = p.impact;
-    if (p.impact) {
-      const o = marker.userData.offset as Vec3;
-      marker.position.set(line.position.x + o[0], line.position.y + o[1], line.position.z + o[2]);
-      const size = IMPACT_MARKER_PX * worldPerPixel(marker.position.distanceTo(this.camera.position), fovY, heightPx);
-      marker.scale.set(size, size, 1);
+  /** Places the predicted paths at their reference bodies; hidden while that body is not in the frame. */
+  private updatePaths(origin: Vec3, fovY: number, heightPx: number): void {
+    for (const path of [this.prediction, this.path]) {
+      const ref = path.reference;
+      if (ref === undefined) continue;
+      path.update(this.refPosition(ref), origin, this.camera.position, fovY, heightPx);
     }
   }
 
@@ -930,19 +1061,10 @@ export class SceneView {
     this.flashes.length = 0;
   }
 
-  /** The star with the largest radius in this frame, else the largest body; null for an empty frame. */
-  private largestStar(): number | null {
-    let best: BodyInfo | null = null;
-    for (const id of this.index.keys()) {
-      const info = this.infos.get(id);
-      if (!info || info.point) continue;
-      if (!best || (info.star && !best.star) || (info.star === best.star && info.radius > best.radius)) best = info;
-    }
-    return best?.id ?? null;
-  }
-
+  /** Empties every trail and the points still waiting (the time jumped, or the frame changed). */
   private clearTrails(): void {
     for (const trail of this.trails.values()) trail.clear();
+    this.trailFeed.clear();
   }
 
   private createLabel(info: BodyInfo, group: THREE.Group): Label {
@@ -952,6 +1074,12 @@ export class SceneView {
     text.addEventListener('click', (e) => {
       e.stopPropagation();
       this.onBodyClick?.(info.id, false);
+    });
+    text.addEventListener('pointerenter', (e) => {
+      if (e.pointerType !== 'touch') this.labelHoverId = info.id;
+    });
+    text.addEventListener('pointerleave', () => {
+      if (this.labelHoverId === info.id) this.labelHoverId = null;
     });
     text.addEventListener('dblclick', (e) => {
       e.stopPropagation();
@@ -970,14 +1098,74 @@ export class SceneView {
   }
 
   /**
-   * Declutters the labels of the bodies in front of the camera (larger radius wins, the focused body always)
-   * and moves each kept label just outside its body's drawn disc.
+   * The hovered body (the mouse over a body or its label; not a touch, not while a button is down or while
+   * placing), its ring, and the canvas cursor: `zoom-in` over the selected body (a click flies there and
+   * locks), `pointer` over another body.
    */
-  private updateLabels(): void {
-    if (!this.labelsOn) return;
-    const width = this.canvas.clientWidth || 1;
-    const height = this.canvas.clientHeight || 1;
-    const projected = this.projectBodies(width, height);
+  private updateHover(width: number, height: number): void {
+    const p = this.hoverPointer;
+    let id: number | null = null;
+    if (this.controller.pointerGestures && !this.pointerDown) {
+      if (this.labelHoverId !== null && this.index.has(this.labelHoverId)) id = this.labelHoverId;
+      else if (p) {
+        id = pickBody(this.projected, p.x - this.canvasRect.left, p.y - this.canvasRect.top);
+      }
+    }
+    this.hoverId = id;
+    const hit = id === null ? undefined : this.projected.find((q) => q.id === id);
+    const ring = this.hoverRingEl;
+    if (hit) {
+      const { radius, opacity } = hoverRing(hit.radiusPx, Math.min(width, height));
+      ring.style.width = ring.style.height = `${(2 * radius).toFixed(1)}px`;
+      ring.style.transform = `translate(${(hit.sx - radius).toFixed(1)}px, ${(hit.sy - radius).toFixed(1)}px)`;
+      ring.style.opacity = opacity.toFixed(2);
+      ring.hidden = opacity === 0;
+    } else {
+      ring.hidden = true;
+    }
+    const flyTo = id !== null && id === this.selected && !(id === this.focusId && this.controller.mode === 'locked');
+    const cursor = !this.controller.pointerGestures || id === null ? '' : flyTo ? 'zoom-in' : 'pointer';
+    if (cursor !== this.cursor) {
+      this.canvas.style.cursor = cursor;
+      this.cursor = cursor;
+    }
+  }
+
+  private readonly onHoverMove = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch') {
+      this.hoverPointer = null;
+      return;
+    }
+    this.pointerDown = e.buttons !== 0;
+    this.hoverPointer = { x: e.clientX, y: e.clientY };
+  };
+
+  private readonly onHoverDown = (): void => {
+    this.pointerDown = true;
+  };
+
+  private readonly onHoverUp = (): void => {
+    this.pointerDown = false;
+  };
+
+  private readonly onHoverLeave = (): void => {
+    this.hoverPointer = null;
+  };
+
+  /**
+   * Declutters the labels of the bodies in front of the camera (larger radius wins, the focused and the
+   * hovered body always) and moves each kept label just outside its body's drawn disc. With labels off, only
+   * the hovered body's label shows.
+   */
+  private updateLabels(width: number, height: number): void {
+    const projected = this.projected;
+    if (!this.labelsOn) {
+      for (const l of this.labels.values()) l.object.visible = false;
+      const hit = this.hoverId === null ? undefined : projected.find((q) => q.id === this.hoverId);
+      const label = hit ? this.labels.get(hit.id) : undefined;
+      if (hit && label) this.placeLabel(label, hit, LABEL_MAX_OFFSET * Math.min(width, height));
+      return;
+    }
     const maxOffset = LABEL_MAX_OFFSET * Math.min(width, height);
     const candidates: LabelCandidate[] = [];
     for (const p of projected) {
@@ -996,7 +1184,7 @@ export class SceneView {
         y: p.sy - d,
         width: label.width,
         height: label.height,
-        priority: p.id === this.focusId ? Infinity : (this.infos.get(p.id)?.radius ?? 0),
+        priority: p.id === this.focusId || p.id === this.hoverId ? Infinity : (this.infos.get(p.id)?.radius ?? 0),
       });
     }
     const kept = declutter(candidates, LABEL_MIN_DIST_PX, LABEL_BOX_GAP_PX);
@@ -1004,13 +1192,18 @@ export class SceneView {
     for (const p of projected) {
       const label = this.labels.get(p.id);
       if (!label || !kept.has(p.id)) continue;
-      label.object.visible = true;
-      const d = labelOffsetPx(p.radiusPx, maxOffset);
-      const transform = `translate(${d.toFixed(1)}px, ${(-d).toFixed(1)}px)`;
-      if (transform !== label.transform) {
-        label.text.style.transform = transform;
-        label.transform = transform;
-      }
+      this.placeLabel(label, p, maxOffset);
+    }
+  }
+
+  /** Shows a label just outside its body's drawn disc. */
+  private placeLabel(label: Label, p: Projected, maxOffset: number): void {
+    label.object.visible = true;
+    const d = labelOffsetPx(p.radiusPx, maxOffset);
+    const transform = `translate(${d.toFixed(1)}px, ${(-d).toFixed(1)}px)`;
+    if (transform !== label.transform) {
+      label.text.style.transform = transform;
+      label.transform = transform;
     }
   }
 
@@ -1049,7 +1242,7 @@ export class SceneView {
       trail.dispose();
     }
     this.trails.clear();
-    this.trailRefId = null;
+    this.trailFeed.clear();
     this.fineId = null;
     this.infos.clear();
     this.pointColors.clear();
@@ -1136,15 +1329,4 @@ function createPoints(sprite: THREE.Texture): THREE.Points<THREE.BufferGeometry,
   points.frustumCulled = false; // its bounding sphere is never recomputed
   points.visible = false;
   return points;
-}
-
-function createPredictionLine(): THREE.Line<THREE.BufferGeometry, THREE.LineDashedMaterial> {
-  const line = new THREE.Line(
-    new THREE.BufferGeometry(),
-    new THREE.LineDashedMaterial({ color: PREDICTION_COLOR, transparent: true, opacity: 0.85, depthWrite: false }),
-  );
-  line.frustumCulled = false;
-  line.visible = false;
-  line.renderOrder = 1;
-  return line;
 }

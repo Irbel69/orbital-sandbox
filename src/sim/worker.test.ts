@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TEMPLATES } from '../scenarios/templates';
 import type { FromWorker, LoadedMessage, ToWorker } from './protocol';
+import { decodeDoc, encodeDoc, validateDoc } from './sceneDoc';
 
 const calls = vi.hoisted(() => ({ parents: 0 }));
 vi.mock('../physics/hill', async (importOriginal) => {
@@ -144,6 +146,36 @@ describe('worker commands', () => {
     expect(ofType(take(), 'bodyAdded')[0].info).toMatchObject({ name: 'Red dwarf 1', star: true, style: undefined });
   });
 
+  it('adds every catalog template, keeps its look through a scene document and an undo', async () => {
+    const { send, take, earth } = await solar();
+    // Far apart (1,000 AU steps), so nothing merges: even Sgr A*'s 0.085 AU horizon stays clear of the rest.
+    TEMPLATES.forEach((t, k) => {
+      send({ type: 'addBody', template: t.id, position: [earth[0], earth[1], 1.5e14 * (k + 1)], velocity: [0, 0, 0] });
+    });
+    const added = ofType(take(), 'bodyAdded').map((m) => m.info);
+    expect(added.map((i) => i.name)).toEqual(TEMPLATES.map((t) => `${t.name} 1`));
+    added.forEach((info, k) => {
+      const t = TEMPLATES[k];
+      expect(info).toMatchObject({ color: t.color, radius: t.radius, star: t.star ?? false, style: t.style });
+    });
+
+    send({ type: 'requestDoc', requestId: 3 });
+    const doc = ofType(take(), 'doc')[0].doc!;
+    const back = validateDoc(decodeDoc(encodeDoc(doc)));
+    for (const t of TEMPLATES) {
+      const b = back.bodies.find((x) => x.name === `${t.name} 1`)!;
+      expect(b, t.id).toMatchObject({ mass: t.mass, radius: t.radius, color: t.color });
+      expect(b.style, t.id).toBe(t.style);
+      expect(b.star ?? false, t.id).toBe(t.star ?? false);
+    }
+
+    // Undo the last add, redo it: the restored info keeps the style.
+    send({ type: 'undo' });
+    send({ type: 'redo' });
+    const restored = ofType(take(), 'restored').at(-1)!.bodies!;
+    expect(restored.find((i) => i.name === 'Tool bag 1')).toMatchObject({ style: 'Spacecraft', color: '#e6e6e0' });
+  });
+
   it('predicts a trajectory, echoing the request id and the resolved velocity, and reports an impact', async () => {
     const { send, take, id, earth } = await solar();
     const position: [number, number, number] = [earth[0] + 1e8, earth[1], earth[2]];
@@ -156,6 +188,24 @@ describe('worker commands', () => {
     // Earth dominates there: two periods of 3.6 d at period/200, every step sampled, plus the start.
     // (Around the Sun it would be the work-budget cap at ~4,760 steps, sampled every 8.)
     expect(circ.points.length / 3).toBe(401);
+    // It names the dominant body, and the orbit around it is bound.
+    expect(circ.centerId).toBe(id('Earth'));
+    expect(circ.bound).toBe(true);
+    // Earth's positions at the same samples: in Earth's co-moving frame the circle stays a circle (in the
+    // world frame Earth moves ~1.9e10 m in the two periods drawn, 190 times the radius).
+    expect(circ.centerPoints.length).toBe(circ.points.length);
+    expect(Array.from(circ.centerPoints.subarray(0, 3))).toEqual(earth);
+    let maxDev = 0;
+    for (let k = 0; k < circ.points.length; k += 3) {
+      const r = Math.hypot(
+        circ.points[k] - circ.centerPoints[k], circ.points[k + 1] - circ.centerPoints[k + 1],
+        circ.points[k + 2] - circ.centerPoints[k + 2],
+      );
+      maxDev = Math.max(maxDev, Math.abs(r / 1e8 - 1));
+    }
+    // Measured at 9.3e-4 (the Sun's tide and the Moon perturb the circle); 2e-3 keeps a 2× margin, while a
+    // world-frame path would be off by ~190.
+    expect(maxDev).toBeLessThan(2e-3);
 
     // The same velocity with 50 km/s added straight at Earth: it hits Earth. (The 2 km/s circular speed
     // left over gives an impact parameter of 1e8 · 2/50 = 4,000 km, inside Earth's radius.)
@@ -165,6 +215,9 @@ describe('worker commands', () => {
     expect(hit.requestId).toBe(8);
     expect(hit.velocity).toEqual([v[0] - 5e4, v[1], v[2]]);
     expect(hit.impactId).toBe(id('Earth'));
+    expect(hit.centerId).toBe(id('Earth'));
+    // 50 km/s at 100,000 km from Earth is far above its escape speed (2.8 km/s).
+    expect(hit.bound).toBe(false);
     // A prediction adds nothing.
     send({ type: 'select', id: id('Earth') });
     expect(ofType(take(), 'bodyAdded')).toEqual([]);
@@ -236,8 +289,9 @@ describe('worker commands', () => {
       expect(ofType(msgs, 'error')).toEqual([]);
       expect(ofType(msgs, 'prediction')).toEqual([
         {
-          type: 'prediction', requestId: 10 + k, velocity: [0, 0, 0], centerVelocity: [0, 0, 0],
-          points: new Float64Array(0), impactId: null, tooExpensive: false,
+          type: 'prediction', requestId: 10 + k, velocity: [0, 0, 0], centerVelocity: [0, 0, 0], centerId: null,
+          bound: false, points: new Float64Array(0), centerPoints: new Float64Array(0), impactId: null,
+          tooExpensive: false,
         },
       ]);
     });
@@ -290,6 +344,116 @@ describe('worker commands', () => {
     // An invalid one is an error for addBody.
     send({ type: 'addBody', template: 'moon', position: offset, velocity: 'circular', relativeTo: 1.5 });
     expect(ofType(take(), 'error')[0].message).toMatch(/^addBody: relativeTo/);
+  });
+
+  it('predicts the path of an existing body relative to its parent (predictPath)', async () => {
+    const { send, take } = await startWorker();
+    send({ type: 'setPaused', paused: true });
+    send({ type: 'load', scenario: 'solar-system' });
+    const loaded = ofType(take(), 'loaded')[0] as LoadedMessage;
+    const id = (name: string) => loaded.bodies.find((b) => b.name === name)!.id;
+    send({ type: 'predictPath', requestId: 7, id: id('Earth') });
+    const msgs = take();
+    expect(ofType(msgs, 'frame')).toHaveLength(0); // advisory: no frame, no orbits forced
+    // 400 steps × 176 pairs is more than one slice: the rest comes with the next tick.
+    expect(ofType(msgs, 'path')).toHaveLength(0);
+    vi.advanceTimersByTime(20);
+    const [path] = ofType(take(), 'path');
+    expect(path.requestId).toBe(7);
+    expect(path.parentId).toBe(id('Sun'));
+    expect(path.impactId).toBeNull();
+    expect(path.points.length).toBeGreaterThan(30);
+    // Relative to the Sun: every point about 1 AU away.
+    for (let k = 0; k < path.points.length; k += 3) {
+      const r = Math.hypot(path.points[k], path.points[k + 1], path.points[k + 2]) / 1.496e11;
+      expect(r).toBeGreaterThan(0.97);
+      expect(r).toBeLessThan(1.03);
+    }
+    send({ type: 'predictPath', requestId: 8, id: 99999 });
+    const [gone] = ofType(take(), 'path');
+    expect(gone.points).toHaveLength(0);
+
+    // A position-locked body has no path (it stays put); a locked Sun still holds the Earth's path.
+    send({ type: 'setBody', id: id('Mars'), locked: true });
+    take();
+    send({ type: 'predictPath', requestId: 9, id: id('Mars') });
+    const [locked] = ofType(take(), 'path');
+    expect(locked.requestId).toBe(9);
+    expect(locked.points).toHaveLength(0);
+  });
+
+  it('integrates a path in slices of at most PATH_SLICE_WORK pairs, one per tick', async () => {
+    const { send, take } = await startWorker();
+    const { TrajectoryStepper } = await import('../physics/predict');
+    const { PATH_SLICE_WORK, pairsPerStep } = await import('./prediction');
+    const advance = vi.spyOn(TrajectoryStepper.prototype, 'advance');
+    send({ type: 'setPaused', paused: true });
+    send({ type: 'load', scenario: 'solar-system' });
+    const loaded = ofType(take(), 'loaded')[0] as LoadedMessage;
+    const id = (name: string) => loaded.bodies.find((b) => b.name === name)!.id;
+    // 20 more planets, so the whole budget is needed.
+    for (let k = 0; k < 20; k++) {
+      send({ type: 'addBody', template: 'rocky-planet', position: [(2 + 0.1 * k) * 1.496e11, 0, 0], velocity: 'circular' });
+    }
+    take();
+    send({ type: 'predictPath', requestId: 1, id: id('Earth') });
+    let ticks = 0;
+    let path: Extract<FromWorker, { type: 'path' }> | undefined;
+    while (!path && ticks < 50) {
+      [path] = ofType(take(), 'path');
+      if (!path) {
+        vi.advanceTimersByTime(17);
+        ticks++;
+      }
+    }
+    expect(path?.points.length).toBeGreaterThan(30);
+    expect(ticks).toBeGreaterThan(2);
+    const others = loaded.bodies.length + 20 - 1;
+    for (const [n] of advance.mock.calls) expect(n * pairsPerStep(others)).toBeLessThanOrEqual(PATH_SLICE_WORK);
+    // A newer request answers the one in progress (empty), so the client's one-in-flight throttle moves on.
+    send({ type: 'predictPath', requestId: 2, id: id('Earth') });
+    send({ type: 'predictPath', requestId: 3, id: id('Earth') });
+    const superseded = ofType(take(), 'path');
+    expect(superseded.map((m) => [m.requestId, m.points.length])).toEqual([[2, 0]]);
+    advance.mockRestore();
+  });
+
+  it('balances the momentum of an added star, and locks a body in place (setBody locked)', async () => {
+    const { send, take } = await startWorker();
+    send({ type: 'setPaused', paused: true });
+    send({ type: 'load', scenario: 'earth-moon' });
+    const loaded = ofType(take(), 'loaded')[0] as LoadedMessage;
+    const earth = loaded.bodies.find((b) => b.name === 'Earth')!.id;
+    const momentum = async () => {
+      send({ type: 'requestDoc', requestId: 1 });
+      const [doc] = ofType(take(), 'doc');
+      const p = [0, 0, 0];
+      let m = 0;
+      for (const b of doc.doc!.bodies) {
+        m += b.mass;
+        for (let k = 0; k < 3; k++) p[k] += b.mass * b.v[k];
+      }
+      return { p, m, doc: doc.doc! };
+    };
+    const before = await momentum();
+    send({ type: 'addBody', template: 'red-dwarf', position: [1e9, 0, 0], velocity: [0, 3e4, 0], relativeTo: earth, balance: true });
+    take();
+    const after = await momentum();
+    // The barycentre velocity stays what it was (rounding of ~1e33 kg·m/s momenta only).
+    for (let k = 0; k < 3; k++) expect(after.p[k] / after.m - before.p[k] / before.m).toBeCloseTo(0, 6);
+    // Without balance it drifts: the dwarf carries 0.2 M☉ × 30 km/s (out of the plane, where nothing moved yet).
+    send({ type: 'addBody', template: 'red-dwarf', position: [-1e9, 0, 0], velocity: [0, 0, 3e4], relativeTo: earth });
+    take();
+    const drift = await momentum();
+    expect(Math.abs(drift.p[2] / drift.m - after.p[2] / after.m)).toBeGreaterThan(1000);
+
+    send({ type: 'setBody', id: earth, locked: true });
+    send({ type: 'select', id: earth });
+    const [inspect] = ofType(take(), 'inspect');
+    expect(inspect.data?.locked).toBe(true);
+    const e = (await momentum()).doc.bodies.find((b) => b.name === 'Earth')!;
+    expect(e.locked).toBe(true);
+    expect(e.v).toEqual([0, 0, 0]);
   });
 
   it('does not force a frame for a predict', async () => {
@@ -380,6 +544,24 @@ describe('worker commands', () => {
         vi.doUnmock('../scenarios');
       }
     }
+  });
+
+  it('forgets the parent hysteresis on undo, so a restored body is drawn around its parent at once', async () => {
+    const { send, take } = await startWorker();
+    send({ type: 'setPaused', paused: true });
+    send({ type: 'load', scenario: 'solar-system' });
+    const loaded = ofType(take(), 'loaded')[0];
+    const id = (name: string) => loaded.bodies.find((b) => b.name === name)!.id;
+    send({ type: 'watchOrbits', on: true });
+    const moonParent = () => ofType(take(), 'orbits').at(-1)!.orbits.find((o) => o.id === id('Moon'))!.parentId;
+    expect(moonParent()).toBe(id('Earth'));
+    // Without the Earth the Moon goes round the Sun (at once: its old parent is gone).
+    send({ type: 'removeBody', id: id('Earth') });
+    expect(moonParent()).toBe(id('Sun'));
+    // The undo brings the Earth back; the Moon is bound to both, so a hysteresis that remembered the Sun
+    // would keep it for PARENT_CONFIRM updates.
+    send({ type: 'undo' });
+    expect(moonParent()).toBe(id('Earth'));
   });
 
   it('streams orbits for every massive body at about 2 Hz while watched', async () => {

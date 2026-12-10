@@ -2,11 +2,15 @@ import * as THREE from 'three';
 import type { BodyInfo } from '../sim/protocol';
 import type { OrbitInfo } from '../sim/orbits';
 import {
-  ORBIT_POINTS, gridStep, habitableZone, hasHabitableZone, luminosity, orbitPoints, trueAnomalyOf,
+  ORBIT_ALPHA, ORBIT_POINTS, gridStep, habitableZone, hasHabitableZone, luminosity, orbitAlpha, orbitChange,
+  orbitPoints, smoothChange, trueAnomalyOf,
 } from './overlays';
 import type { OrbitShape } from '../sim/orbits';
 
 type Vec3 = [number, number, number];
+
+/** O: every orbit, only the selected body's, or none. */
+export type OrbitsMode = 'all' | 'selected' | 'off';
 
 /** Rings of the grid, and its spokes (lines from the centre). */
 const GRID_RINGS = 10;
@@ -16,7 +20,6 @@ const GRID_COLOR = [0.45, 0.6, 0.85] as const;
 const GRID_ALPHA = 0.25;
 const HZ_COLOR = 0x2fbf55;
 const HZ_OPACITY = 0.05;
-const ORBIT_OPACITY = 0.4;
 
 /** What the overlays need from the scene each frame. */
 export interface OverlayFrame {
@@ -37,6 +40,8 @@ interface OrbitLine {
   shape: OrbitShape;
   /** True anomaly of the first point (NaN: rebuild). */
   phase: number;
+  /** Smoothed change per update (`smoothChange`); null before the second update. */
+  change: number | null;
 }
 
 /** An ellipse is resampled once its body is this far (rad) from the first point. */
@@ -51,7 +56,9 @@ export class Overlays {
   readonly root = new THREE.Group();
   showGrid = false;
   showHabitable = false;
-  showOrbits = false;
+  showOrbits: OrbitsMode = 'off';
+  /** The selected body, for the 'selected' orbits mode. */
+  selectedId: number | null = null;
   private readonly grid: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>;
   private readonly hzGeometry = new THREE.RingGeometry(0.95, 1.67, 128);
   private readonly hzMaterial = new THREE.MeshBasicMaterial({
@@ -80,13 +87,19 @@ export class Overlays {
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3 * (ORBIT_POINTS + 1)), 3));
         const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({
-          color: info.color, transparent: true, opacity: ORBIT_OPACITY, depthWrite: false,
+          color: info.color, transparent: true, opacity: ORBIT_ALPHA, depthWrite: false,
         }));
         line.frustumCulled = false;
         line.visible = false;
         this.root.add(line);
-        entry = { line, parentId: o.parentId, shape: o.orbit, phase: NaN };
+        entry = { line, parentId: o.parentId, shape: o.orbit, phase: NaN, change: null };
         this.orbits.set(o.id, entry);
+      } else {
+        // An orbit that changes every update (a chaotic system) fades instead of flickering; a new parent
+        // counts as a full change.
+        const change = entry.parentId === o.parentId ? orbitChange(entry.shape, o.orbit) : 1;
+        entry.change = smoothChange(entry.change, change);
+        entry.line.material.opacity = orbitAlpha(entry.change);
       }
       entry.parentId = o.parentId;
       entry.shape = o.orbit;
@@ -155,7 +168,8 @@ export class Overlays {
 
   /** Places an orbit at its parent, resampling an ellipse so that a point sits on the body. */
   private updateOrbit(id: number, entry: OrbitLine, f: OverlayFrame): void {
-    const body = this.showOrbits ? f.position(id) : null;
+    const shown = this.showOrbits === 'all' || (this.showOrbits === 'selected' && id === this.selectedId);
+    const body = shown ? f.position(id) : null;
     const parent = body ? f.position(entry.parentId) : null;
     const { line } = entry;
     line.visible = parent !== null;

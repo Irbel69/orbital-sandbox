@@ -46,13 +46,6 @@ export function commitDraft(draft: string, initial: string, parse: (text: string
   return value === null ? { kind: 'invalid' } : { kind: 'value', value };
 }
 
-const DENSITY = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 4 });
-
-/** kg/m³ with 4 significant figures and separators; "—" for NaN (radius 0). */
-export function formatDensity(kgm3: number): string {
-  return Number.isFinite(kgm3) ? `${DENSITY.format(kgm3)} kg/m³` : '—';
-}
-
 /** Eccentricity with 4 significant figures. */
 export function formatEccentricity(e: number): string {
   return formatSig(e);

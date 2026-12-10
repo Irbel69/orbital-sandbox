@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { AU } from '../physics/constants';
 import {
-  HYPERBOLA_EXTENT, M_SUN, ORBIT_POINTS, gridStep, habitableZone, hasHabitableZone, luminosity, orbitPoints,
-  trueAnomalyOf,
+  HYPERBOLA_EXTENT, M_SUN, ORBIT_ALPHA, ORBIT_CHANGE_EMA, ORBIT_CHANGE_HALF, ORBIT_MIN_ALPHA, ORBIT_POINTS, gridStep,
+  habitableZone, hasHabitableZone, luminosity, orbitAlpha, orbitChange, orbitPoints, smoothChange, trueAnomalyOf,
 } from './overlays';
+import type { OrbitShape } from '../sim/orbits';
 
 const norm = (a: Float64Array, k: number) => Math.hypot(a[3 * k], a[3 * k + 1], a[3 * k + 2]);
 
@@ -95,5 +96,27 @@ describe('orbitPoints', () => {
       expect(lo).toBeLessThan(q * 1.001);
       expect(norm(out, 0)).toBeCloseTo(norm(out, n - 1), -1); // symmetric about periapsis
     }
+  });
+});
+
+describe('orbit stability', () => {
+  const shape = (p: number, e: number): OrbitShape => ({ p, e, i: 0, node: 0, argPeri: 0 });
+
+  it('orbitChange is the relative change of p plus the change of e', () => {
+    expect(orbitChange(shape(1, 0.1), shape(1, 0.1))).toBe(0);
+    expect(orbitChange(shape(1, 0.1), shape(1.1, 0.15))).toBeCloseTo(0.1 / 1.1 + 0.05, 12);
+    expect(orbitChange(shape(0, 1), shape(0, 1))).toBe(0); // radial orbits
+  });
+
+  it('smoothChange starts at the first change, then follows by EMA', () => {
+    expect(smoothChange(null, 0.5)).toBe(0.5);
+    expect(smoothChange(0, 1)).toBeCloseTo(ORBIT_CHANGE_EMA, 12);
+  });
+
+  it('orbitAlpha is full for a stable orbit, halves at ORBIT_CHANGE_HALF and has a floor', () => {
+    expect(orbitAlpha(0)).toBe(ORBIT_ALPHA);
+    expect(orbitAlpha(1e-5)).toBeCloseTo(ORBIT_ALPHA, 4); // a perturbed planet
+    expect(orbitAlpha(ORBIT_CHANGE_HALF)).toBeCloseTo(ORBIT_ALPHA / 2, 12);
+    expect(orbitAlpha(10)).toBe(ORBIT_MIN_ALPHA);
   });
 });

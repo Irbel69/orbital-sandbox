@@ -1,9 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { formatDate, formatWarp } from './format';
+import { FasterIcon, PauseIcon, PlayIcon, RewindIcon, SlowerIcon } from './icons';
 import { simStore, useSim } from './store';
 import { isLimited, SLIDER_MAX, SLIDER_MIN, sliderToWarp, warpToSlider } from './warp';
 
 const { setWarp, stepWarp, togglePause } = simStore.getState();
+
+/** Whole decades of warp (log10 of s/s) inside the slider's range: its ruler's ticks (1 s/s, 10, 100, …). */
+const DECADES = Array.from({ length: Math.floor(SLIDER_MAX) - Math.ceil(SLIDER_MIN) + 1 }, (_, i) => Math.ceil(SLIDER_MIN) + i);
 
 /** Arrow and Page keys on the slider step whole rungs; the 0.001 slider step would barely move. */
 const SLIDER_KEYS: Readonly<Record<string, 1 | -1>> = {
@@ -72,8 +76,8 @@ function RewindScrubber({ onRewind, onPreview }: {
   };
   const label = disabled ? 'Rewind: no earlier snapshot yet' : `Rewind to ${formatDate(entries[pos].time)}`;
   return (
-    <>
-      <span className="timebar-rewind-icon" aria-hidden="true">⟲</span>
+    <span className="timebar-rewind-wrap">
+      <span className="timebar-rewind-icon" aria-hidden="true"><RewindIcon /></span>
       <input
         ref={ref} type="range" className="timebar-rewind" min={0} max={Math.max(0, entries.length - 1)} step={1} value={Math.max(0, pos)}
         disabled={disabled} aria-label="Rewind" aria-valuetext={label}
@@ -81,7 +85,7 @@ function RewindScrubber({ onRewind, onPreview }: {
         onChange={(e) => pick(entries[Number(e.target.value)]?.index ?? null)}
         onBlur={() => pick(null)}
       />
-    </>
+    </span>
   );
 }
 
@@ -97,21 +101,36 @@ export function TimeBar({ onRewind }: { onRewind: (index: number) => void }) {
   const warpText = formatWarp(warp);
   return (
     <div className="panel timebar" role="group" aria-label="Time">
-      <button
-        type="button" className="timebar-play" onClick={togglePause} aria-pressed={paused} aria-label="Pause"
-        title={paused ? 'Resume (space)' : 'Pause (space)'}
-      >
-        {paused ? '▶' : '❚❚'}
-      </button>
-      <button type="button" onClick={() => stepWarp(-1)} aria-label="Slower" title="Slower (<)">«</button>
-      <input
-        type="range" className="timebar-slider" min={SLIDER_MIN} max={SLIDER_MAX} step={0.001}
-        value={warpToSlider(warp)} onChange={(e) => setWarp(sliderToWarp(Number(e.target.value)))}
-        onKeyDown={onSliderKey} aria-label="Time warp" aria-valuetext={`${warpText}${paused ? ', paused' : ''}`}
-        title="Time warp: simulated time per real second"
-      />
-      <button type="button" onClick={() => stepWarp(1)} aria-label="Faster" title="Faster (>)">»</button>
-      <span className={`timebar-warp${paused ? ' is-paused' : ''}`}>{warpText}</span>
+      <div className="timebar-transport">
+        <button
+          type="button" className="timebar-play" onClick={togglePause} aria-pressed={paused} aria-label="Pause"
+          title={paused ? 'Resume (space)' : 'Pause (space)'}
+        >
+          {paused ? <PlayIcon /> : <PauseIcon />}
+        </button>
+        <button type="button" onClick={() => stepWarp(-1)} aria-label="Slower" title="Slower (<)"><SlowerIcon /></button>
+        <span className="timebar-track">
+          <span className="timebar-ticks" aria-hidden="true">
+            {DECADES.map((d) => (
+              <i
+                key={d} className={d % 5 === 0 ? 'is-major' : undefined}
+                style={{ left: `${(100 * (d - SLIDER_MIN)) / (SLIDER_MAX - SLIDER_MIN)}%` }}
+              />
+            ))}
+          </span>
+          <input
+            type="range" className="timebar-slider" min={SLIDER_MIN} max={SLIDER_MAX} step={0.001}
+            value={warpToSlider(warp)} onChange={(e) => setWarp(sliderToWarp(Number(e.target.value)))}
+            onKeyDown={onSliderKey} aria-label="Time warp" aria-valuetext={`${warpText}${paused ? ', paused' : ''}`}
+            title="Time warp: simulated time per real second"
+          />
+        </span>
+        <button type="button" onClick={() => stepWarp(1)} aria-label="Faster" title="Faster (>)"><FasterIcon /></button>
+      </div>
+      <span className={`timebar-warp${paused ? ' is-paused' : ''}`}>
+        <span className="micro" aria-hidden="true">Warp</span>
+        <span className="num">{warpText}</span>
+      </span>
       {limited && (
         <span className="hud-warn" title="The simulation cannot keep up with the requested warp">
           achieved {formatWarp(achieved ?? 0)}
@@ -120,8 +139,12 @@ export function TimeBar({ onRewind }: { onRewind: (index: number) => void }) {
       <span className="timebar-sep" aria-hidden="true" />
       <RewindScrubber onRewind={onRewind} onPreview={setPreview} />
       <span className="timebar-sep" aria-hidden="true" />
-      <span className={`timebar-date${preview === null ? '' : ' is-preview'}`}>{formatDate(preview ?? time)}</span>
-      {focusName && <span className="timebar-focus" title={`Camera focus: ${focusName}`}>focus: {focusName}</span>}
+      <span className={`timebar-date num${preview === null ? '' : ' is-preview'}`}>{formatDate(preview ?? time)}</span>
+      {focusName && (
+        <span className="timebar-focus" title={`Camera focus: ${focusName}`}>
+          <span className="micro">Focus</span>{focusName}
+        </span>
+      )}
     </div>
   );
 }

@@ -1,8 +1,13 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { InspectData } from '../sim/inspect';
+import { AU } from '../physics/constants';
 import {
-  commitDraft, formatDensity, formatEccentricity, formatInputKm, formatInputKms, parseRadiusKm, parseSpeedKms,
+  commitDraft, formatEccentricity, formatInputKm, formatInputKms, parseRadiusKm, parseSpeedKms,
 } from './inspectorInput';
+import { Bracketed } from './Bracketed';
+import { BodyDot } from './BodyDot';
+import { compactNumber } from './format';
+import { ChevronDown, ChevronRight, CloseIcon, EarthSymbol, JupiterSymbol, SunSymbol } from './icons';
 import { isNarrowScreen } from './layout';
 import { simStore, useSim } from './store';
 import {
@@ -14,6 +19,8 @@ export interface BodyEdit {
   mass?: number;
   radius?: number;
   speed?: number;
+  /** Position lock: the body stays in place but still attracts the others. */
+  locked?: boolean;
 }
 
 interface InspectorProps {
@@ -25,6 +32,43 @@ interface InspectorProps {
 
 const { lock, select } = simStore.getState();
 const UNITS = Object.keys(MASS_UNITS) as MassUnit[];
+
+/** How each mass unit is shown (the symbols are SVG: the fonts have no ⊕ ♃ ☉) and read out. */
+const UNIT_LABELS: Record<MassUnit, { symbol: ReactNode; name: string }> = {
+  kg: { symbol: 'kg', name: 'Kilograms' },
+  'M⊕': { symbol: <>M<sub><EarthSymbol /></sub></>, name: 'Earth masses' },
+  'M♃': { symbol: <>M<sub><JupiterSymbol /></sub></>, name: 'Jupiter masses' },
+  'M☉': { symbol: <>M<sub><SunSymbol /></sub></>, name: 'Solar masses' },
+};
+
+/** The mass unit: a row of small toggle buttons after the mass input. */
+function MassUnitPicker({ unit, onChange }: { unit: MassUnit; onChange: (unit: MassUnit) => void }) {
+  return (
+    <div className="unit-picker" role="group" aria-label="Mass unit">
+      {UNITS.map((u) => (
+        <button
+          key={u} type="button" aria-pressed={u === unit} aria-label={UNIT_LABELS[u].name} title={UNIT_LABELS[u].name}
+          onClick={() => onChange(u)}
+        >
+          {UNIT_LABELS[u].symbol}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A number that fits the readout column: plain, or a mantissa × 10 with a superscript exponent. */
+function Compact({ value, maxChars }: { value: number; maxChars?: number }) {
+  const { mantissa, exponent } = compactNumber(value, maxChars);
+  if (exponent === null) return <>{mantissa}</>;
+  return <>{mantissa}×10<sup>{String(exponent).replace('-', '−')}</sup></>;
+}
+
+/** A distance: km below 1e9 m, else AU, compact when large (the galaxy's ~1e9 AU). */
+function Distance({ m }: { m: number }) {
+  if (!Number.isFinite(m) || Math.abs(m) < 1e9) return <>{formatDistance(m)}</>;
+  return <><Compact value={m / AU} /> AU</>;
+}
 
 interface FieldProps {
   label: string;
@@ -128,7 +172,8 @@ function NumberField({ label, value, parse, onCommit, invalidText, disabled, tit
 function Row({ label, children, title }: { label: string; children: ReactNode; title?: string }) {
   return (
     <>
-      <dt title={title}>{label}</dt>
+      {/* One-letter labels are the orbital elements' symbols (a, e, i, ω, ν): their case is meaningful. */}
+      <dt title={title} className={label.length === 1 ? 'sym' : undefined}>{label}</dt>
       <dd className="num">{children}</dd>
     </>
   );
@@ -167,16 +212,16 @@ function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: 
   return (
     <>
       <header className="inspector-head">
-        <span className={`dot${info?.star ? ' is-star' : ''}`} style={{ background: info?.color }} aria-hidden="true" />
+        <BodyDot color={info?.color} star={info?.star} style={info?.style} />
         <h2>{name}</h2>
         <button
           type="button" className="icon" onClick={onToggle} aria-expanded={!collapsed} aria-controls={detailsId}
           aria-label="Details" title={collapsed ? 'Show details' : 'Hide details'}
         >
-          {collapsed ? '▸' : '▾'}
+          {collapsed ? <ChevronRight /> : <ChevronDown />}
         </button>
         <button type="button" className="icon" onClick={() => select(null)} aria-label="Close inspector" title="Close">
-          ×
+          <CloseIcon />
         </button>
       </header>
       <p className="inspector-sub">
@@ -185,19 +230,12 @@ function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: 
       {data && !collapsed && (
         <div id={detailsId}>
           <section aria-label="Body">
+            <h3><Bracketed>Body</Bracketed></h3>
             <NumberField
               resetKey={unit} label="Mass" value={formatMass(data.mass, unit)} parse={(t) => parseMass(t, unit)}
               onCommit={(mass) => onEdit(id, { mass })} invalidText="Enter a number greater than 0."
               disabled={massless} title={massless ? 'Test particles are massless' : undefined}
-              after={
-                <select value={unit} onChange={(e) => setUnit(e.target.value as MassUnit)} aria-label="Mass unit">
-                  {UNITS.map((u) => (
-                    <option key={u} value={u}>
-                      {u}
-                    </option>
-                  ))}
-                </select>
-              }
+              after={<MassUnitPicker unit={unit} onChange={setUnit} />}
             />
             <NumberField
               label="Radius" value={formatInputKm(data.radius)} parse={parseRadiusKm}
@@ -205,22 +243,38 @@ function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: 
               after={<span className="field-unit">km</span>}
             />
             <dl className="readouts">
-              <Row label="Density">{formatDensity(data.density)}</Row>
+              <Row label="Density">
+                {Number.isFinite(data.density) ? <><Compact value={data.density} /> kg/m³</> : '—'}
+              </Row>
             </dl>
+            <label
+              className="field-check"
+              title="Position lock: the body stays where it is (velocity 0) but still attracts the others. Momentum is then not conserved."
+            >
+              <input
+                type="checkbox" checked={data.locked} disabled={massless}
+                onChange={(e) => onEdit(id, { locked: e.target.checked })}
+              />
+              Position lock
+            </label>
           </section>
           <section aria-label="Orbit">
-            <h3>Orbit{parent ? ` around ${parent.name}` : ''}</h3>
+            <h3><Bracketed>Orbit{parent ? ` around ${parent.name}` : ''}</Bracketed></h3>
             <NumberField
               label="Speed" value={formatInputKms(data.speedRelParent)} parse={parseSpeedKms}
               onCommit={(speed) => onEdit(id, { speed })} invalidText="Enter a number of km/s from 0 to below the speed of light."
-              disabled={noParent}
-              title={noParent ? 'Speed is relative to the parent; this body has none' : 'Relative to the parent; keeps the direction'}
+              disabled={noParent || data.locked}
+              title={
+                noParent ? 'Speed is relative to the parent; this body has none'
+                  : data.locked ? 'Position-locked: the body stays at rest (turn the lock off to give it a speed)'
+                    : 'Relative to the parent; keeps the direction'
+              }
               after={<span className="field-unit">km/s</span>}
             />
             {el ? (
               <dl className="readouts">
-                <Row label="Distance">{formatDistance(data.distanceToParent)}</Row>
-                <Row label="a" title="Semi-major axis">{formatDistance(el.a)}</Row>
+                <Row label="Distance"><Distance m={data.distanceToParent} /></Row>
+                <Row label="a" title="Semi-major axis"><Distance m={el.a} /></Row>
                 <Row label="e" title="Eccentricity">{formatEccentricity(el.e)}</Row>
                 <Row label="i" title="Inclination to the ecliptic">{formatAngleDeg(el.i)}</Row>
                 <Row label="Period">{formatPeriod(el.period)}</Row>

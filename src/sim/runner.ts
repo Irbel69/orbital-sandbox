@@ -39,6 +39,8 @@ export class SimRunner {
   warp = 1;
   paused = false;
   achievedWarp = 0;
+  /** Called after every step `tick` takes (the worker samples the trails there). */
+  afterStep: (() => void) | null = null;
   private carry = 0;
   private readonly baseDt: number;
   private readonly nominalTickS: number;
@@ -88,6 +90,7 @@ export class SimRunner {
     let done = 0;
     while (done < wanted) {
       this.sim.step();
+      this.afterStep?.();
       done++;
       if (this.opts.now() - start >= this.opts.budgetMs) break;
     }

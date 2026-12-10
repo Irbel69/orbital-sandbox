@@ -3,11 +3,13 @@ import { SceneView } from './render/SceneView';
 import { catalogEntry } from './scenarios/catalog';
 import type { ScenarioId } from './scenarios/types';
 import { SimClient } from './sim/client';
+import { PATH_INTERVAL_MS } from './sim/prediction';
 import type { FrameSnapshot } from './sim/protocol';
 import type { SceneDoc } from './sim/sceneDoc';
 import { BodyTree } from './ui/BodyTree';
 import { Hud, KeyHint, ShowUiButton } from './ui/Hud';
 import { Inspector, type BodyEdit } from './ui/Inspector';
+import { Catalog } from './ui/Catalog';
 import { Palette } from './ui/Palette';
 import { ScenarioMenu } from './ui/ScenarioMenu';
 import { SceneMenu, type SceneActions } from './ui/SceneMenu';
@@ -55,7 +57,7 @@ function applyDisplay(view: SceneView, d: Display): void {
 }
 
 /** The orbits stream feeds the orbit paths and the stars' masses for the habitable zones. */
-const wantsOrbits = (d: Display) => d.orbits || d.habitable;
+const wantsOrbits = (d: Display) => d.orbits !== 'off' || d.habitable;
 
 /** True if the frame contains body `id` (O(n), called at most a few times per second). */
 /** Saves a data URL as a file. */
@@ -87,8 +89,13 @@ const KEY_HANDLERS: Record<
   scale: (s) => s.toggleScale(),
   grid: (s) => s.toggleOverlay('grid'),
   habitable: (s) => s.toggleOverlay('habitable'),
-  orbits: (s) => s.toggleOverlay('orbits'),
+  orbits: (s) => s.cycleOrbits(),
   help: (s) => s.setHelp(!s.helpOpen),
+  catalog: (s) => s.setCatalog(!s.catalogOpen),
+  rotating: (s) => s.requestRotating(),
+  balance: (s) => {
+    if (s.placement.mode !== 'idle') s.toggleBalance();
+  },
 };
 
 /**
@@ -130,11 +137,13 @@ export function App() {
     view.onFocusChange = (id, auto) => {
       if (!disposed) store.getState().locked(id, auto);
     };
-    // A click selects (the inspector) without moving the camera; a double click locks the camera on it.
+    // A click selects (the inspector) without moving the camera; a click on the selected body, or a double
+    // click, flies there and locks the camera on it (as Universe Sandbox).
     view.onBodyClick = (id, double) => {
       if (disposed) return;
-      if (double) store.getState().lock(id);
-      else store.getState().select(id);
+      const s = store.getState();
+      if (double || id === s.selectedId) s.lock(id);
+      else s.select(id);
     };
     // A click on empty space deselects.
     view.onEmptyClick = () => {
@@ -142,6 +151,15 @@ export function App() {
     };
     view.onCameraModeChange = (mode) => {
       if (!disposed) store.getState().setCameraMode(mode);
+    };
+    view.onRotatingChange = (on) => {
+      if (!disposed) store.getState().setRotating(on);
+    };
+    view.onTrailConfig = (mode, focusId, epoch) => {
+      if (!disposed) client.send({ type: 'setTrails', mode, focusId, epoch });
+    };
+    client.onTrail = (records, epoch) => {
+      if (!disposed) view.addTrailRecords(records, epoch);
     };
     view.onTexturesPending = (n) => {
       if (!disposed) store.getState().setTexturesPending(n);
@@ -165,10 +183,37 @@ export function App() {
       if (!disposed) store.getState().setError(`Simulation error: ${message}`);
     };
     client.onHierarchy = (entries) => {
-      if (!disposed) store.getState().receiveHierarchy(entries);
+      if (disposed) return;
+      view.setParents(entries);
+      store.getState().receiveHierarchy(entries);
     };
     client.onInspect = (data) => {
-      if (!disposed) store.getState().receiveInspect(data, (id) => frameHas(client.latest, id));
+      if (disposed) return;
+      store.getState().receiveInspect(data, (id) => frameHas(client.latest, id));
+      path.changed = true;
+    };
+    // The selected body's predicted path while O is on (all or selected): refreshed at most every
+    // PATH_INTERVAL_MS, when time moved or the body was edited (an inspect message), at once for a new selection.
+    const path = { id: null as number | null, at: -Infinity, time: NaN, changed: false };
+    const wantsPath = (s: SimState) => (s.display.orbits !== 'off' ? s.selectedId : null);
+    const updatePath = (now: number) => {
+      const s = store.getState();
+      const id = wantsPath(s);
+      if (id !== path.id) {
+        view.setPath(null);
+        path.id = id;
+        path.at = -Infinity;
+      }
+      const time = client.latest?.time ?? NaN;
+      if (id === null || now - path.at < PATH_INTERVAL_MS || (time === path.time && !path.changed)) return;
+      client.predictPath(id);
+      path.at = now;
+      path.time = time;
+      path.changed = false;
+    };
+    client.onPath = (msg) => {
+      if (disposed || msg.id !== wantsPath(store.getState())) return;
+      view.setPath({ points: msg.points, refId: msg.parentId, impact: msg.impactId !== null });
     };
     const placement = attachPlacement(canvas, view, client, store);
     placementRef.current = placement;
@@ -230,8 +275,16 @@ export function App() {
       if (s.paused !== prev.paused) client.send({ type: 'setPaused', paused: s.paused });
       if (s.display !== prev.display) applyDisplay(view, s.display);
       if (wantsOrbits(s.display) !== wantsOrbits(prev.display)) client.send({ type: 'watchOrbits', on: wantsOrbits(s.display) });
-      if (s.selectedId !== prev.selectedId) client.send({ type: 'select', id: s.selectedId });
+      if (s.selectedId !== prev.selectedId) {
+        client.send({ type: 'select', id: s.selectedId });
+        view.selectedId = s.selectedId;
+      }
+      if (wantsPath(s) !== wantsPath(prev)) updatePath(performance.now());
       if (s.lockRequest !== prev.lockRequest && s.lockedId !== null) view.focusOn(s.lockedId);
+      if (s.rotatingRequest !== prev.rotatingRequest) {
+        view.rotatingFrame = !view.rotatingFrame;
+        if (!view.rotatingFrame && s.cameraMode !== 'locked') s.showToast('Rotating frame: lock the camera on a body first');
+      }
     });
 
     /** Loads a link's scene, or shows why it cannot (the scene on screen, if any, stays). */
@@ -257,6 +310,7 @@ export function App() {
     client.send({ type: 'setPaused', paused: initial.paused });
     client.send({ type: 'setHidden', hidden: document.hidden });
     client.send({ type: 'watchOrbits', on: wantsOrbits(initial.display) });
+    view.restartTrails(); // tells the worker the trail frame
 
     let raf = 0;
     const loop = () => {
@@ -275,6 +329,7 @@ export function App() {
       s.setStats(latest.time, latest.achievedWarp, client.latestReceivedAt);
       // A safety net: a selected body missing from the frames is gone (merged or deleted).
       if (s.selectedId !== null && !frameHas(latest, s.selectedId)) s.select(null);
+      updatePath(performance.now());
     }, HUD_REFRESH_MS);
 
     // A hidden tab stops the simulation (rAF stops too, so nothing would be drawn) without changing Pause.
@@ -311,9 +366,12 @@ export function App() {
       }
       const s0 = simStore.getState();
       const hotkey = templateHotkey(e);
-      const template = hotkey === null ? null : templateForHotkey(hotkey);
+      const template = hotkey === null ? null : templateForHotkey(hotkey, s0.quickBar);
       if (template) {
-        if (!s0.helpOpen) s0.toggleTemplate(template);
+        if (!s0.helpOpen) {
+          s0.setCatalog(false);
+          s0.toggleTemplate(template);
+        }
         return;
       }
       const action = keyAction(e);
@@ -337,6 +395,8 @@ export function App() {
         return;
       }
       if (action === 'help' || action === 'screenshot') e.preventDefault(); // the browser's help, its menu bar
+      // N focuses the catalog's search field at once: without this, the "n" would be typed into it.
+      if (action === 'catalog') e.preventDefault();
       if (action === 'rewind') {
         // B: back to the newest snapshot before the current time (and pause); Ctrl+Z undoes it. The time is the
         // latest frame's (the store's is a 4 Hz sample), or that of a rewind sent a moment ago that no frame
@@ -363,8 +423,10 @@ export function App() {
           clientRef.current?.send({ type: 'removeBody', id: s.selectedId });
         }
       } else if (action === 'cancel') {
-        // Esc: close the help, else cancel a placement, else deselect, else leave free or landed mode.
+        // Esc: close the help, else the catalog, else cancel a placement, else deselect, else leave free or
+        // landed mode.
         if (s.helpOpen) s.setHelp(false);
+        else if (s.catalogOpen) s.setCatalog(false);
         else if (s.placement.mode !== 'idle') s.cancelPlacement();
         else if (s.selectedId !== null) s.select(null);
         else viewRef.current?.returnToLocked();
@@ -420,6 +482,7 @@ export function App() {
         <div className="hud-bottom">
           <Toast />
           <KeyHint />
+          <Catalog />
           <Palette onCircular={onCircular} />
           <TimeBar onRewind={onRewind} />
         </div>
@@ -429,14 +492,25 @@ export function App() {
       <Help />
       {error && (
         <div className="error-overlay" role="alert">
-          {error}
+          <div className="dialog-head"><span className="dialog-title">{error === NO_WEBGL ? 'WebGL unavailable' : 'Simulation stopped'}</span></div>
+          <div className="error-body">
+            <p>{error}</p>
+            <p className="error-detail">
+              {error === NO_WEBGL
+                ? 'Orbital Sandbox needs WebGL 2: try another browser, or turn on hardware acceleration.'
+                : 'Reload the page to start again.'}
+            </p>
+          </div>
         </div>
       )}
       {!error && linkError && (
         <div className="error-overlay" role="alert">
-          <p>This link does not hold a scene that can be loaded.</p>
-          <p className="error-detail">{linkError}</p>
-          <button type="button" onClick={() => onLoadScenario('solar-system')}>Load the Solar System</button>
+          <div className="dialog-head"><span className="dialog-title">Link not loaded</span></div>
+          <div className="error-body">
+            <p>This link does not hold a scene that can be loaded.</p>
+            <p className="error-detail">{linkError}</p>
+            <button type="button" onClick={() => onLoadScenario('solar-system')}>Load the Solar System</button>
+          </div>
         </div>
       )}
     </>
