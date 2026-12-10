@@ -319,9 +319,10 @@ export class SceneView {
     // threshold; the output pass then adds the glow and applies ACES tone mapping and the sRGB conversion.
     // The target is multisampled: the canvas's own antialiasing does not apply to off-screen passes. Nothing
     // draws into it after the scene, so it is resolved once a frame (see `bloomPasses.ts`).
-    this.composer = new EffectComposer(
-      this.renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }),
-    );
+    // Only its colour is read afterwards, so the multisampled depth is not resolved (a second blit a frame).
+    this.composer = new EffectComposer(this.renderer, new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType, samples: 4, resolveDepthBuffer: false,
+    }));
     this.renderPass = new RenderPass(this.scene, this.camera);
     this.bloomPass = new GlowPass(new THREE.Vector2(1, 1), BLOOM.strength, BLOOM.radius, BLOOM.threshold);
     this.outputPass = new GlowOutputPass(this.bloomPass);
