@@ -138,7 +138,8 @@ CI (GitHub Actions) runs lint, typecheck, tests and the build on every pull requ
 
 ## Credits
 
-- Planet, Moon, Sun, ring and Milky Way textures: [Solar System Scope](https://www.solarsystemscope.com/textures/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), based on NASA imagery. Details and changes are in [`public/textures/ATTRIBUTION.md`](public/textures/ATTRIBUTION.md).
+- Planet, Moon, Sun and ring textures: [Solar System Scope](https://www.solarsystemscope.com/textures/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), based on NASA imagery.
+- Milky Way panorama: [ESO/S. Brunier](https://www.eso.org/public/images/eso0932a/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Details and changes are in [`public/textures/ATTRIBUTION.md`](public/textures/ATTRIBUTION.md).
 - Ephemeris check data: [NASA/JPL Horizons](https://ssd.jpl.nasa.gov/horizons/). Approximate orbital elements: E. M. Standish, JPL.
 - Built with [three.js](https://threejs.org/), [React](https://react.dev/), [zustand](https://github.com/pmndrs/zustand), [lz-string](https://github.com/pieroxy/lz-string), [Vite](https://vite.dev/), [Vitest](https://vitest.dev/) and TypeScript.
 - Integrator: H. Yoshida, "Construction of higher order symplectic integrators", Physics Letters A 150 (1990).

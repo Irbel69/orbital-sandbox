@@ -41,10 +41,40 @@ const FOCUS_DISTANCE_RADII = 8;
 const LIGHT_INTENSITY = 3;
 const BLOOM = { strength: 1.2, radius: 0.6, threshold: 1.0 };
 /**
- * Milky Way brightness (linear multiplier). 0.35 left the sky nearly black under ACES; at 2 the band is
- * clearly visible, and only the brightest catalogue stars (texture > 0.5) cross the bloom threshold.
+ * Milky Way tone curve, on the panorama's linear colour c: gain · c^gamma, then scaled down to luminance
+ * ≤ maxLuminance. The ESO panorama is dark (median sRGB 8/255). Gain 2.5 makes the band clearly visible under
+ * ACES; gamma 1.4 pushes the faint star field and the JPEG grain back towards black, so planets and labels
+ * stand out (gain 6, gamma 1.15 looked fine on a whole-sky preview but grainy at the 50° view, where one
+ * texel of the 4k file is 1.5 px). The cap keeps every star below the bloom threshold (1), so none blooms.
  */
-const SKY_INTENSITY = 2;
+const SKY_TONE = { gain: 2.5, gamma: 1.4, maxLuminance: 0.9 };
+/** Sky panorama by GPU: 4k where the GPU takes it, else 2k (`sky.ts` has the frame). */
+const SKY_FILES = { large: '4k_milky_way_eso.jpg', small: '2k_milky_way_eso.jpg' };
+const SKY_VERTEX = /* glsl */ `
+varying vec2 vUv;
+#include <common>
+#include <logdepthbuf_pars_vertex>
+void main() {
+  vUv = vec2(1.0 - uv.x, uv.y); // seen from inside: read the panorama mirrored, so the sky is not (sky.ts)
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  #include <logdepthbuf_vertex>
+}`;
+const SKY_FRAGMENT = /* glsl */ `
+uniform sampler2D uMap;
+uniform float uGain;
+uniform float uGamma;
+uniform float uMaxLuminance;
+varying vec2 vUv;
+#include <common>
+#include <logdepthbuf_pars_fragment>
+void main() {
+  #include <logdepthbuf_fragment>
+  vec3 c = uGain * pow(texture2D(uMap, vUv).rgb, vec3(uGamma));
+  c *= min(1.0, uMaxLuminance / max(luminance(c), 1e-6));
+  gl_FragColor = vec4(c, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
 /**
  * Radius of the sky sphere, which is centred on the camera. Any value between the near (1) and far planes
  * works, since it is drawn first and without depth; well below far keeps it clear of float32 clipping.
@@ -145,7 +175,7 @@ export class SceneView {
   private readonly fineSphere = new THREE.SphereGeometry(1, 256, 128);
   /** The body currently drawn with `fineSphere`. */
   private fineId: number | null = null;
-  private readonly sky: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
+  private readonly sky: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
   private readonly light = new THREE.PointLight(0xffffff, LIGHT_INTENSITY, 0, 0);
   private readonly visuals = new Map<number, BodyVisual>();
   private readonly labelRenderer = new CSS2DRenderer();
@@ -815,15 +845,22 @@ export class SceneView {
    * without depth test or write, so every body draws over it. Not `scene.background`: three turns an
    * equirectangular background into a cube render target (4096² per face for an 8k panorama, ≈ 0.5 GB).
    * 4k (≈ 43 MB with mipmaps) where the GPU takes it, else 2k. See `sky.ts` for the frame (galactic) and
-   * the rotation into the ecliptic world. Black until the texture arrives (`requestSky`).
+   * the rotation into the ecliptic world, `SKY_TONE` for the brightness. Black until the texture arrives
+   * (`requestSky`).
    */
-  private createSky(): THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial> {
-    const material = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(SKY_INTENSITY, SKY_INTENSITY, SKY_INTENSITY), // linear: backgroundIntensity
+  private createSky(): THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial> {
+    const material = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: null },
+        uGain: { value: SKY_TONE.gain },
+        uGamma: { value: SKY_TONE.gamma },
+        uMaxLuminance: { value: SKY_TONE.maxLuminance },
+      },
+      vertexShader: SKY_VERTEX,
+      fragmentShader: SKY_FRAGMENT,
       side: THREE.BackSide,
       depthTest: false,
       depthWrite: false,
-      toneMapped: true,
       visible: false,
     });
     const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), material);
@@ -843,12 +880,12 @@ export class SceneView {
    */
   private requestSky(): void {
     const material = this.sky.material;
-    if (material.map) return;
-    const file = this.renderer.capabilities.maxTextureSize >= 4096 ? '4k_stars_milky_way.jpg' : '2k_stars_milky_way.jpg';
+    const map = material.uniforms.uMap;
+    if (map.value) return;
+    const file = this.renderer.capabilities.maxTextureSize >= 4096 ? SKY_FILES.large : SKY_FILES.small;
     this.textures.request(file, (texture) => {
-      material.map = texture;
+      map.value = texture;
       material.visible = true;
-      material.needsUpdate = true;
     });
   }
 
