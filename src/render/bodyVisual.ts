@@ -3,6 +3,9 @@ import type { BodyInfo } from '../sim/protocol';
 import { styleOfBody, type BodyStyle } from './bodyStyles';
 import { bodyAxes, spinAngle } from './orientation';
 import { ringRadialUvs } from './rings';
+import {
+  createSpacecraftObject, MODEL_MIN_RADIUS_PX, sunAttitude, TUMBLE_AXIS, tumbleStep, type Attitude,
+} from './spacecraftModels';
 import type { TextureCache } from './textures';
 
 type Vec3 = [number, number, number];
@@ -33,6 +36,14 @@ export interface BodyVisualContext {
   textures: TextureCache;
 }
 
+/** Per-frame facts about a body's place on screen and in the light, for `BodyVisual.update`. */
+export interface BodyView {
+  /** The drawn radius in CSS pixels. */
+  radiusPx: number;
+  /** From the body to the star, world frame (not normalised). */
+  sunDirWorld: THREE.Vector3;
+}
+
 export interface BodyVisual {
   /** Scaled container: the scene sets its position and scale (the displayed radius). */
   readonly group: THREE.Group;
@@ -40,7 +51,7 @@ export interface BodyVisual {
    * Once per frame. `timeS` is simulated seconds since J2000; `sunDirView` is the unit direction from the
    * body to the star, in view space (it hides Earth's night lights on the day side).
    */
-  update(timeS: number, sunDirView: THREE.Vector3): void;
+  update(timeS: number, sunDirView: THREE.Vector3, view: BodyView): void;
   /** The body's rotating frame at `timeS`: unit pole and prime-meridian directions (world frame). */
   axes(timeS: number): { pole: Vec3; primeMeridian: Vec3 };
   dispose(): void;
@@ -213,6 +224,16 @@ export function createBodyVisual(info: BodyInfo, ctx: BodyVisualContext): BodyVi
   const body = new THREE.Mesh(geometry, material);
   group.add(body);
 
+  // --- a spacecraft's 3D model: replaces the faceted body once it is MODEL_MIN_RADIUS_PX or more on screen ---
+  let craft: { object: THREE.Group; attitude: Attitude } | null = null;
+  let tumble = 0;
+  let lastTime = Number.NaN;
+  if (style.look === 'artificial' && style.model) {
+    craft = createSpacecraftObject(style.model); // shared geometry and materials: not disposed here
+    craft.object.visible = false;
+    group.add(craft.object);
+  }
+
   // --- a black hole's shadow, photon ring and halo ------------------------------------------------------------
   if (style.look === 'black-hole') {
     const quad = new THREE.PlaneGeometry(2 * BLACK_HOLE_QUAD, 2 * BLACK_HOLE_QUAD);
@@ -304,7 +325,19 @@ export function createBodyVisual(info: BodyInfo, ctx: BodyVisualContext): BodyVi
 
   return {
     group,
-    update(timeS, sunDir) {
+    update(timeS, sunDir, view) {
+      if (craft) {
+        const near = view.radiusPx >= MODEL_MIN_RADIUS_PX;
+        craft.object.visible = near;
+        body.visible = !near;
+        const q = craft.object.quaternion;
+        if (craft.attitude === 'sun') sunAttitude(view.sunDirWorld, q);
+        else {
+          tumble = tumbleStep(tumble, Number.isNaN(lastTime) ? 0 : timeS - lastTime);
+          q.setFromAxisAngle(TUMBLE_AXIS, tumble);
+        }
+        lastTime = timeS;
+      }
       orient(style, timeS, style.rotationPeriodHours, body.quaternion);
       if (clouds) orient(style, timeS, style.rotationPeriodHours / CLOUD_SPIN_FACTOR, clouds.quaternion);
       sunDirView.value.copy(sunDir);

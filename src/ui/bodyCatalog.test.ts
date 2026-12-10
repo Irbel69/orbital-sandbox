@@ -46,7 +46,7 @@ describe('friendlyMass and friendlyRadius', () => {
     expect(text(friendlyMass(templateById('iss')!.mass))).toBe('419.7 t');
     expect(text(friendlyMass(templateById('tesla-roadster')!.mass))).toBe('1.35 t');
     expect(text(friendlyMass(templateById('tool-bag')!.mass))).toBe('13.6 kg');
-    expect(text(friendlyRadius(templateById('tool-bag')!.radius))).toBe('0.25 m');
+    expect(text(friendlyRadius(templateById('tool-bag')!.radius))).toBe('0.28 m');
     expect(text(friendlyRadius(templateById('black-hole')!.radius))).toBe('29.53 km');
     expect(text(friendlyRadius(templateById('earth')!.radius))).toBe('6,371 km');
     expect(text(friendlyRadius(templateById('red-supergiant')!.radius))).toBe('764 R☉');

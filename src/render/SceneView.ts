@@ -8,7 +8,7 @@ import type { BodyInfo, CollisionInfo } from '../sim/protocol';
 import type { TrailMode } from '../sim/trailSampler';
 import { defaultPlacementOffset, rayPlaneZ } from '../ui/placement';
 import { GlowOutputPass, GlowPass } from './bloomPasses';
-import { createBodyVisual, type BodyVisual } from './bodyVisual';
+import { createBodyVisual, type BodyView, type BodyVisual } from './bodyVisual';
 import { DashedPath } from './dashedPath';
 import { CameraController, type CameraMode, type CameraWorld } from './CameraController';
 import { displayRadius, worldPerPixel } from './cameraMath';
@@ -195,6 +195,8 @@ export class SceneView {
   private readonly index = new Map<number, number>();
   /** Per body per frame: the direction to the star in view space. */
   private readonly sunDir = new THREE.Vector3();
+  /** Reused for every body each frame: its drawn radius in pixels and the direction to the star. */
+  private readonly bodyView: BodyView = { radiusPx: 0, sunDirWorld: new THREE.Vector3() };
   private origin: Vec3 = [0, 0, 0];
   /** The body the camera locks on (in free or landed mode: the last one locked). */
   private focusId: number | null = null;
@@ -742,10 +744,14 @@ export class SceneView {
     }
     // Second pass, once the star is placed: spin, and the sun direction in view space for the shaders.
     const sunDir = this.sunDir;
+    const bodyView = this.bodyView;
     for (const visual of this.visuals.values()) {
       if (!visual.group.visible) continue;
-      sunDir.subVectors(this.light.position, visual.group.position).transformDirection(this.camera.matrixWorldInverse);
-      visual.update(frame.time, sunDir);
+      const { group } = visual;
+      bodyView.sunDirWorld.subVectors(this.light.position, group.position);
+      sunDir.copy(bodyView.sunDirWorld).transformDirection(this.camera.matrixWorldInverse);
+      bodyView.radiusPx = group.scale.x / worldPerPixel(group.position.distanceTo(this.camera.position), fovY, heightPx);
+      visual.update(frame.time, sunDir, bodyView);
     }
     const width = this.canvas.clientWidth || 1;
     const height = this.canvas.clientHeight || 1;

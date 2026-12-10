@@ -1,3 +1,5 @@
+import type { SpacecraftModelId } from './spacecraftModels';
+
 export interface BodyStyle {
   /** Texture file in public/textures (served from ./textures/). */
   map?: string;
@@ -22,6 +24,8 @@ export interface BodyStyle {
    * (tinted by the body's colour); 'artificial' is a small faceted, metallic body (spacecraft).
    */
   look?: 'black-hole' | 'artificial';
+  /** An 'artificial' body's 3D model, drawn instead of the faceted body once it is large enough on screen. */
+  model?: SpacecraftModelId;
 }
 
 /** No texture: the pole and spin only matter for a map, so any will do. */
@@ -85,7 +89,13 @@ export const BODY_STYLES: Record<string, BodyStyle> = {
   HotJupiter: { ...UNTEXTURED, atmosphere: { color: '#7f9cff', strength: 0.55 } },
   IceGiant: { ...UNTEXTURED, atmosphere: { color: '#a9e8f0', strength: 0.45 } },
   BlackHole: { ...UNTEXTURED, look: 'black-hole' },
+  // A spacecraft without a model (scene documents saved before the models existed).
   Spacecraft: { ...UNTEXTURED, look: 'artificial' },
+  ISS: { ...UNTEXTURED, look: 'artificial', model: 'iss' },
+  TeslaRoadster: { ...UNTEXTURED, look: 'artificial', model: 'roadster' },
+  JWST: { ...UNTEXTURED, look: 'artificial', model: 'jwst' },
+  Voyager1: { ...UNTEXTURED, look: 'artificial', model: 'voyager' },
+  ToolBag: { ...UNTEXTURED, look: 'artificial', model: 'tool-bag' },
 };
 
 const DEFAULT_STYLE: BodyStyle = { pole: { raDeg: 0, decDeg: 90 }, primeMeridianDeg: 0, rotationPeriodHours: 24 };
