@@ -63,7 +63,7 @@ The bindings follow the modern Universe Sandbox. Press **F1** or **?** in the ap
 | ← / → | Locked: orbit. Free or landed: turn |
 | C | Land on the selected body; press again to take off |
 | K | Rotating frame: the locked camera turns with the body's orbit, so its parent (the Sun for Earth) stays fixed on screen |
-| G / H / O | Grid / habitable zones / orbits (all, selected body only with its predicted path, off) |
+| G / H / O | Grid / habitable zones / orbits (all, the default; selected body only with its predicted path; off) |
 | I | Icons (minimum on-screen size) or real scale |
 | L / T | Labels / trails (in the simulation frame, around each body's parent, around the locked body, off) |
 | Space | Pause or resume |
