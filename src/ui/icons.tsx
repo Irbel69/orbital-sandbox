@@ -21,6 +21,17 @@ export const HelpIcon = () => (
 export const ExpandIcon = () => (
   <Icon><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" /></Icon>
 );
+/**
+ * Astronomical symbols for the mass units, drawn as subscripts after an "M" (the fonts have no ⊕ ♃ ☉, and a
+ * system fallback would not match): a 10 px box on the same 16-unit grid and stroke as the icons.
+ */
+export const EarthSymbol = () => <Icon size={10}><circle cx="8" cy="8" r="5.5" /><path d="M8 2.5v11M2.5 8h11" /></Icon>;
+export const SunSymbol = () => (
+  <Icon size={10}><circle cx="8" cy="8" r="5.5" /><circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none" /></Icon>
+);
+export const JupiterSymbol = () => (
+  <Icon size={10}><path d="M3 5a2.5 2.5 0 0 1 5 0c0 2.4-2.4 4.2-4.6 6.8H14M11 8v6.5" /></Icon>
+);
 export const CloseIcon = () => <Icon><path d="M4 4l8 8M12 4l-8 8" /></Icon>;
 export const ChevronDown = () => <Icon size={10}><path d="M3.5 6 8 10.5 12.5 6" /></Icon>;
 export const ChevronRight = () => <Icon size={10}><path d="M6 3.5 10.5 8 6 12.5" /></Icon>;

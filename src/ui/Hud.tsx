@@ -76,10 +76,14 @@ function Switch({ k, label, value, on, onClick, title, disabled }: {
   );
 }
 
-/** The key hint's pairs: keys, then what they do. */
-const KEY_HINTS: readonly [string, string][] = [
-  ['Click', 'select'], ['Click again', 'fly to'], ['Drag', 'orbit'], ['Scroll', 'zoom'], ['WASD RF', 'fly'], ['C', 'land'],
-  ['1–6', 'new body'], ['Del', 'delete'], ['Ctrl+Z', 'undo'], ['B', 'rewind'], ['Tab', 'hide UI'], ['F1', 'help'],
+/**
+ * The key hint's entries: keys, what they do, and a priority. So that the hint keeps one line, priority 3
+ * goes below 1100 px and priority 2 below 900 px (layout.css; F1 lists them all).
+ */
+const KEY_HINTS: readonly [string, string, 1 | 2 | 3][] = [
+  ['Click', 'select', 1], ['Click again', 'fly to', 2], ['Drag', 'orbit', 1], ['Scroll', 'zoom', 3], ['WASD RF', 'fly', 2],
+  ['C', 'land', 1], ['1–6', 'new body', 1], ['Del', 'delete', 1], ['Ctrl+Z', 'undo', 1], ['B', 'rewind', 3],
+  ['Tab', 'hide UI', 3], ['F1', 'help', 1],
 ];
 
 /** The keyboard hint above the palette; hidden while placing (the palette's status line is there) and on touch screens. */
@@ -89,8 +93,8 @@ export function KeyHint() {
   if (placing) return null;
   return (
     <div className="hud-hint key-hint">
-      {KEY_HINTS.map(([keys, action]) => (
-        <span key={keys}><kbd>{keys}</kbd>{action}</span>
+      {KEY_HINTS.map(([keys, action, priority]) => (
+        <span key={keys} className={priority > 1 ? `hint-p${priority}` : undefined}><kbd>{keys}</kbd>{action}</span>
       ))}
     </div>
   );

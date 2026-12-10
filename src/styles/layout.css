@@ -4,8 +4,14 @@
 @media (max-width: 1099.98px) {
   .hud-title-long { display: none; }
   .switch kbd, .palette kbd { display: none; }
+  /* The key hint keeps one line: its least useful entries go (F1 lists them all). */
+  .key-hint .hint-p3 { display: none; }
   .switch { padding: 0 8px; }
   .palette button { padding: 0 9px; }
+}
+
+@media (max-width: 899.98px) {
+  .key-hint .hint-p2 { display: none; }
 }
 
 /* ---------------------------------------------------------------- narrow screens
@@ -52,7 +58,8 @@
   .timebar input[type="range"] { height: 44px; }
   .timebar input[type="range"]::-webkit-slider-thumb { width: 12px; height: 24px; margin-top: -12px; }
   .timebar input[type="range"]::-moz-range-thumb { width: 12px; height: 24px; }
-  .field input, .field select, .menu-save input { min-height: 36px; font-size: 16px; }
+  .field input, .menu-save input { min-height: 36px; font-size: 16px; }
+  .unit-picker button { min-height: 36px; min-width: 36px; }
   .field-check input { width: 20px; height: 20px; }
   .field-check input::before { width: 10px; height: 10px; }
 }

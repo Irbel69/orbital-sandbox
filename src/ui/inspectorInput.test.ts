@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  commitDraft, MAX_RADIUS_KM, MAX_SPEED_KMS, formatDensity, formatEccentricity, formatInputKm, formatInputKms, parseRadiusKm, parseSpeedKms,
+  commitDraft, MAX_RADIUS_KM, MAX_SPEED_KMS, formatEccentricity, formatInputKm, formatInputKms, parseRadiusKm, parseSpeedKms,
 } from './inspectorInput';
 import { parseMass } from './units';
 
@@ -53,10 +53,7 @@ describe('inspector input', () => {
     expect(commitDraft('2', '1.000', parse)).toEqual({ kind: 'value', value: 2 * 5.9722e24 });
   });
 
-  it('formats density and eccentricity', () => {
-    expect(formatDensity(5513.6)).toBe('5,514 kg/m³');
-    expect(formatDensity(0.687)).toBe('0.687 kg/m³');
-    expect(formatDensity(NaN)).toBe('—');
+  it('formats eccentricity', () => {
     expect(formatEccentricity(0.0167086)).toBe('0.01671');
     expect(formatEccentricity(0)).toBe('0');
     expect(formatEccentricity(3.2e-7)).toBe('3.200e-7');

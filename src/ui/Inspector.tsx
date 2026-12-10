@@ -1,10 +1,12 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { InspectData } from '../sim/inspect';
+import { AU } from '../physics/constants';
 import {
-  commitDraft, formatDensity, formatEccentricity, formatInputKm, formatInputKms, parseRadiusKm, parseSpeedKms,
+  commitDraft, formatEccentricity, formatInputKm, formatInputKms, parseRadiusKm, parseSpeedKms,
 } from './inspectorInput';
 import { Bracketed } from './Bracketed';
-import { ChevronDown, ChevronRight, CloseIcon } from './icons';
+import { compactNumber } from './format';
+import { ChevronDown, ChevronRight, CloseIcon, EarthSymbol, JupiterSymbol, SunSymbol } from './icons';
 import { isNarrowScreen } from './layout';
 import { simStore, useSim } from './store';
 import {
@@ -29,6 +31,43 @@ interface InspectorProps {
 
 const { lock, select } = simStore.getState();
 const UNITS = Object.keys(MASS_UNITS) as MassUnit[];
+
+/** How each mass unit is shown (the symbols are SVG: the fonts have no ⊕ ♃ ☉) and read out. */
+const UNIT_LABELS: Record<MassUnit, { symbol: ReactNode; name: string }> = {
+  kg: { symbol: 'kg', name: 'Kilograms' },
+  'M⊕': { symbol: <>M<sub><EarthSymbol /></sub></>, name: 'Earth masses' },
+  'M♃': { symbol: <>M<sub><JupiterSymbol /></sub></>, name: 'Jupiter masses' },
+  'M☉': { symbol: <>M<sub><SunSymbol /></sub></>, name: 'Solar masses' },
+};
+
+/** The mass unit: a row of small toggle buttons after the mass input. */
+function MassUnitPicker({ unit, onChange }: { unit: MassUnit; onChange: (unit: MassUnit) => void }) {
+  return (
+    <div className="unit-picker" role="group" aria-label="Mass unit">
+      {UNITS.map((u) => (
+        <button
+          key={u} type="button" aria-pressed={u === unit} aria-label={UNIT_LABELS[u].name} title={UNIT_LABELS[u].name}
+          onClick={() => onChange(u)}
+        >
+          {UNIT_LABELS[u].symbol}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A number that fits the readout column: plain, or a mantissa × 10 with a superscript exponent. */
+function Compact({ value, maxChars }: { value: number; maxChars?: number }) {
+  const { mantissa, exponent } = compactNumber(value, maxChars);
+  if (exponent === null) return <>{mantissa}</>;
+  return <>{mantissa}×10<sup>{String(exponent).replace('-', '−')}</sup></>;
+}
+
+/** A distance: km below 1e9 m, else AU, compact when large (the galaxy's ~1e9 AU). */
+function Distance({ m }: { m: number }) {
+  if (!Number.isFinite(m) || Math.abs(m) < 1e9) return <>{formatDistance(m)}</>;
+  return <><Compact value={m / AU} /> AU</>;
+}
 
 interface FieldProps {
   label: string;
@@ -195,15 +234,7 @@ function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: 
               resetKey={unit} label="Mass" value={formatMass(data.mass, unit)} parse={(t) => parseMass(t, unit)}
               onCommit={(mass) => onEdit(id, { mass })} invalidText="Enter a number greater than 0."
               disabled={massless} title={massless ? 'Test particles are massless' : undefined}
-              after={
-                <select value={unit} onChange={(e) => setUnit(e.target.value as MassUnit)} aria-label="Mass unit">
-                  {UNITS.map((u) => (
-                    <option key={u} value={u}>
-                      {u}
-                    </option>
-                  ))}
-                </select>
-              }
+              after={<MassUnitPicker unit={unit} onChange={setUnit} />}
             />
             <NumberField
               label="Radius" value={formatInputKm(data.radius)} parse={parseRadiusKm}
@@ -211,7 +242,9 @@ function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: 
               after={<span className="field-unit">km</span>}
             />
             <dl className="readouts">
-              <Row label="Density">{formatDensity(data.density)}</Row>
+              <Row label="Density">
+                {Number.isFinite(data.density) ? <><Compact value={data.density} /> kg/m³</> : '—'}
+              </Row>
             </dl>
             <label
               className="field-check"
@@ -229,14 +262,18 @@ function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: 
             <NumberField
               label="Speed" value={formatInputKms(data.speedRelParent)} parse={parseSpeedKms}
               onCommit={(speed) => onEdit(id, { speed })} invalidText="Enter a number of km/s from 0 to below the speed of light."
-              disabled={noParent}
-              title={noParent ? 'Speed is relative to the parent; this body has none' : 'Relative to the parent; keeps the direction'}
+              disabled={noParent || data.locked}
+              title={
+                noParent ? 'Speed is relative to the parent; this body has none'
+                  : data.locked ? 'Position-locked: the body stays at rest (turn the lock off to give it a speed)'
+                    : 'Relative to the parent; keeps the direction'
+              }
               after={<span className="field-unit">km/s</span>}
             />
             {el ? (
               <dl className="readouts">
-                <Row label="Distance">{formatDistance(data.distanceToParent)}</Row>
-                <Row label="a" title="Semi-major axis">{formatDistance(el.a)}</Row>
+                <Row label="Distance"><Distance m={data.distanceToParent} /></Row>
+                <Row label="a" title="Semi-major axis"><Distance m={el.a} /></Row>
                 <Row label="e" title="Eccentricity">{formatEccentricity(el.e)}</Row>
                 <Row label="i" title="Inclination to the ecliptic">{formatAngleDeg(el.i)}</Row>
                 <Row label="Period">{formatPeriod(el.period)}</Row>
