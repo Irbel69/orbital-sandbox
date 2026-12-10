@@ -1,0 +1,22 @@
+/* HUD (docs/plans/2026-12-10-ui-telemetry.md): the design tokens. */
+:root {
+  --sub: rgb(11 12 14 / 0.88);
+  --sub-solid: #0b0c0e;
+  --sunk: #08090a;
+  --raise: #17191d;
+  --line: #2a2d33;
+  --line-2: #3d4149;
+  --fg: #e4e5e7;
+  --fg-2: #a2a6ad;
+  --fg-3: #80858d;
+  --accent: #e5703a;
+  --accent-dim: rgb(229 112 58 / 0.14);
+  --danger: #d25a4e;
+  --danger-dim: rgb(210 90 78 / 0.1);
+  --mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --placard: 'Archivo Variable', 'Arial Narrow', system-ui, sans-serif;
+  /* Faint horizontal scanlines, on panels only (never over the scene). */
+  --scan: repeating-linear-gradient(0deg, rgb(255 255 255 / 0.012) 0 1px, transparent 1px 3px);
+  --t-fast: 120ms;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}

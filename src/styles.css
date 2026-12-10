@@ -1,4 +1,5 @@
-html, body, #root { margin: 0; height: 100%; background: #000; overflow: hidden; }
+@import './styles/tokens.css';
+html, body, #root { margin: 0; height: 100%; background: var(--sub-solid); overflow: hidden; }
 canvas.viewport { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 canvas.viewport:active { cursor: grabbing; }
 canvas.viewport:focus { outline: none; }
@@ -9,7 +10,7 @@ canvas.viewport:focus { outline: none; }
 .is-placing .tree, .is-placing .tree *, .is-placing .inspector, .is-placing .inspector *,
 .is-placing .body-label { pointer-events: none; }
 .hud { position: fixed; inset: 0; pointer-events: none; color: #dfe6f3; user-select: none; -webkit-user-select: none;
-  font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font: 13px/1.4 var(--mono);
   /* Three rows: the header, the side panels (tree left, inspector right, in one cell so a wide pair overlaps
      instead of overflowing) and the bottom stack. Padded by the safe-area insets (notches, home bar). */
   box-sizing: border-box; display: grid; grid-template: "header" auto "main" minmax(0, 1fr) "bottom" auto / minmax(0, 1fr);
@@ -87,7 +88,7 @@ canvas.viewport:focus { outline: none; }
   border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 2px 6px; }
 .hud-actions button:hover { background: rgba(255, 255, 255, 0.14); }
 .show-ui { position: fixed; top: max(10px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right));
-  z-index: 5; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #dfe6f3; cursor: pointer;
+  z-index: 5; font: 13px/1.4 var(--mono); color: #dfe6f3; cursor: pointer;
   opacity: 0.45; }
 .show-ui:hover, .show-ui:focus-visible { opacity: 1; }
 .hud-bottom { grid-area: bottom; position: relative; display: flex; flex-direction: column; align-items: center; gap: 8px;
@@ -129,10 +130,10 @@ canvas.viewport:focus { outline: none; }
 .hud-hint { opacity: 0.55; font-size: 12px; max-width: 100%; text-align: center; }
 .error-overlay { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(480px, 90vw);
   padding: 14px 18px; color: #ffd2d2; background: rgba(40, 10, 14, 0.9); border: 1px solid rgba(255, 120, 120, 0.4);
-  border-radius: 10px; font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; text-align: center; }
+  border-radius: 10px; font: 14px/1.4 var(--mono); text-align: center; }
 .label-layer { position: fixed; inset: 0; pointer-events: none; user-select: none; -webkit-user-select: none; }
 .body-label { pointer-events: auto; cursor: pointer; white-space: nowrap; color: #dfe6f3;
-  font: 12px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.03em;
+  font: 12px/1.2 var(--mono); letter-spacing: 0.03em;
   text-shadow: 0 0 3px #000, 0 0 6px #000, 0 1px 2px #000; }
 .body-label:hover { color: #fff; text-decoration: underline; }
 /* A checkbox row in a panel (the inspector's position lock, the placement's momentum balance). */
@@ -181,7 +182,7 @@ canvas.viewport:focus { outline: none; }
 .hud[hidden] { display: none; }
 .help-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center;
   justify-content: center; z-index: 20; color: #dfe6f3;
-  font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  font: 13px/1.4 var(--mono); }
 .help { width: min(920px, 94vw); box-sizing: border-box; scrollbar-color: rgba(255, 255, 255, 0.25) transparent; max-height: 88vh; overflow: auto; padding: 12px 16px; font-size: 12px;
   background: rgba(12, 16, 26, 0.92); }
 .help-head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; margin-bottom: 8px; }
@@ -241,7 +242,7 @@ canvas.viewport:focus { outline: none; }
   border-radius: 6px; padding: 4px 12px; cursor: pointer; }
 .loading { position: fixed; left: 50%; top: 50%; transform: translate(-50%, 60px); display: flex; align-items: center; gap: 8px;
   padding: 6px 12px; border-radius: 6px; background: rgba(12, 16, 26, 0.72); color: #9aa6bd; pointer-events: none;
-  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  font: 12px/1.4 var(--mono); }
 .loading-spinner { width: 10px; height: 10px; border: 2px solid rgba(143, 179, 255, 0.3); border-top-color: #8fb3ff;
   border-radius: 50%; animation: loading-spin 0.8s linear infinite; }
 @keyframes loading-spin { to { transform: rotate(360deg); } }
