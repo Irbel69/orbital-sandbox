@@ -1,14 +1,13 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { RenderFrame } from '../sim/interpolate';
 import type { OrbitInfo } from '../sim/orbits';
 import type { BodyInfo, CollisionInfo } from '../sim/protocol';
 import type { TrailMode } from '../sim/trailSampler';
 import { defaultPlacementOffset, rayPlaneZ } from '../ui/placement';
+import { GlowOutputPass, GlowPass } from './bloomPasses';
 import { createBodyVisual, type BodyVisual } from './bodyVisual';
 import { DashedPath } from './dashedPath';
 import { CameraController, type CameraMode, type CameraWorld } from './CameraController';
@@ -167,8 +166,8 @@ export class SceneView {
   private readonly controller: CameraController;
   private readonly composer: EffectComposer;
   private readonly renderPass: RenderPass;
-  private readonly bloomPass: UnrealBloomPass;
-  private readonly outputPass = new OutputPass();
+  private readonly bloomPass: GlowPass;
+  private readonly outputPass: GlowOutputPass;
   private readonly textures: TextureCache;
   private readonly sphere = new THREE.SphereGeometry(1, 96, 48);
   /** For the body the camera stands on: at 1.002 R the 96-segment sphere's facets show on the horizon. */
@@ -306,7 +305,10 @@ export class SceneView {
   };
 
   constructor(private readonly canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
+    // No antialiasing on the canvas: the composer draws everything off screen, and the canvas only receives the
+    // OutputPass's full-screen triangle, where a multisampled drawing buffer changes nothing but costs memory
+    // and a resolve every frame.
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: true });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.textures = new TextureCache(this.renderer.capabilities.getMaxAnisotropy());
@@ -314,13 +316,15 @@ export class SceneView {
     this.camera.up.set(0, 0, 1);
     this.scene.add(new THREE.AmbientLight(0xffffff, 0.05), this.light);
     // RenderPass draws into a half-float target, so the Sun's colour above 1 survives until the bloom
-    // threshold; OutputPass then applies ACES tone mapping and the sRGB conversion. The target is
-    // multisampled: the canvas's own antialiasing does not apply to off-screen passes.
+    // threshold; the output pass then adds the glow and applies ACES tone mapping and the sRGB conversion.
+    // The target is multisampled: the canvas's own antialiasing does not apply to off-screen passes. Nothing
+    // draws into it after the scene, so it is resolved once a frame (see `bloomPasses.ts`).
     this.composer = new EffectComposer(
       this.renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }),
     );
     this.renderPass = new RenderPass(this.scene, this.camera);
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), BLOOM.strength, BLOOM.radius, BLOOM.threshold);
+    this.bloomPass = new GlowPass(new THREE.Vector2(1, 1), BLOOM.strength, BLOOM.radius, BLOOM.threshold);
+    this.outputPass = new GlowOutputPass(this.bloomPass);
     this.composer.addPass(this.renderPass);
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(this.outputPass);
