@@ -9,6 +9,7 @@ import type { SceneDoc } from './sim/sceneDoc';
 import { BodyTree } from './ui/BodyTree';
 import { Hud, KeyHint, ShowUiButton } from './ui/Hud';
 import { Inspector, type BodyEdit } from './ui/Inspector';
+import { Catalog } from './ui/Catalog';
 import { Palette } from './ui/Palette';
 import { ScenarioMenu } from './ui/ScenarioMenu';
 import { SceneMenu, type SceneActions } from './ui/SceneMenu';
@@ -90,6 +91,7 @@ const KEY_HANDLERS: Record<
   habitable: (s) => s.toggleOverlay('habitable'),
   orbits: (s) => s.cycleOrbits(),
   help: (s) => s.setHelp(!s.helpOpen),
+  catalog: (s) => s.setCatalog(!s.catalogOpen),
   rotating: (s) => s.requestRotating(),
   balance: (s) => {
     if (s.placement.mode !== 'idle') s.toggleBalance();
@@ -364,9 +366,12 @@ export function App() {
       }
       const s0 = simStore.getState();
       const hotkey = templateHotkey(e);
-      const template = hotkey === null ? null : templateForHotkey(hotkey);
+      const template = hotkey === null ? null : templateForHotkey(hotkey, s0.quickBar);
       if (template) {
-        if (!s0.helpOpen) s0.toggleTemplate(template);
+        if (!s0.helpOpen) {
+          s0.setCatalog(false);
+          s0.toggleTemplate(template);
+        }
         return;
       }
       const action = keyAction(e);
@@ -390,6 +395,8 @@ export function App() {
         return;
       }
       if (action === 'help' || action === 'screenshot') e.preventDefault(); // the browser's help, its menu bar
+      // N focuses the catalog's search field at once: without this, the "n" would be typed into it.
+      if (action === 'catalog') e.preventDefault();
       if (action === 'rewind') {
         // B: back to the newest snapshot before the current time (and pause); Ctrl+Z undoes it. The time is the
         // latest frame's (the store's is a 4 Hz sample), or that of a rewind sent a moment ago that no frame
@@ -416,8 +423,10 @@ export function App() {
           clientRef.current?.send({ type: 'removeBody', id: s.selectedId });
         }
       } else if (action === 'cancel') {
-        // Esc: close the help, else cancel a placement, else deselect, else leave free or landed mode.
+        // Esc: close the help, else the catalog, else cancel a placement, else deselect, else leave free or
+        // landed mode.
         if (s.helpOpen) s.setHelp(false);
+        else if (s.catalogOpen) s.setCatalog(false);
         else if (s.placement.mode !== 'idle') s.cancelPlacement();
         else if (s.selectedId !== null) s.select(null);
         else viewRef.current?.returnToLocked();
@@ -473,6 +482,7 @@ export function App() {
         <div className="hud-bottom">
           <Toast />
           <KeyHint />
+          <Catalog />
           <Palette onCircular={onCircular} />
           <TimeBar onRewind={onRewind} />
         </div>

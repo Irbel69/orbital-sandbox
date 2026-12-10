@@ -17,6 +17,15 @@ const CLOUD_SPIN_FACTOR = 1.1;
 const STAR_COLOR = new THREE.Color(4, 3.6, 3);
 /** An untextured star (no map, or still loading) is its catalogue colour scaled into the bloom range. */
 const STAR_FALLBACK_GAIN = 4;
+/** A black hole's surface: near-black and unlit (a pure #000 would read as a hole in the HUD's substrate). */
+const BLACK_HOLE_COLOR = 0x030304;
+/**
+ * The ring of a black hole, in horizon radii: the edge of its shadow (the photon ring of a Schwarzschild hole
+ * is seen at √27/2 ≈ 2.6 horizon radii), a thin bright ring there and a faint halo fading outwards; the quad
+ * reaches BLACK_HOLE_QUAD radii.
+ */
+const BLACK_HOLE_RING = 2.6;
+const BLACK_HOLE_QUAD = 6;
 
 export interface BodyVisualContext {
   /** Shared unit sphere (radius 1). */
@@ -106,6 +115,43 @@ void main() {
   gl_FragColor = vec4(uColor * uStrength * rim * day, 1.0);
 }`;
 
+/*
+ * A black hole's ring: a camera-facing quad (a billboard built in the vertex shader from the group's centre
+ * and scale) with a dark disc out to the photon ring (the shadow, which hides what lies behind), a thin ring
+ * tinted by the body's colour (above 1 at its crest, so the bloom catches it) and a faint halo outside. Normal
+ * blending, so the shadow darkens the sky. The log-depth chunks are required (see ATMOSPHERE_VERTEX).
+ */
+const BLACK_HOLE_VERTEX = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+varying vec2 vRadii;
+void main() {
+  vec4 mvPosition = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+  float scale = length(modelMatrix[0].xyz);
+  mvPosition.xy += position.xy * scale;
+  vRadii = position.xy;
+  gl_Position = projectionMatrix * mvPosition;
+  #include <logdepthbuf_vertex>
+}`;
+
+const BLACK_HOLE_FRAGMENT = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+uniform vec3 uColor;
+uniform float uRing;
+uniform float uEdge;
+varying vec2 vRadii;
+void main() {
+  #include <logdepthbuf_fragment>
+  float r = length(vRadii);
+  float ring = exp(-pow((r - uRing) / 0.09, 2.0));
+  float halo = smoothstep(uRing, uRing + 0.15, r) * exp(-(r - uRing) / 0.9) * 0.3;
+  float shadow = 1.0 - smoothstep(uRing - 0.12, uRing, r);
+  float fade = 1.0 - smoothstep(uEdge - 1.0, uEdge, r);
+  float alpha = max(shadow, clamp(ring + halo, 0.0, 1.0)) * fade;
+  gl_FragColor = vec4(uColor * (ring * 1.6 + halo), alpha);
+}`;
+
 export function createBodyVisual(info: BodyInfo, ctx: BodyVisualContext): BodyVisual {
   const style = styleOfBody(info);
   const group = new THREE.Group();
@@ -120,8 +166,18 @@ export function createBodyVisual(info: BodyInfo, ctx: BodyVisualContext): BodyVi
 
   // --- the body itself ---------------------------------------------------------------------------------
   let material: THREE.MeshBasicMaterial | THREE.MeshStandardMaterial;
+  let geometry: THREE.BufferGeometry = ctx.sphere;
   const sunDirView = { value: new THREE.Vector3(0, 0, 1) };
-  if (info.star) {
+  if (style.look === 'black-hole') {
+    // Emits nothing, reflects nothing: only the ring (below) shows where it is.
+    material = new THREE.MeshBasicMaterial({ color: BLACK_HOLE_COLOR });
+  } else if (style.look === 'artificial') {
+    // A spacecraft: too small for a texture to matter. A faceted, slightly metallic body in its own colour
+    // tells it from a moon or an asteroid when the camera is close.
+    geometry = new THREE.IcosahedronGeometry(1, 0);
+    disposables.push(geometry);
+    material = new THREE.MeshStandardMaterial({ color: info.color, roughness: 0.4, metalness: 0.35, flatShading: true });
+  } else if (info.star) {
     const m = new THREE.MeshBasicMaterial({ color: new THREE.Color(info.color).multiplyScalar(STAR_FALLBACK_GAIN) });
     if (style.map) {
       whenLoaded(style.map, (t) => {
@@ -154,8 +210,29 @@ export function createBodyVisual(info: BodyInfo, ctx: BodyVisualContext): BodyVi
     material = m;
   }
   disposables.push(material);
-  const body = new THREE.Mesh(ctx.sphere, material);
+  const body = new THREE.Mesh(geometry, material);
   group.add(body);
+
+  // --- a black hole's shadow, photon ring and halo ------------------------------------------------------------
+  if (style.look === 'black-hole') {
+    const quad = new THREE.PlaneGeometry(2 * BLACK_HOLE_QUAD, 2 * BLACK_HOLE_QUAD);
+    const m = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(info.color) },
+        uRing: { value: BLACK_HOLE_RING },
+        uEdge: { value: BLACK_HOLE_QUAD },
+      },
+      vertexShader: BLACK_HOLE_VERTEX,
+      fragmentShader: BLACK_HOLE_FRAGMENT,
+      transparent: true,
+      depthWrite: false,
+    });
+    disposables.push(quad, m);
+    const ring = new THREE.Mesh(quad, m);
+    // The billboard moves the vertices in the shader; the CPU bounding sphere would not cover them.
+    ring.frustumCulled = false;
+    group.add(ring);
+  }
 
   // --- clouds --------------------------------------------------------------------------------------------
   let clouds: THREE.Mesh | null = null;

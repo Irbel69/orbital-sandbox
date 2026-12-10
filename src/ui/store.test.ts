@@ -3,6 +3,7 @@ import { DAY, YEAR } from '../physics/constants';
 import type { InspectData } from '../sim/inspect';
 import type { BodyInfo } from '../sim/protocol';
 import { createSimStore, INITIAL_WARP } from './store';
+import { DEFAULT_QUICK_BAR, QUICK_BAR_KEY } from './bodyCatalog';
 
 const info = (id: number, name: string): BodyInfo => ({ id, name, color: '#fff', radius: 1, star: id === 1 });
 const data = (id: number): InspectData => ({
@@ -237,7 +238,15 @@ describe('sim store', () => {
     expect(store.getState().placement.mode).toBe('idle');
   });
 
-  it('balances momentum by default for stars only, and M toggles it', () => {
+  it('balances momentum by default for stars and stellar remnants, and M toggles it', () => {
+    const remnants = loadedStore();
+    for (const id of ['black-hole', 'neutron-star', 'white-dwarf'] as const) {
+      remnants.getState().startPlacement(id);
+      expect(remnants.getState().balance, id).toBe(true);
+    }
+    remnants.getState().startPlacement('tesla-roadster');
+    expect(remnants.getState().balance).toBe(false);
+
     const store = loadedStore();
     store.getState().startPlacement('sun-like');
     expect(store.getState().balance).toBe(true);
@@ -356,5 +365,41 @@ describe('sim store', () => {
     expect(store.getState().toast!.seq).toBe(first.seq + 1);
     store.getState().showToast(null);
     expect(store.getState().toast).toBeNull();
+  });
+});
+
+describe('quick bar and catalog', () => {
+  const memory = () => {
+    const items = new Map<string, string>();
+    return { getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => void items.set(k, v), items };
+  };
+
+  it('starts with the default bar, pins and unpins, and saves each change', () => {
+    const storage = memory();
+    const store = createSimStore({ storage });
+    expect(store.getState().quickBar).toEqual(DEFAULT_QUICK_BAR);
+    store.getState().togglePin('comet');
+    expect(store.getState().quickBar).not.toContain('comet');
+    store.getState().togglePin('tesla-roadster');
+    expect(store.getState().quickBar.at(-1)).toBe('tesla-roadster');
+    expect(JSON.parse(storage.items.get(QUICK_BAR_KEY)!)).toEqual(store.getState().quickBar);
+    // A new session reads it back.
+    expect(createSimStore({ storage }).getState().quickBar).toEqual(store.getState().quickBar);
+  });
+
+  it('works without storage, and survives storage that throws', () => {
+    expect(createSimStore({ storage: null }).getState().quickBar).toEqual(DEFAULT_QUICK_BAR);
+    const broken = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('full'); } };
+    const store = createSimStore({ storage: broken });
+    expect(store.getState().quickBar).toEqual(DEFAULT_QUICK_BAR);
+    store.getState().togglePin('comet');
+    expect(store.getState().quickBar).not.toContain('comet');
+  });
+
+  it('opens and closes the catalog', () => {
+    const store = createSimStore({ storage: null });
+    expect(store.getState().catalogOpen).toBe(false);
+    store.getState().setCatalog(true);
+    expect(store.getState().catalogOpen).toBe(true);
   });
 });

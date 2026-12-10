@@ -82,7 +82,7 @@ function Switch({ k, label, value, on, onClick, title, disabled }: {
  */
 const KEY_HINTS: readonly [string, string, 1 | 2 | 3][] = [
   ['Click', 'select', 1], ['Click again', 'fly to', 2], ['Drag', 'orbit', 1], ['Scroll', 'zoom', 3], ['WASD RF', 'fly', 2],
-  ['C', 'land', 1], ['1–6', 'new body', 1], ['Del', 'delete', 1], ['Ctrl+Z', 'undo', 1], ['B', 'rewind', 3],
+  ['C', 'land', 1], ['1–8', 'new body', 1], ['N', 'catalog', 2], ['Del', 'delete', 1], ['Ctrl+Z', 'undo', 1], ['B', 'rewind', 3],
   ['Tab', 'hide UI', 3], ['F1', 'help', 1],
 ];
 

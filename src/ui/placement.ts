@@ -1,4 +1,4 @@
-import { TEMPLATES, type TemplateId } from '../scenarios/templates';
+import type { TemplateId } from '../scenarios/templates';
 import type { Vec3 } from '../sim/protocol';
 
 /**
@@ -169,10 +169,10 @@ export function defaultPlacementOffset(cameraRel: Vec3, distance: number): Vec3 
 /** The highest template hotkey. */
 export const MAX_TEMPLATE_HOTKEY = 8;
 
-/** The palette template on hotkey `n` (1 = the first … 8), or null if there is none. */
-export function templateForHotkey(n: number): TemplateId | null {
+/** The quick bar's template on hotkey `n` (1 = the first … 8), or null if there is none. */
+export function templateForHotkey(n: number, bar: readonly TemplateId[]): TemplateId | null {
   if (!Number.isInteger(n) || n < 1 || n > MAX_TEMPLATE_HOTKEY) return null;
-  return TEMPLATES[n - 1]?.id ?? null;
+  return bar[n - 1] ?? null;
 }
 
 /**

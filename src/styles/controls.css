@@ -63,6 +63,57 @@
 .palette button[aria-pressed="true"] { background: var(--accent-dim); box-shadow: inset 0 2px 0 var(--accent); }
 .palette button[aria-pressed="true"] kbd { border-color: var(--accent); color: var(--accent); }
 
+/* The Add button closes the strip: the catalog's key, a plus, its label. */
+.palette .palette-add { color: var(--fg-2); }
+.palette .palette-add:hover, .palette .palette-add[aria-expanded="true"] { color: var(--fg); }
+.palette .palette-add[aria-expanded="true"] { background: var(--raise); box-shadow: inset 0 2px 0 var(--fg-3); }
+/* A black hole's dot: a dark disc in a ring of its colour (BodyDot). */
+.dot.is-hole { background: var(--sunk); box-shadow: inset 0 0 0 1.5px var(--dot-color, var(--fg-2)); }
+
+/* Catalog (N): a panel above the bottom stack. Head (title, search, close), category tabs, then a scrolling
+   list of entries, each a pick button (dot, name, hotkey if pinned, mass · radius, one line) and a pin. */
+.catalog { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); z-index: 4;
+  width: min(780px, 100%); max-height: min(62vh, 560px); box-sizing: border-box; display: flex; flex-direction: column;
+  background: var(--scan), rgb(11 12 14 / 0.95); }
+.catalog-head, .catalog-tabs { flex: none; }
+.catalog-head { display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 14px; border-bottom: 1px solid var(--line); }
+.catalog-head .dialog-title { flex: none; }
+.catalog-search { flex: 1; min-width: 0; font: 12px/1.3 var(--mono); color: var(--fg); background: var(--sunk);
+  border: 1px solid var(--line); border-radius: 0; padding: 5px 8px; }
+.catalog-search:hover { border-color: var(--line-2); }
+.catalog-search:focus { outline: none; border-color: var(--accent); }
+.catalog-search::placeholder { color: var(--fg-3); }
+.catalog-close { display: inline-flex; flex: none; width: 28px; height: 28px; align-items: center; justify-content: center;
+  padding: 0; background: none; border: 1px solid transparent; color: var(--fg-2); }
+.catalog-close:hover { color: var(--fg); background: var(--raise); border-color: var(--line); }
+.catalog-tabs { display: flex; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line); }
+.catalog-tabs::-webkit-scrollbar { display: none; }
+.catalog-tabs button { flex: none; min-height: 30px; padding: 0 12px; background: none; border: 0;
+  border-left: 1px solid var(--line); color: var(--fg-2); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase;
+  box-shadow: inset 0 -2px 0 transparent; transition: background-color var(--t-fast), color var(--t-fast); }
+.catalog-tabs button:first-child { border-left: 0; }
+.catalog-tabs button:hover { background: var(--raise); color: var(--fg); }
+.catalog-tabs button[aria-selected="true"] { color: var(--fg); box-shadow: inset 0 -2px 0 var(--accent); }
+.catalog-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 0 6px; scrollbar-color: var(--line-2) transparent; }
+.catalog-list h3 { margin: 0; padding: 10px 14px 4px; }
+.catalog-list ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); margin: 0;
+  padding: 0; list-style: none; }
+.catalog-list li { display: flex; min-width: 0; border-top: 1px dotted var(--line); }
+.catalog-pick { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 7px 8px 7px 14px;
+  background: none; border: 0; text-align: left; transition: background-color var(--t-fast); }
+.catalog-pick:hover, .catalog-pin:hover:not(:disabled) { background: var(--raise); }
+.catalog-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.catalog-name { color: var(--fg); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }
+.catalog-row kbd { padding: 1px 3px; }
+.catalog-data { margin-left: auto; padding-left: 8px; color: var(--fg-2); font-size: 11px; white-space: nowrap; }
+.catalog-sep { color: var(--fg-3); }
+.catalog-desc { padding-left: 14px; color: var(--fg-3); font-size: 11px; line-height: 1.35; }
+.catalog sub.catalog-sym { display: inline-flex; margin-left: 1px; vertical-align: -3px; line-height: 0; }
+.catalog-pin { flex: none; width: 34px; display: inline-flex; align-items: center; justify-content: center; padding: 0;
+  background: none; border: 0; border-left: 1px dotted var(--line); color: var(--fg-3); }
+.catalog-pin[aria-pressed="true"] { color: var(--accent); }
+.catalog-pin:disabled { opacity: 0.35; cursor: default; }
+
 /* Time bar. */
 .timebar { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 10px; padding: 6px 12px;
   white-space: nowrap; max-width: 100%; box-sizing: border-box; font-variant-numeric: tabular-nums; }

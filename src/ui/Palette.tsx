@@ -1,8 +1,10 @@
 import { useEffect, useState, type KeyboardEvent } from 'react';
-import { TEMPLATES } from '../scenarios/templates';
+import { templateById, type BodyTemplate } from '../scenarios/templates';
+import { BodyDot } from './BodyDot';
+import { PlusIcon } from './icons';
 import { simStore, useSim } from './store';
 
-const { toggleTemplate, setPlacementNotice, cancelPlacement, toggleBalance } = simStore.getState();
+const { toggleTemplate, setPlacementNotice, cancelPlacement, toggleBalance, setCatalog } = simStore.getState();
 
 const HINTS = {
   placing: 'click to place · drag to throw · C circular orbit · M balance momentum · Esc cancel',
@@ -14,8 +16,8 @@ const HINTS = {
 const NOTICE_MS = 5000;
 
 /**
- * The template palette: one button per template, with its hotkey (1–8); pressing one starts placing it
- * (pressing the active one cancels). A toolbar with a roving tab stop: Tab reaches it once, Left/Right/Home/End move between the
+ * The template palette: the quick bar (up to 8 pinned templates, hotkeys 1–8; pressing one starts placing it,
+ * pressing the active one cancels), then the Add button (N) that opens the catalog of every template. A toolbar with a roving tab stop: Tab reaches it once, Left/Right/Home/End move between the
  * buttons. The status line below says what the pointer and keys do while placing, or why a placement ended.
  */
 export function Palette({ onCircular }: { onCircular: () => void }) {
@@ -23,10 +25,13 @@ export function Palette({ onCircular }: { onCircular: () => void }) {
   const active = useSim((s) => (s.placement.mode === 'idle' ? null : s.placement.template));
   const notice = useSim((s) => s.placementNotice);
   const balance = useSim((s) => s.balance);
+  const quickBar = useSim((s) => s.quickBar);
+  const catalogOpen = useSim((s) => s.catalogOpen);
+  const pinned = quickBar.map(templateById).filter((t): t is BodyTemplate => t !== undefined);
   // The button that holds the toolbar's single tab stop: the active template, else the last one focused.
   const [rover, setRover] = useState(0);
-  const activeIndex = TEMPLATES.findIndex((t) => t.id === active);
-  const tabStop = activeIndex >= 0 ? activeIndex : rover;
+  const activeIndex = pinned.findIndex((t) => t.id === active);
+  const tabStop = activeIndex >= 0 ? activeIndex : Math.min(rover, pinned.length);
 
   useEffect(() => {
     if (notice === null) return;
@@ -64,7 +69,7 @@ export function Palette({ onCircular }: { onCircular: () => void }) {
           <button type="button" onClick={onCircular} title="Place it now on a circular orbit (C)">Circular orbit</button>
           <button
             type="button" onClick={toggleBalance} aria-pressed={balance}
-            title="Balance momentum: the rest of the system gets the opposite momentum, so nothing drifts (M; on by default for stars)"
+            title="Balance momentum: the rest of the system gets the opposite momentum, so nothing drifts (M; on by default for stars and black holes)"
           >
             Balance momentum: {balance ? 'on' : 'off'}
           </button>
@@ -74,18 +79,28 @@ export function Palette({ onCircular }: { onCircular: () => void }) {
       <div
         className="palette panel" role="toolbar" aria-label="New body" onKeyDown={onBarKey}
       >
-        {TEMPLATES.map((t, i) => (
+        {pinned.map((t, i) => (
           <button
             key={t.id} type="button" aria-pressed={active === t.id} tabIndex={i === tabStop ? 0 : -1}
             onFocus={() => setRover(i)}
             onClick={() => toggleTemplate(t.id)} aria-keyshortcuts={String(i + 1)}
-            title={active === t.id ? `Cancel placing (Esc or ${i + 1})` : `Place a new ${t.name.toLowerCase()} near the focus (${i + 1})`}
+            title={active === t.id ? `Cancel placing (Esc or ${i + 1})` : `Place a new ${t.name} near the focus (${i + 1})`}
           >
             <kbd>{i + 1}</kbd>
-            <span className={`dot${t.star ? ' is-star' : ''}`} style={{ background: t.color }} aria-hidden="true" />
-            {t.name}
+            <BodyDot color={t.color} star={t.star} style={t.style} />
+            <span className="palette-name">{t.name}</span>
           </button>
         ))}
+        <button
+          type="button" className="palette-add" aria-expanded={catalogOpen} aria-haspopup="dialog"
+          aria-controls="catalog" aria-keyshortcuts="N" tabIndex={pinned.length === tabStop ? 0 : -1}
+          onFocus={() => setRover(pinned.length)} onClick={() => setCatalog(!catalogOpen)}
+          title="Every kind of body: stars, planets, moons, small bodies, spacecraft (N)"
+        >
+          <kbd>N</kbd>
+          <PlusIcon />
+          Add body
+        </button>
       </div>
     </>
   );

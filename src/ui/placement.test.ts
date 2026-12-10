@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TEMPLATES } from '../scenarios/templates';
+import { TEMPLATES, type TemplateId } from '../scenarios/templates';
 import {
   IDLE, PX_PER_CIRCULAR, aimVelocity, defaultPlacementOffset, dragVelocity, placementStep, rayPlaneZ, templateForHotkey,
   type AimFrame, type Placement, type PlacementEvent,
@@ -243,11 +243,18 @@ describe('rayPlaneZ', () => {
 });
 
 describe('templateForHotkey', () => {
-  it('maps 1… to the palette templates in order, and nothing else', () => {
-    TEMPLATES.forEach((t, k) => expect(templateForHotkey(k + 1)).toBe(t.id));
-    expect(templateForHotkey(0)).toBeNull();
-    expect(templateForHotkey(TEMPLATES.length + 1)).toBeNull();
-    expect(templateForHotkey(9)).toBeNull();
-    expect(templateForHotkey(1.5)).toBeNull();
+  it('maps 1… to the quick bar’s templates in order, and nothing else', () => {
+    const bar: TemplateId[] = ['comet', 'black-hole', 'tesla-roadster'];
+    bar.forEach((id, k) => expect(templateForHotkey(k + 1, bar)).toBe(id));
+    expect(templateForHotkey(0, bar)).toBeNull();
+    expect(templateForHotkey(bar.length + 1, bar)).toBeNull();
+    expect(templateForHotkey(1, [])).toBeNull();
+    expect(templateForHotkey(1.5, bar)).toBeNull();
+  });
+
+  it('stops at 8 even on a longer list', () => {
+    const all = TEMPLATES.map((t) => t.id);
+    expect(templateForHotkey(8, all)).toBe(all[7]);
+    expect(templateForHotkey(9, all)).toBeNull();
   });
 });

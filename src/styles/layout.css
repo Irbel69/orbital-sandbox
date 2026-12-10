@@ -40,12 +40,19 @@
   .timebar { width: 100%; row-gap: 6px; white-space: normal; padding: 6px 8px; }
   .timebar-track { flex: 1 1 120px; width: auto; min-width: 100px; }
   .key-hint { display: none; }
-  /* The palette becomes a 3 × 2 table. */
+  /* The palette (eight templates and Add) becomes a 3 × 3 table. */
   .palette { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
   .palette button { padding: 0 8px; min-width: 0; }
   .palette button:nth-child(3n + 1) { border-left: 0; }
   .palette button:nth-child(n + 4) { border-top: 1px solid var(--line); }
   .placement-hint { font-size: 10px; }
+  .palette button { gap: 5px; }
+  .palette-name { overflow: hidden; text-overflow: ellipsis; }
+  /* The catalog takes the whole width; the title gives way to the search field. */
+  .catalog { width: 100%; max-height: 58vh; }
+  .catalog-head { padding-left: 10px; }
+  .catalog-head .dialog-title { display: none; }
+  .catalog-data { font-size: 10px; }
 }
 /* No hover means no keyboard to speak of: drop the key caps; make every target finger-sized (44 px). */
 @media (hover: none) and (pointer: coarse) {
@@ -62,6 +69,9 @@
   .unit-picker button { min-height: 36px; min-width: 36px; }
   .field-check input { width: 20px; height: 20px; }
   .field-check input::before { width: 10px; height: 10px; }
+  .catalog-tabs button, .catalog-pick { min-height: 44px; }
+  .catalog-pin, .catalog-close { min-width: 44px; min-height: 44px; }
+  .catalog-search { min-height: 44px; font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .hud *, .toast, .loading-bar::after { transition: none !important; }

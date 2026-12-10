@@ -17,7 +17,15 @@ export interface BodyStyle {
   atmosphere?: { color: string; strength: number };
   /** Ring radii in body radii, with an alpha/colour strip texture. */
   ring?: { inner: number; outer: number; texture: string };
+  /**
+   * A look other than a lit sphere: 'black-hole' is an unlit black sphere with a thin bright ring around it
+   * (tinted by the body's colour); 'artificial' is a small faceted, metallic body (spacecraft).
+   */
+  look?: 'black-hole' | 'artificial';
 }
+
+/** No texture: the pole and spin only matter for a map, so any will do. */
+const UNTEXTURED = { pole: { raDeg: 0, decDeg: 90 }, primeMeridianDeg: 0, rotationPeriodHours: 24 } as const;
 
 /**
  * IAU WGCCRE 2015 (Archinal et al. 2018) values evaluated at J2000 (T = d = 0), periodic terms included
@@ -70,6 +78,14 @@ export const BODY_STYLES: Record<string, BodyStyle> = {
     rotationPeriodHours: 15.9663,
     atmosphere: { color: '#7d9cff', strength: 0.45 },
   },
+  // Untextured looks of catalog templates (src/scenarios/templates.ts): a colour plus an atmosphere or a look.
+  Titan: { ...UNTEXTURED, atmosphere: { color: '#f0a848', strength: 0.8 } },
+  SuperEarth: { ...UNTEXTURED, atmosphere: { color: '#a9c4ea', strength: 0.35 } },
+  OceanWorld: { ...UNTEXTURED, atmosphere: { color: '#7fb5ff', strength: 0.75 } },
+  HotJupiter: { ...UNTEXTURED, atmosphere: { color: '#7f9cff', strength: 0.55 } },
+  IceGiant: { ...UNTEXTURED, atmosphere: { color: '#a9e8f0', strength: 0.45 } },
+  BlackHole: { ...UNTEXTURED, look: 'black-hole' },
+  Spacecraft: { ...UNTEXTURED, look: 'artificial' },
 };
 
 const DEFAULT_STYLE: BodyStyle = { pole: { raDeg: 0, decDeg: 90 }, primeMeridianDeg: 0, rotationPeriodHours: 24 };

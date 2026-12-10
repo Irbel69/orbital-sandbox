@@ -5,6 +5,7 @@ import {
   commitDraft, formatEccentricity, formatInputKm, formatInputKms, parseRadiusKm, parseSpeedKms,
 } from './inspectorInput';
 import { Bracketed } from './Bracketed';
+import { BodyDot } from './BodyDot';
 import { compactNumber } from './format';
 import { ChevronDown, ChevronRight, CloseIcon, EarthSymbol, JupiterSymbol, SunSymbol } from './icons';
 import { isNarrowScreen } from './layout';
@@ -211,7 +212,7 @@ function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: 
   return (
     <>
       <header className="inspector-head">
-        <span className={`dot${info?.star ? ' is-star' : ''}`} style={{ background: info?.color }} aria-hidden="true" />
+        <BodyDot color={info?.color} star={info?.star} style={info?.style} />
         <h2>{name}</h2>
         <button
           type="button" className="icon" onClick={onToggle} aria-expanded={!collapsed} aria-controls={detailsId}

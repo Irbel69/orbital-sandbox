@@ -23,7 +23,7 @@ describe('keyAction', () => {
     expect(key('r')).toBeNull();
     for (const k of ['c', 'C']) expect(key(k)).toBe('land');
     expect(key('Escape')).toBe('cancel');
-    expect(key('n')).toBeNull(); // N moved to the 1–8 template hotkeys
+    for (const k of ['n', 'N']) expect(key(k)).toBe('catalog');
     expect(key('Tab')).toBe('hideUi');
     expect(key('F10')).toBe('screenshot');
     expect(key('F1')).toBe('help');

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TEMPLATES } from '../scenarios/templates';
 import type { FromWorker, LoadedMessage, ToWorker } from './protocol';
+import { decodeDoc, encodeDoc, validateDoc } from './sceneDoc';
 
 const calls = vi.hoisted(() => ({ parents: 0 }));
 vi.mock('../physics/hill', async (importOriginal) => {
@@ -142,6 +144,36 @@ describe('worker commands', () => {
     expect(ofType(take(), 'bodyAdded')[0].info.name).toBe('Moon 2');
     send({ type: 'addBody', template: 'red-dwarf', position: [50 * 1.496e11, 0, 0], velocity: [0, 0, 0] });
     expect(ofType(take(), 'bodyAdded')[0].info).toMatchObject({ name: 'Red dwarf 1', star: true, style: undefined });
+  });
+
+  it('adds every catalog template, keeps its look through a scene document and an undo', async () => {
+    const { send, take, earth } = await solar();
+    // Far apart (1,000 AU steps), so nothing merges: even Sgr A*'s 0.085 AU horizon stays clear of the rest.
+    TEMPLATES.forEach((t, k) => {
+      send({ type: 'addBody', template: t.id, position: [earth[0], earth[1], 1.5e14 * (k + 1)], velocity: [0, 0, 0] });
+    });
+    const added = ofType(take(), 'bodyAdded').map((m) => m.info);
+    expect(added.map((i) => i.name)).toEqual(TEMPLATES.map((t) => `${t.name} 1`));
+    added.forEach((info, k) => {
+      const t = TEMPLATES[k];
+      expect(info).toMatchObject({ color: t.color, radius: t.radius, star: t.star ?? false, style: t.style });
+    });
+
+    send({ type: 'requestDoc', requestId: 3 });
+    const doc = ofType(take(), 'doc')[0].doc!;
+    const back = validateDoc(decodeDoc(encodeDoc(doc)));
+    for (const t of TEMPLATES) {
+      const b = back.bodies.find((x) => x.name === `${t.name} 1`)!;
+      expect(b, t.id).toMatchObject({ mass: t.mass, radius: t.radius, color: t.color });
+      expect(b.style, t.id).toBe(t.style);
+      expect(b.star ?? false, t.id).toBe(t.star ?? false);
+    }
+
+    // Undo the last add, redo it: the restored info keeps the style.
+    send({ type: 'undo' });
+    send({ type: 'redo' });
+    const restored = ofType(take(), 'restored').at(-1)!.bodies!;
+    expect(restored.find((i) => i.name === 'Tool bag 1')).toMatchObject({ style: 'Spacecraft', color: '#e6e6e0' });
   });
 
   it('predicts a trajectory, echoing the request id and the resolved velocity, and reports an impact', async () => {

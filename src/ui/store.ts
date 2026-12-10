@@ -7,7 +7,8 @@ import type { ScaleMode, TrailFrame } from '../render/SceneView';
 import type { HierarchyEntry, InspectData } from '../sim/inspect';
 import type { BodyInfo } from '../sim/protocol';
 import type { RewindEntryInfo } from '../sim/rewind';
-import { templateById, type TemplateId } from '../scenarios/templates';
+import { balancesByDefault, templateById, type TemplateId } from '../scenarios/templates';
+import { parseQuickBar, QUICK_BAR_KEY, togglePin } from './bodyCatalog';
 import type { ScenarioId } from '../scenarios/types';
 import { nextWarp } from './format';
 import { IDLE, placementStep, type Commit, type Placement, type PlacementEvent } from './placement';
@@ -74,7 +75,8 @@ export interface SimState {
   placement: Placement;
   /**
    * Balance momentum when the body being placed is added (the rest of the system takes the opposite
-   * momentum, so nothing drifts). Set to the template's star flag when a placement starts; M toggles it.
+   * momentum, so nothing drifts). Set when a placement starts (on for stars and stellar remnants,
+   * `balancesByDefault`); M toggles it.
    */
   balance: boolean;
   toggleBalance(): void;
@@ -150,6 +152,13 @@ export interface SimState {
   /** F1 or ?: the help overlay with every binding. */
   helpOpen: boolean;
   setHelp(open: boolean): void;
+  /** N or the palette's Add button: the catalog of every template. */
+  catalogOpen: boolean;
+  setCatalog(open: boolean): void;
+  /** The templates on the palette's quick bar, hotkeys 1–8 in order; saved in localStorage. */
+  quickBar: readonly TemplateId[];
+  /** Pins a template to the end of the quick bar or unpins it (a full bar takes no more). */
+  togglePin(template: TemplateId): void;
   /** A short message at the bottom of the screen (deleted, undone, …); null for none. `seq` restarts its timer. */
   toast: { text: string; seq: number } | null;
   showToast(text: string | null): void;
@@ -163,13 +172,35 @@ export interface SimState {
   setError(message: string): void;
 }
 
+type QuickBarStorage = Pick<Storage, 'getItem' | 'setItem'>;
+
 interface StoreOptions {
   /** Clock for warp and pause changes, in the same ms as `setStats`'s receivedAt. */
   now?: () => number;
+  /** Where the quick bar is kept: localStorage by default; null for none (the default bar, not saved). */
+  storage?: QuickBarStorage | null;
+}
+
+/** localStorage, or null where it is missing or blocked (tests, private modes). */
+function defaultStorage(): QuickBarStorage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readQuickBar(storage: QuickBarStorage | null): TemplateId[] {
+  try {
+    return parseQuickBar(storage?.getItem(QUICK_BAR_KEY) ?? null);
+  } catch {
+    return parseQuickBar(null);
+  }
 }
 
 export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
   const now = opts.now ?? (() => performance.now());
+  const storage = opts.storage === undefined ? defaultStorage() : opts.storage;
   /** When the warp or pause last changed, and the receive time of the last frame sampled. */
   let changedAt = -Infinity;
   let sampledAt: number | null = null;
@@ -281,7 +312,10 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     placementEvent: (ev) => {
       const { state, commit, notice } = placementStep(get().placement, ev);
       if (state !== get().placement) set({ placement: state });
-      if (ev.type === 'start') set({ balance: templateById(ev.template)?.star === true });
+      if (ev.type === 'start') {
+        const t = templateById(ev.template);
+        set({ balance: t !== undefined && balancesByDefault(t) });
+      }
       if (notice !== undefined) set({ placementNotice: notice });
       else if (ev.type === 'start' && get().placementNotice !== null) set({ placementNotice: null });
       return commit;
@@ -301,6 +335,19 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     setTexturesPending: (n) => set({ texturesPending: n }),
     helpOpen: false,
     setHelp: (open) => set({ helpOpen: open }),
+    catalogOpen: false,
+    setCatalog: (open) => set({ catalogOpen: open }),
+    quickBar: readQuickBar(storage),
+    togglePin: (template) => {
+      const quickBar = togglePin(get().quickBar, template);
+      if (quickBar === get().quickBar) return;
+      set({ quickBar });
+      try {
+        storage?.setItem(QUICK_BAR_KEY, JSON.stringify(quickBar));
+      } catch {
+        // Full or blocked storage: the bar still changes for this session.
+      }
+    },
     cancelPlacement: () => {
       get().placementEvent({ type: 'cancel' });
     },

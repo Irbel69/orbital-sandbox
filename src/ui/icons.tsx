@@ -45,3 +45,12 @@ export const RewindIcon = () => <Icon><path d="M3.5 8a4.5 4.5 0 1 0 1.3-3.2" /><
 export const LockedIcon = () => (
   <Icon size={12}><circle cx="8" cy="8" r="3.5" /><path d="M8 1v3M8 12v3M1 8h3M12 8h3" /></Icon>
 );
+/** Add a body: a plus. */
+export const PlusIcon = () => <Icon size={12}><path d="M8 2.5v11M2.5 8h11" /></Icon>;
+/** A pin for the quick bar: a pushpin, filled when pinned. */
+export const PinIcon = ({ filled = false }: { filled?: boolean }) => (
+  <Icon size={14}>
+    <path d="M5.5 2.5h5M6.5 2.5v4l-2 2.5h7l-2-2.5v-4" fill={filled ? 'currentColor' : 'none'} />
+    <path d="M8 9v4.5" />
+  </Icon>
+);
