@@ -3,7 +3,7 @@
  * ecliptic world frame (z up); quaternions are [x, y, z, w] with three.js's conventions, and a camera looks
  * down its local −z with local +y up and +x right.
  */
-import { clampElevation, logLerp, sphericalToCartesian } from './cameraMath';
+import { clampElevation, logLerp, smoothstep, sphericalToCartesian } from './cameraMath';
 
 export type Vec3 = [number, number, number];
 export type Quat = [number, number, number, number];
@@ -395,8 +395,86 @@ export function smoothNormal(prev: Vec3 | null, measured: Vec3 | null, dt: numbe
   return length(n) === 0 ? measured : n;
 }
 
-/** The accumulated frame rotation `r` advanced by the frame's turn from `qPrev` to `qNow` (Q_now · Q_prev⁻¹ · r). */
-export function frameStep(r: Quat, qPrev: Quat, qNow: Quat): Quat {
+/**
+ * The accumulated frame rotation `r` advanced by the frame's turn from `qPrev` to `qNow` (Q_now · Q_prev⁻¹ · r),
+ * or by only `fraction` of that turn (the rotating frame fades out while the parent blend takes over).
+ */
+export function frameStep(r: Quat, qPrev: Quat, qNow: Quat, fraction = 1): Quat {
   const inv: Quat = [-qPrev[0], -qPrev[1], -qPrev[2], qPrev[3]];
-  return quatNormalize(quatMultiply(quatMultiply(qNow, inv), r));
+  let turn = quatMultiply(qNow, inv);
+  if (fraction < 1) turn = quatSlerp([0, 0, 0, 1], turn, Math.max(0, fraction));
+  return quatNormalize(quatMultiply(turn, r));
+}
+
+// --- parent blend (locked camera at extreme warp) ----------------------------------------------------------
+
+/**
+ * Turn of the locked body around its parent per rendered frame (rad) over which the camera's centre slides
+ * to the parent: from 20° (the parent whirls around the screen ~3 times a second at 60 fps) to 30°. Past
+ * ~60° the sampled motion aliases (it looks random or backwards); the rotating frame stops at 90°.
+ */
+export const PARENT_BLEND_ANGLE: readonly [number, number] = [(20 * Math.PI) / 180, (30 * Math.PI) / 180];
+/**
+ * Camera distance, in body–parent distances, over which the slide happens. Below 0.4 the parent is behind
+ * the edges of the view and the body fills it: the camera stays on the body. By 2 the whole orbit fits a
+ * 45° view. In between the body's offset from the centre (w × r) stays below 0.6 × distance, inside the
+ * landscape half-width (~0.74 × distance), so the locked body never leaves the screen.
+ */
+export const PARENT_BLEND_DISTANCE: readonly [number, number] = [0.4, 2];
+/** Time constant (s, wall time) of the low-pass on the blend weight: it never jumps. */
+export const PARENT_BLEND_TAU_S = 0.5;
+/** Hold time (s, wall time) of the measured turn per frame (see `heldTurn`). */
+export const PARENT_BLEND_HOLD_S = 0.5;
+/** The blend snaps to exactly 0 or 1 this close to it, so a slow or close camera is exactly the old one. */
+export const PARENT_BLEND_SNAP = 1e-4;
+
+/**
+ * The angle (rad, in [0, π]) between two offsets of a body from its parent. At extreme warp the true turn
+ * can be many revolutions per frame; the fold only ever makes it look smaller, so a large value is always
+ * genuine. 0 when either offset is zero.
+ */
+export function orbitTurn(prev: Vec3, curr: Vec3): number {
+  if (length(prev) === 0 || length(curr) === 0) return 0;
+  return Math.atan2(length(cross(prev, curr)), dot(prev, curr));
+}
+
+/**
+ * Peak hold on the measured turn per frame: a larger measurement is taken at once, a smaller one lets the
+ * held value decay exponentially (time constant `tau`, wall time). Aliased turns at extreme warp scatter
+ * over [0, π] from frame to frame; the hold keeps the occasional small one from pulling the camera back.
+ * `simRatio` is this frame's simulated time over the last one's: when the warp drops, the held turn drops
+ * with it at once (the true turn per frame is proportional to it); it never raises the held value.
+ */
+export function heldTurn(held: number, measured: number, dt: number, tau = PARENT_BLEND_HOLD_S, simRatio = 1): number {
+  const ratio = simRatio >= 0 ? Math.min(1, simRatio) : 1;
+  return Math.max(measured, held * ratio * Math.exp(-Math.max(0, dt) / tau));
+}
+
+/**
+ * How far (0–1) the locked camera's centre should slide from the body to its parent: the product of a
+ * speed factor (turn per frame over PARENT_BLEND_ANGLE) and a distance factor (camera distance over
+ * PARENT_BLEND_DISTANCE body–parent distances `orbitRadius`), both smoothsteps.
+ */
+export function parentBlendTarget(turnPerFrame: number, distance: number, orbitRadius: number): number {
+  if (!(orbitRadius > 0) || !(turnPerFrame > 0) || !(distance > 0)) return 0;
+  const [a0, a1] = PARENT_BLEND_ANGLE;
+  const [d0, d1] = PARENT_BLEND_DISTANCE;
+  const speed = smoothstep((turnPerFrame - a0) / (a1 - a0));
+  const far = smoothstep((distance / orbitRadius - d0) / (d1 - d0));
+  return speed * far;
+}
+
+/** The blend weight low-passed towards `target` over `dt` s (time constant `tau`), snapped at 0 and 1. */
+export function approachBlend(w: number, target: number, dt: number, tau = PARENT_BLEND_TAU_S): number {
+  const next = target + (w - target) * Math.exp(-Math.max(0, dt) / tau);
+  if (Math.abs(next - target) < PARENT_BLEND_SNAP && (target === 0 || target === 1)) return target;
+  if (next < PARENT_BLEND_SNAP && target < PARENT_BLEND_SNAP) return 0;
+  return Math.min(1, Math.max(0, next));
+}
+
+/** The camera's centre: `body + w (parent − body)` in float64; exactly the body at w = 0, the parent at 1. */
+export function blendCentre(body: Vec3, parent: Vec3, w: number): Vec3 {
+  if (w <= 0) return [...body];
+  if (w >= 1) return [...parent];
+  return [body[0] + w * (parent[0] - body[0]), body[1] + w * (parent[1] - body[1]), body[2] + w * (parent[2] - body[2])];
 }

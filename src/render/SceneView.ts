@@ -262,6 +262,7 @@ export class SceneView {
       return visual && this.lastFrame && this.index.has(id) ? visual.axes(this.lastFrame.time) : null;
     },
     parent: (id) => this.parents.get(id) ?? null,
+    time: () => this.lastFrame?.time ?? 0,
     nearestBody: (p) => {
       const f = this.lastFrame;
       if (!f) return null;
@@ -676,7 +677,8 @@ export class SceneView {
       if (next !== null) this.focusOn(next, true);
     }
 
-    // The floating origin: the locked body (or the flight's look point), else the camera itself.
+    // The floating origin: the locked camera's centre (the locked body, slid towards its parent at extreme
+    // warp, or the flight's look point), else the camera itself.
     this.controller.update(now, this.world);
     const origin = this.controller.origin;
     this.origin = origin;
