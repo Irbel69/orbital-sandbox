@@ -292,6 +292,31 @@ describe('worker commands', () => {
     expect(ofType(take(), 'error')[0].message).toMatch(/^addBody: relativeTo/);
   });
 
+  it('predicts the path of an existing body relative to its parent (predictPath)', async () => {
+    const { send, take } = await startWorker();
+    send({ type: 'setPaused', paused: true });
+    send({ type: 'load', scenario: 'solar-system' });
+    const loaded = ofType(take(), 'loaded')[0] as LoadedMessage;
+    const id = (name: string) => loaded.bodies.find((b) => b.name === name)!.id;
+    send({ type: 'predictPath', requestId: 7, id: id('Earth') });
+    const msgs = take();
+    expect(ofType(msgs, 'frame')).toHaveLength(0); // advisory: no frame, no orbits forced
+    const [path] = ofType(msgs, 'path');
+    expect(path.requestId).toBe(7);
+    expect(path.parentId).toBe(id('Sun'));
+    expect(path.impactId).toBeNull();
+    expect(path.points.length).toBeGreaterThan(30);
+    // Relative to the Sun: every point about 1 AU away.
+    for (let k = 0; k < path.points.length; k += 3) {
+      const r = Math.hypot(path.points[k], path.points[k + 1], path.points[k + 2]) / 1.496e11;
+      expect(r).toBeGreaterThan(0.97);
+      expect(r).toBeLessThan(1.03);
+    }
+    send({ type: 'predictPath', requestId: 8, id: 99999 });
+    const [gone] = ofType(take(), 'path');
+    expect(gone.points).toHaveLength(0);
+  });
+
   it('does not force a frame for a predict', async () => {
     const { send, take, earth } = await solar();
     vi.advanceTimersByTime(20);

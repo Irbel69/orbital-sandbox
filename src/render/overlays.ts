@@ -81,3 +81,41 @@ export function orbitPoints(o: OrbitShape, out: Float32Array | Float64Array, pha
   }
   return n;
 }
+
+/** Opacity of a stable orbit line. */
+export const ORBIT_ALPHA = 0.4;
+/** The faintest an unstable orbit gets (still there, so the user sees that it exists). */
+export const ORBIT_MIN_ALPHA = 0.04;
+/**
+ * The smoothed change per update at which an orbit line is drawn at half its opacity. The Moon, whose
+ * geocentric elements the Sun perturbs by ~0.025 per update at 0.5 yr/s, keeps 80% of it.
+ */
+export const ORBIT_CHANGE_HALF = 0.05;
+/** EMA weight of the newest change. */
+export const ORBIT_CHANGE_EMA = 0.3;
+
+/**
+ * How much an orbit changed between two `orbits` updates: the relative change of the semi-latus rectum
+ * plus the change of the eccentricity. A secularly perturbed planet changes by ~1e-5 per update; an orbit
+ * in a chaotic system by 0.1 or more.
+ */
+export function orbitChange(a: OrbitShape, b: OrbitShape): number {
+  const scale = Math.max(Math.abs(a.p), Math.abs(b.p));
+  const dp = scale > 0 ? Math.abs(b.p - a.p) / scale : 0;
+  return dp + Math.abs(b.e - a.e);
+}
+
+/** The smoothed change after one more update of `change` (`prev` null: the first one). */
+export function smoothChange(prev: number | null, change: number): number {
+  return prev === null ? change : prev + ORBIT_CHANGE_EMA * (change - prev);
+}
+
+/**
+ * Opacity of an orbit line whose smoothed change per update is `s`: ORBIT_ALPHA when stable, fading
+ * as 1 / (1 + (s / ORBIT_CHANGE_HALF)²), never below ORBIT_MIN_ALPHA. An orbit that changes every update
+ * gets faint instead of flickering.
+ */
+export function orbitAlpha(s: number): number {
+  const k = s / ORBIT_CHANGE_HALF;
+  return Math.max(ORBIT_MIN_ALPHA, ORBIT_ALPHA / (1 + k * k));
+}

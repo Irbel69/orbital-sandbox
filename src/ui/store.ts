@@ -2,6 +2,7 @@ import { useStore } from 'zustand';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { DAY } from '../physics/constants';
 import type { CameraMode } from '../render/CameraController';
+import type { OrbitsMode } from '../render/overlayObjects';
 import type { ScaleMode, TrailFrame } from '../render/SceneView';
 import type { HierarchyEntry, InspectData } from '../sim/inspect';
 import type { BodyInfo } from '../sim/protocol';
@@ -22,13 +23,14 @@ export interface Display {
   grid: boolean;
   /** H: habitable zones. */
   habitable: boolean;
-  /** O: osculating orbits. */
-  orbits: boolean;
+  /** O: osculating orbits of every body, of the selected one (plus its predicted path), or none. */
+  orbits: OrbitsMode;
 }
 
 const INITIAL_DISPLAY: Display = {
-  labels: true, trails: 'origin', scale: 'visual', grid: false, habitable: false, orbits: false,
+  labels: true, trails: 'origin', scale: 'visual', grid: false, habitable: false, orbits: 'off',
 };
+const NEXT_ORBITS: Record<OrbitsMode, OrbitsMode> = { off: 'all', all: 'selected', selected: 'off' };
 const NEXT_TRAILS: Record<TrailFrame, TrailFrame> = { origin: 'parent', parent: 'focus', focus: 'off', off: 'origin' };
 
 /**
@@ -90,8 +92,10 @@ export interface SimState {
   toggleLabels(): void;
   cycleTrails(): void;
   toggleScale(): void;
-  /** Flips one of the boolean overlays (grid, habitable zones, orbits). */
-  toggleOverlay(key: 'grid' | 'habitable' | 'orbits'): void;
+  /** Flips one of the boolean overlays (grid, habitable zones). */
+  toggleOverlay(key: 'grid' | 'habitable'): void;
+  /** O: orbits of every body → of the selected body only → none. */
+  cycleOrbits(): void;
   /** A scenario loaded: new bodies, lock and selection on the initial body, no hierarchy or inspection yet. */
   loaded(bodies: readonly BodyInfo[], lockedId: number): void;
   /**
@@ -208,6 +212,7 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     cycleTrails: () => get().setDisplay({ trails: NEXT_TRAILS[get().display.trails] }),
     toggleScale: () => get().setDisplay({ scale: get().display.scale === 'real' ? 'visual' : 'real' }),
     toggleOverlay: (key) => get().setDisplay({ [key]: !get().display[key] }),
+    cycleOrbits: () => get().setDisplay({ orbits: NEXT_ORBITS[get().display.orbits] }),
     loaded: (bodies, lockedId) => {
       lostSelection = null;
       set({

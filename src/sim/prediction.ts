@@ -15,6 +15,13 @@ const STEPS_PER_PERIOD = 200;
  * In the Solar System (11 bodies + the new one) that is ~4,760 steps, about 6.5 months at dt = 1 h.
  */
 export const PREDICT_WORK_BUDGET = 1e6;
+/**
+ * The work budget of the selected body's predicted path (O), which is refreshed every PATH_INTERVAL_MS
+ * while time runs, so it must not stall a simulation tick: about 17 ms on the dev machine.
+ */
+export const PATH_WORK_BUDGET = 2.5e5;
+/** Wall time between two predicted-path requests while time runs (ms). */
+export const PATH_INTERVAL_MS = 1000;
 
 type Vec = readonly [number, number, number];
 
@@ -45,14 +52,20 @@ export interface PredictionSettings {
  * budget allows for `massiveCount` massive bodies (plus the new one); and a sampling interval that gives
  * at most ~600 points. An unbound orbit (period Infinity) gets the cap. The budget always wins: if it
  * allows fewer than 10 steps (more than ~260 massive bodies), the result is `tooExpensive` with 0 steps.
+ * `budget` (pair evaluations) defaults to PREDICT_WORK_BUDGET. With `periodDt`, a bound orbit is stepped at
+ * period/200 even when that is coarser than the scenario's dt (the selected body's path: two whole periods
+ * within a small budget, accurate enough for a preview).
  */
-export function predictionSettings(opts: { period: number; baseDt: number; massiveCount: number }): PredictionSettings {
-  const { period, baseDt, massiveCount } = opts;
+export function predictionSettings(
+  opts: { period: number; baseDt: number; massiveCount: number; budget?: number; periodDt?: boolean },
+): PredictionSettings {
+  const { period, baseDt, massiveCount, budget: work = PREDICT_WORK_BUDGET, periodDt = false } = opts;
   const bound = Number.isFinite(period) && period > 0;
-  const dt = bound ? Math.min(baseDt, period / STEPS_PER_PERIOD) : baseDt;
+  const finer = bound ? Math.min(baseDt, period / STEPS_PER_PERIOD) : baseDt;
+  const dt = bound && periodDt ? period / STEPS_PER_PERIOD : finer;
   const m = massiveCount + 1;
   const pairsPerStep = 3 * ((m * (m - 1)) / 2) + m;
-  const budget = Math.floor(PREDICT_WORK_BUDGET / pairsPerStep);
+  const budget = Math.floor(work / pairsPerStep);
   if (budget < MIN_PREDICT_STEPS) return { dt, steps: 0, sampleEvery: 1, tooExpensive: true };
   const wanted = bound ? Math.ceil((2 * period) / dt) : MAX_PREDICT_STEPS;
   const steps = Math.min(wanted, MAX_PREDICT_STEPS, budget);

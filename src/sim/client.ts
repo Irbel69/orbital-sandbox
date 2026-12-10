@@ -10,7 +10,9 @@ import type { RewindEntryInfo } from './rewind';
 import type { SceneDoc, SceneView } from './sceneDoc';
 
 type PredictRequest = Extract<ToWorker, { type: 'predict' }>;
+type PathRequest = Extract<ToWorker, { type: 'predictPath' }>;
 export type PredictionMessage = Extract<FromWorker, { type: 'prediction' }>;
+export type PathMessage = Extract<FromWorker, { type: 'path' }>;
 
 /**
  * Main-thread side of the simulation worker: sends commands, keeps the last two frames and interpolates
@@ -30,6 +32,8 @@ export class SimClient {
   onBodyAdded: ((info: BodyInfo) => void) | null = null;
   /** A fresh prediction (stale ones, older than one delivered or than `cancelPrediction`, are dropped). */
   onPrediction: ((msg: PredictionMessage) => void) | null = null;
+  /** A fresh predicted path of an existing body (stale ones are dropped). */
+  onPath: ((msg: PathMessage) => void) | null = null;
   /** Merges since the last worker tick. */
   onCollisions: ((events: CollisionInfo[]) => void) | null = null;
   /** Masses and orbits of the massive bodies, while `watchOrbits` is on. */
@@ -58,6 +62,8 @@ export class SimClient {
   private readonly worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
   /** At most one prediction in flight; the latest request waits for it. */
   private readonly predictions = new PredictionThrottle<PredictRequest>((req) => this.send(req));
+  /** The same for the selected body's path, apart, so the two never hold each other up. */
+  private readonly paths = new PredictionThrottle<PathRequest>((req) => this.send(req));
   /** `requestDoc` answers awaited, by request id. */
   private readonly docRequests = new Map<number, { resolve: (d: SceneDoc) => void; reject: (e: Error) => void }>();
   private nextDocRequest = 1;
@@ -68,6 +74,7 @@ export class SimClient {
       switch (msg.type) {
         case 'loaded':
           this.predictions.reset();
+          this.paths.reset();
           this.prev = null;
           this.latest = null;
           this.parents = new Map();
@@ -97,6 +104,9 @@ export class SimClient {
         case 'prediction':
           if (this.predictions.receive(msg.requestId)) this.onPrediction?.(msg);
           break;
+        case 'path':
+          if (this.paths.receive(msg.requestId)) this.onPath?.(msg);
+          break;
         case 'collisions':
           this.onCollisions?.(msg.events);
           break;
@@ -120,6 +130,7 @@ export class SimClient {
         case 'error':
           // The simulation stopped; a prediction or document request in flight may never be answered.
           this.predictions.reset();
+          this.paths.reset();
           this.rejectDocRequests(msg.message);
           this.onError?.(msg.message);
           break;
@@ -147,6 +158,11 @@ export class SimClient {
     return this.predictions.request((requestId) => ({
       type: 'predict', requestId, template, position, velocity, ...(relativeTo === undefined ? {} : { relativeTo }),
     }));
+  }
+
+  /** Requests the predicted path of body `id` (one in flight; a newer request replaces a held one). */
+  predictPath(id: number): void {
+    this.paths.request((requestId) => ({ type: 'predictPath', requestId, id }));
   }
 
   /** The current scene as a document (massive bodies, no debris), with `view`. */
@@ -187,6 +203,7 @@ export class SimClient {
     this.onBodyAdded = null;
     this.onPrediction = null;
     this.onCollisions = null;
+    this.onPath = null;
     this.onOrbits = null;
     this.onRestored = null;
     this.onRewindList = null;

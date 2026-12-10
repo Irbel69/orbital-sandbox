@@ -6,8 +6,8 @@ import { loadScenario } from '../scenarios';
 import type { Scenario, ScenarioId } from '../scenarios/types';
 import { nextName, templateById, type BodyTemplate } from '../scenarios/templates';
 import { circularVelocity, dominantBodyAt, velocityForSpeed } from './inspect';
-import { computeOrbits } from './orbits';
-import { orbitPeriod, predictionSettings } from './prediction';
+import { ParentHysteresis, computeOrbits, isBound } from './orbits';
+import { PATH_WORK_BUDGET, orbitPeriod, predictionSettings } from './prediction';
 import {
   frameTransferables, packFrame, type BodyInfo, type FromWorker, type ToWorker, type Vec3,
 } from './protocol';
@@ -50,6 +50,8 @@ let orbitsOn = false;
 let orbitsForced = false;
 let orbitsAt = -Infinity;
 let orbitsTime = NaN;
+/** The parents the orbit lines are drawn around: Hill parents with hysteresis, so chaos does not flicker. */
+const orbitParents = new ParentHysteresis();
 /** User edits of this scenario, for undo and redo. */
 const undo = new UndoStack();
 /** The info of every body of this scenario, including removed ones (an undo can bring them back). */
@@ -220,6 +222,7 @@ function start(base: Scenario, bodies: StartBody[], time: number, view: SceneVie
   runner.paused = paused || hidden;
   attachTrails(runner);
   publisher.reset();
+  orbitParents.reset();
   undo.clear();
   infos.clear();
   for (const b of added) infos.set(b.id, b);
@@ -366,6 +369,10 @@ function handle(msg: ToWorker): void {
       publisher.invalidate();
       break;
     }
+    case 'predictPath': {
+      postPath(msg.requestId, msg.id);
+      break;
+    }
     case 'predict': {
       // Predictions are frequent and advisory: invalid input gets an empty answer, not a stopped simulation,
       // and every request is answered so the client's one-in-flight throttle never waits forever.
@@ -422,6 +429,48 @@ function handle(msg: ToWorker): void {
   }
 }
 
+/** Answers `predictPath`: the path of body `id` (see the protocol). */
+function postPath(requestId: number, id: number): void {
+  const empty = () => scope.postMessage({
+    type: 'path', requestId, id, parentId: null, points: new Float64Array(0), impactId: null,
+  });
+  const s = runner?.sim.state;
+  const i = s ? s.indexOf(id) : -1;
+  if (!runner || !s || i < 0 || s.kind[i] !== Kind.Massive) {
+    empty();
+    return;
+  }
+  const pid = publisher.parents.get(id) ?? null;
+  const p = pid === null ? -1 : s.indexOf(pid);
+  const period = p < 0 ? Infinity : orbitPeriod(
+    G * (s.mass[i] + s.mass[p]),
+    [s.x[i] - s.x[p], s.y[i] - s.y[p], s.z[i] - s.z[p]],
+    [s.vx[i] - s.vx[p], s.vy[i] - s.vy[p], s.vz[i] - s.vz[p]],
+  );
+  let others = 0;
+  for (let k = 0; k < s.count; k++) if (s.kind[k] === Kind.Massive && k !== i) others++;
+  const settings = predictionSettings({ period, baseDt, massiveCount: others, budget: PATH_WORK_BUDGET, periodDt: true });
+  if (settings.tooExpensive) {
+    empty();
+    return;
+  }
+  const rest = s.clone();
+  rest.removeById(id);
+  const { points, impactId } = predictTrajectory(
+    rest,
+    { x: s.x[i], y: s.y[i], z: s.z[i], vx: s.vx[i], vy: s.vy[i], vz: s.vz[i], mass: s.mass[i], radius: s.radius[i] },
+    { dt: settings.dt, steps: settings.steps, sampleEvery: settings.sampleEvery, softening: runner.sim.softening },
+  );
+  if (p >= 0) {
+    for (let k = 0; k < points.length; k += 3) {
+      points[k] -= s.x[p];
+      points[k + 1] -= s.y[p];
+      points[k + 2] -= s.z[p];
+    }
+  }
+  scope.postMessage({ type: 'path', requestId, id, parentId: p < 0 ? null : pid, points, impactId }, [points.buffer]);
+}
+
 /** Posts the hierarchy and inspection messages that are due (or forced by an edit). */
 function publish(): void {
   if (!runner) return;
@@ -430,7 +479,10 @@ function publish(): void {
   for (const msg of publisher.publish(state, time, now)) scope.postMessage(msg);
   if (orbitsOn && (orbitsForced || (now - orbitsAt >= ORBITS_MS && time !== orbitsTime))) {
     // The parents of the publish just above: at most ORBITS_MS old.
-    scope.postMessage({ type: 'orbits', orbits: computeOrbits(state, publisher.parents) });
+    const shown = orbitParents.update(
+      publisher.parents, (id) => state.indexOf(id) >= 0, (id, pid) => isBound(state, state.indexOf(id), state.indexOf(pid)),
+    );
+    scope.postMessage({ type: 'orbits', orbits: computeOrbits(state, shown) });
     orbitsAt = now;
     orbitsTime = time;
   }
@@ -439,8 +491,9 @@ function publish(): void {
 
 scope.onmessage = (event) => {
   // A prediction changes nothing in the simulation, so it does not force a frame.
-  if (event.data.type !== 'predict') dirty = true;
-  if (event.data.type !== 'predict' && event.data.type !== 'select') orbitsForced = true;
+  const advisory = event.data.type === 'predict' || event.data.type === 'predictPath';
+  if (!advisory) dirty = true;
+  if (!advisory && event.data.type !== 'select') orbitsForced = true;
   try {
     handle(event.data);
     publish();

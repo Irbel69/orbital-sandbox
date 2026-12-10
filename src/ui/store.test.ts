@@ -23,7 +23,7 @@ describe('sim store', () => {
     expect(s.paused).toBe(false);
     expect(s.achievedWarp).toBeNull();
     expect(s.display).toEqual({
-      labels: true, trails: 'origin', scale: 'visual', grid: false, habitable: false, orbits: false,
+      labels: true, trails: 'origin', scale: 'visual', grid: false, habitable: false, orbits: 'off',
     });
     expect(s.lockedId).toBeNull();
     expect(s.selectedId).toBeNull();
@@ -93,7 +93,13 @@ describe('sim store', () => {
     expect(st().display.trails).toBe('origin');
     st().toggleScale();
     expect(st().display.scale).toBe('real');
-    for (const k of ['grid', 'habitable', 'orbits'] as const) {
+    st().cycleOrbits();
+    expect(st().display.orbits).toBe('all');
+    st().cycleOrbits();
+    expect(st().display.orbits).toBe('selected');
+    st().cycleOrbits();
+    expect(st().display.orbits).toBe('off');
+    for (const k of ['grid', 'habitable'] as const) {
       st().toggleOverlay(k);
       expect(st().display[k]).toBe(true);
       st().toggleOverlay(k);

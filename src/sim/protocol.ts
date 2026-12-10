@@ -84,6 +84,12 @@ export type ToWorker =
    * then carry `epoch`, so the main thread can drop those recorded under an earlier setting.
    */
   | { type: 'setTrails'; mode: TrailMode; focusId: number | null; epoch: number }
+  /**
+   * The predicted path of existing body `id` (O, selected): integrated on a copy without debris, at most
+   * two periods around its Hill parent within PATH_WORK_BUDGET. Always answered by `path` (empty when the
+   * body is gone or it is too expensive).
+   */
+  | { type: 'predictPath'; requestId: number; id: number }
   | { type: 'setWarp'; warp: number }
   | { type: 'setPaused'; paused: boolean }
   /** The page is hidden: stop stepping without touching the user's paused setting. */
@@ -173,6 +179,13 @@ export type FromWorker =
   | {
     type: 'prediction'; requestId: number; velocity: Vec3; centerVelocity: Vec3; points: Float64Array;
     impactId: number | null; tooExpensive: boolean;
+  }
+  /**
+   * The answer to `predictPath`: points (x, y, z, m; transferred) relative to `parentId`'s position at the
+   * time of the prediction (absolute when null), and the body it hits first, or null.
+   */
+  | {
+    type: 'path'; requestId: number; id: number; parentId: number | null; points: Float64Array; impactId: number | null;
   }
   /** Merges since the last tick; posted only when there are any. */
   | { type: 'collisions'; events: CollisionInfo[] }

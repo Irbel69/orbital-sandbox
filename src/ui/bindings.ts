@@ -41,7 +41,7 @@ export const BINDINGS: readonly { group: string; items: readonly [keys: string, 
     items: [
       ['G', 'Grid'],
       ['H', 'Habitable zones'],
-      ['O', 'Orbits'],
+      ['O', 'Orbits: all, selected body only (with its predicted path), off'],
       ['I', 'Icons (minimum size) vs real scale'],
       ['L', 'Labels'],
       ['T', 'Trails: in the simulation frame (origin), around each parent, around the locked body, off'],

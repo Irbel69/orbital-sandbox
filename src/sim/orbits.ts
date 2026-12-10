@@ -49,3 +49,68 @@ export function computeOrbits(s: BodyState, parents: Parents): OrbitInfo[] {
   }
   return out;
 }
+
+/** A new Hill parent must win this many orbits updates in a row before the orbit display follows it. */
+export const PARENT_CONFIRM = 3;
+
+/** True if body index `i` is bound to body index `p` (two-body energy below zero). */
+export function isBound(s: BodyState, i: number, p: number): boolean {
+  const r = Math.hypot(s.x[i] - s.x[p], s.y[i] - s.y[p], s.z[i] - s.z[p]);
+  if (!(r > 0)) return false;
+  const v2 = (s.vx[i] - s.vx[p]) ** 2 + (s.vy[i] - s.vy[p]) ** 2 + (s.vz[i] - s.vz[p]) ** 2;
+  return v2 / 2 - (G * (s.mass[i] + s.mass[p])) / r < 0;
+}
+
+/**
+ * Hysteresis on the parents the orbit lines are drawn around. In a chaotic system the Hill parent can flip
+ * between two attractors every update, and each flip redraws the orbit around the other one. The parent
+ * shown changes only when a new one has been the Hill parent for PARENT_CONFIRM updates in a row, or at once
+ * when the old one is gone, or when the body is no longer bound to the old one but is to the new one (it is
+ * clearly the new one's). A body seen for the first time takes its parent at once.
+ */
+export class ParentHysteresis {
+  private readonly shown = new Map<number, number | null>();
+  private readonly pending = new Map<number, { parent: number | null; count: number }>();
+
+  /**
+   * The parents to draw for the Hill parents `raw` of this update. `exists(id)` says whether a body still
+   * exists; `bound(id, parentId)` whether body `id` is bound to `parentId` (both exist).
+   */
+  update(
+    raw: Parents, exists: (id: number) => boolean, bound: (id: number, parentId: number) => boolean,
+  ): Map<number, number | null> {
+    const out = new Map<number, number | null>();
+    for (const [id, parent] of raw) {
+      const cur = this.shown.get(id);
+      let next: number | null = cur === undefined ? parent : cur;
+      if (cur === undefined || cur === parent) {
+        next = parent;
+        this.pending.delete(id);
+      } else if (cur !== null && !exists(cur)) {
+        next = parent;
+      } else if (cur !== null && parent !== null && !bound(id, cur) && bound(id, parent)) {
+        next = parent;
+      } else {
+        const p = this.pending.get(id);
+        const count = p && p.parent === parent ? p.count + 1 : 1;
+        if (count >= PARENT_CONFIRM) next = parent;
+        else this.pending.set(id, { parent, count });
+      }
+      if (next === parent) this.pending.delete(id);
+      this.shown.set(id, next);
+      out.set(id, next);
+    }
+    for (const id of this.shown.keys()) {
+      if (!raw.has(id)) {
+        this.shown.delete(id);
+        this.pending.delete(id);
+      }
+    }
+    return out;
+  }
+
+  reset(): void {
+    this.shown.clear();
+    this.pending.clear();
+  }
+}

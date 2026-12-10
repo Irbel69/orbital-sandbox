@@ -3,7 +3,7 @@ import type { TrailFrame } from '../render/SceneView';
 import { simStore, useSim } from './store';
 
 const TRAIL_NAMES: Record<TrailFrame, string> = { origin: 'origin', parent: 'parent', focus: 'focus', off: 'off' };
-const { toggleLabels, cycleTrails, toggleScale, toggleOverlay, toggleUi, setHelp } = simStore.getState();
+const { toggleLabels, cycleTrails, toggleScale, toggleOverlay, cycleOrbits, toggleUi, setHelp } = simStore.getState();
 
 /**
  * The header: title (with the scenario and scene menus), the edit and view actions (on-screen versions of
@@ -35,8 +35,11 @@ export function Hud({ menus, onUndo, onRedo }: { menus?: ReactNode; onUndo: () =
         >
           <kbd>H</kbd> Habitable
         </button>
-        <button type="button" onClick={() => toggleOverlay('orbits')} aria-pressed={display.orbits} title="Osculating orbits (O)">
-          <kbd>O</kbd> Orbits
+        <button
+          type="button" onClick={cycleOrbits} aria-pressed={display.orbits !== 'off'}
+          title="Osculating orbits: of every body, of the selected body with its predicted path, or off (O)"
+        >
+          <kbd>O</kbd> Orbits: {display.orbits}
         </button>
         <button
           type="button" onClick={toggleScale} aria-pressed={display.scale === 'visual'}

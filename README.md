@@ -61,7 +61,7 @@ The bindings follow the modern Universe Sandbox. Press **F1** or **?** in the ap
 | ↑ / ↓ | Locked: zoom. Free: move forward or back. Landed: look up or down |
 | ← / → | Locked: orbit. Free or landed: turn |
 | C | Land on the selected body; press again to take off |
-| G / H / O | Grid / habitable zones / orbits |
+| G / H / O | Grid / habitable zones / orbits (all, selected body only with its predicted path, off) |
 | I | Icons (minimum on-screen size) or real scale |
 | L / T | Labels / trails (in the simulation frame, around each body's parent, around the locked body, off) |
 | Space | Pause or resume |

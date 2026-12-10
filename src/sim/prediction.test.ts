@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AU, DAY, G, YEAR } from '../physics/constants';
-import { MAX_PREDICT_STEPS, PREDICT_WORK_BUDGET, orbitPeriod, PredictionThrottle, predictionSettings } from './prediction';
+import { MAX_PREDICT_STEPS, PATH_WORK_BUDGET, PREDICT_WORK_BUDGET, orbitPeriod, PredictionThrottle, predictionSettings } from './prediction';
 
 const GM_SUN = 1.32712440041279e20;
 
@@ -23,6 +23,21 @@ describe('orbitPeriod', () => {
 });
 
 describe('predictionSettings', () => {
+  it('steps a bound orbit at period/200 with periodDt, even when coarser than the scenario dt', () => {
+    const p = predictionSettings({ period: 1.9 * YEAR, baseDt: 3600, massiveCount: 11, budget: PATH_WORK_BUDGET, periodDt: true });
+    expect(p.dt).toBeCloseTo((1.9 * YEAR) / 200, 6);
+    expect(p.steps).toBe(400);
+    expect(predictionSettings({ period: Infinity, baseDt: 3600, massiveCount: 1, periodDt: true }).dt).toBe(3600);
+  });
+
+  it('spends at most the given budget', () => {
+    const m = 12;
+    const pairs = 3 * ((m * (m - 1)) / 2) + m;
+    const p = predictionSettings({ period: 10 * YEAR, baseDt: 3600, massiveCount: m - 1, budget: PATH_WORK_BUDGET });
+    expect(p.steps).toBe(Math.floor(PATH_WORK_BUDGET / pairs));
+    expect(p.steps * pairs).toBeLessThanOrEqual(PATH_WORK_BUDGET);
+  });
+
   it('covers two periods at the scenario dt with about 600 points', () => {
     // The Moon around Earth (27.3 d) at dt = 1 h, 11 massive bodies: 1311 steps, a point every 3.
     const T = 27.3 * DAY;

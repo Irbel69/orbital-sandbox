@@ -10,17 +10,18 @@ import type { BodyInfo, CollisionInfo } from '../sim/protocol';
 import type { TrailMode } from '../sim/trailSampler';
 import { defaultPlacementOffset, rayPlaneZ } from '../ui/placement';
 import { createBodyVisual, type BodyVisual } from './bodyVisual';
+import { DashedPath } from './dashedPath';
 import { CameraController, type CameraMode, type CameraWorld } from './CameraController';
 import { displayRadius, worldPerPixel } from './cameraMath';
 import { nearestBodyIndex } from './cameraModes';
 import { declutter, type LabelCandidate } from './declutter';
 import {
-  FLASH_MAX, FLASH_MS, addCapped, dashLength, emptyPointCloud, flashAlpha, flashGrowth, flashSizePx, packDebris,
+  FLASH_MAX, FLASH_MS, addCapped, emptyPointCloud, flashAlpha, flashGrowth, flashSizePx, packDebris,
   packPointBodies, resetPointCloud,
 } from './effects';
 import { fallbackFocus } from './focus';
 import { labelOffsetPx } from './labels';
-import { Overlays } from './overlayObjects';
+import { Overlays, type OrbitsMode } from './overlayObjects';
 import { pickBody, type PickCandidate } from './picking';
 import { skyRotation } from './sky';
 import { TextureCache } from './textures';
@@ -75,9 +76,8 @@ const MAX_DISTANCE = 1e15;
 /** Linear flash colour, above 1 so the bloom pass (threshold 1) picks it up while it is bright. */
 const FLASH_COLOR = new THREE.Color(4, 2.9, 1.7);
 const PREDICTION_COLOR = 0x4fd8ff;
-const IMPACT_MARKER_COLOR = new THREE.Color(1, 0.12, 0.08);
-/** Diameter of the red impact marker at the end of a prediction that hits a body (CSS px). */
-const IMPACT_MARKER_PX = 14;
+/** The selected body's predicted path (O): yellow, as in Universe Sandbox. */
+const PATH_COLOR = 0xffd24a;
 /** Opacity of the ghost of a body being placed. */
 const GHOST_OPACITY = 0.45;
 /** The placement plane is not hit further than this many camera distances away (near its horizon). */
@@ -119,12 +119,6 @@ interface Flash {
   normal: Vec3;
   /** The impact site in world metres, used once the survivor is gone. */
   site: Vec3;
-}
-
-/** The predicted path, relative to body `refId` (absolute when null), in float32 on the GPU. */
-interface Prediction {
-  refId: number | null;
-  impact: boolean;
 }
 
 /**
@@ -185,9 +179,10 @@ export class SceneView {
   private readonly glowTexture: THREE.Texture;
   private readonly flashes: Flash[] = [];
   private readonly flashOffset = new THREE.Vector3();
-  private readonly predictionLine: THREE.Line<THREE.BufferGeometry, THREE.LineDashedMaterial>;
-  private readonly impactMarker: THREE.Sprite;
-  private prediction: Prediction | null = null;
+  /** The path of a body being placed (cyan). */
+  private readonly prediction: DashedPath;
+  /** The selected body's predicted path (O on, yellow). */
+  private readonly path: DashedPath;
   /** The body being placed, drawn translucent at an offset from its reference body. */
   private readonly ghost: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
   private ghostSpec: { refId: number | null; offset: Vec3; radius: number } | null = null;
@@ -275,17 +270,16 @@ export class SceneView {
     this.glowTexture = createGlowTexture();
     this.debris = createDebris();
     this.points = createPoints(this.glowTexture);
-    this.predictionLine = createPredictionLine();
-    this.impactMarker = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: this.glowTexture, color: IMPACT_MARKER_COLOR, depthTest: false, depthWrite: false, transparent: true,
-    }));
-    this.impactMarker.visible = false;
-    this.impactMarker.renderOrder = 2;
+    this.prediction = new DashedPath(PREDICTION_COLOR, this.glowTexture);
+    this.path = new DashedPath(PATH_COLOR, this.glowTexture, 0.6);
     this.ghost = new THREE.Mesh(this.sphere, new THREE.MeshBasicMaterial({
       transparent: true, opacity: GHOST_OPACITY, depthWrite: false,
     }));
     this.ghost.visible = false;
-    this.scene.add(this.debris, this.points, this.predictionLine, this.impactMarker, this.ghost, this.overlays.root);
+    this.scene.add(
+      this.debris, this.points, this.prediction.line, this.prediction.marker, this.path.line, this.path.marker, this.ghost,
+      this.overlays.root,
+    );
     // Overlay above the canvas. Its root lets the pointer through (styles.css); only the labels catch it.
     this.labelRenderer.domElement.className = 'label-layer';
     canvas.after(this.labelRenderer.domElement);
@@ -310,6 +304,7 @@ export class SceneView {
     this.requestSky();
     this.clearFlashes();
     this.setPrediction(null);
+    this.setPath(null);
     this.setGhost(null);
     this.overlays.clear();
     this.lastFrame = null;
@@ -363,6 +358,7 @@ export class SceneView {
     this.clearTrails();
     this.clearFlashes();
     this.setPrediction(null);
+    this.setPath(null);
   }
 
   /**
@@ -400,29 +396,17 @@ export class SceneView {
    * reference body's current position, so it stays attached to it while time runs.
    */
   setPrediction(p: { points: Float64Array; refId: number | null; impact: boolean } | null): void {
-    const line = this.predictionLine;
-    if (!p || p.points.length < 6) {
-      this.prediction = null;
-      line.visible = false;
-      this.impactMarker.visible = false;
-      return;
-    }
-    // A new geometry per path: disposing the old one frees its GPU buffers (replacing only the attribute
-    // would leak one buffer per prediction, ten a second while aiming).
-    line.geometry.dispose();
-    const geometry = new THREE.BufferGeometry();
-    const positions = new Float32Array(p.points);
-    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    line.geometry = geometry;
-    line.computeLineDistances();
-    const distances = geometry.getAttribute('lineDistance');
-    const dash = dashLength(distances.getX(distances.count - 1));
-    line.material.dashSize = dash;
-    line.material.gapSize = 0.6 * dash;
-    const n = positions.length;
-    this.impactMarker.userData.offset = [p.points[n - 3], p.points[n - 2], p.points[n - 1]];
-    this.prediction = { refId: p.refId, impact: p.impact };
+    this.prediction.set(p);
   }
+
+  /**
+   * The selected body's predicted path (`path` messages): points relative to body `refId`, dashed and
+   * yellow, with a red marker at an impact. Null hides it.
+   */
+  setPath(p: { points: Float64Array; refId: number | null; impact: boolean } | null): void {
+    this.path.set(p);
+  }
+
 
   /** The frame of the orbit trails. Changing it starts them over. */
   set trailFrame(frame: TrailFrame) {
@@ -453,9 +437,14 @@ export class SceneView {
     this.overlays.showHabitable = on;
   }
 
-  /** O: osculating orbits (from `setOrbits`). */
-  set showOrbits(on: boolean) {
-    this.overlays.showOrbits = on;
+  /** O: osculating orbits (from `setOrbits`): all, only the selected body's, or none. */
+  set showOrbits(mode: OrbitsMode) {
+    this.overlays.showOrbits = mode;
+  }
+
+  /** The selected body (the inspector's): its orbit in 'selected' mode. */
+  set selectedId(id: number | null) {
+    this.overlays.selectedId = id;
   }
 
   /** The worker's latest `orbits` message. */
@@ -668,7 +657,7 @@ export class SceneView {
     this.updateDebris(frame, origin);
     this.updatePoints(frame, origin);
     this.updateFlashes(origin, now, fovY, heightPx);
-    this.updatePrediction(frame, origin, fovY, heightPx);
+    this.updatePaths(origin, fovY, heightPx);
     this.updateGhost(origin, fovY, heightPx);
     this.overlays.update({
       position: (id) => this.refPosition(id), infos: this.infos, ids: index.keys(), origin,
@@ -715,9 +704,8 @@ export class SceneView {
     this.debris.material.dispose();
     this.points.geometry.dispose();
     this.points.material.dispose();
-    this.predictionLine.geometry.dispose();
-    this.predictionLine.material.dispose();
-    this.impactMarker.material.dispose();
+    this.prediction.dispose();
+    this.path.dispose();
     this.ghost.material.dispose();
     this.glowTexture.dispose();
     this.sphere.dispose();
@@ -914,30 +902,12 @@ export class SceneView {
     }
   }
 
-  /** Places the prediction line (and the impact marker) at its reference body; hidden if that body is gone. */
-  private updatePrediction(frame: RenderFrame, origin: Vec3, fovY: number, heightPx: number): void {
-    const p = this.prediction;
-    const line = this.predictionLine;
-    const marker = this.impactMarker;
-    if (!p) return;
-    let ref: Vec3 = [0, 0, 0];
-    if (p.refId !== null) {
-      const ri = this.index.get(p.refId);
-      if (ri === undefined) {
-        line.visible = false;
-        marker.visible = false;
-        return;
-      }
-      ref = [frame.positions[3 * ri], frame.positions[3 * ri + 1], frame.positions[3 * ri + 2]];
-    }
-    line.position.set(ref[0] - origin[0], ref[1] - origin[1], ref[2] - origin[2]);
-    line.visible = true;
-    marker.visible = p.impact;
-    if (p.impact) {
-      const o = marker.userData.offset as Vec3;
-      marker.position.set(line.position.x + o[0], line.position.y + o[1], line.position.z + o[2]);
-      const size = IMPACT_MARKER_PX * worldPerPixel(marker.position.distanceTo(this.camera.position), fovY, heightPx);
-      marker.scale.set(size, size, 1);
+  /** Places the predicted paths at their reference bodies; hidden while that body is not in the frame. */
+  private updatePaths(origin: Vec3, fovY: number, heightPx: number): void {
+    for (const path of [this.prediction, this.path]) {
+      const ref = path.reference;
+      if (ref === undefined) continue;
+      path.update(this.refPosition(ref), origin, this.camera.position, fovY, heightPx);
     }
   }
 
@@ -1173,15 +1143,4 @@ function createPoints(sprite: THREE.Texture): THREE.Points<THREE.BufferGeometry,
   points.frustumCulled = false; // its bounding sphere is never recomputed
   points.visible = false;
   return points;
-}
-
-function createPredictionLine(): THREE.Line<THREE.BufferGeometry, THREE.LineDashedMaterial> {
-  const line = new THREE.Line(
-    new THREE.BufferGeometry(),
-    new THREE.LineDashedMaterial({ color: PREDICTION_COLOR, transparent: true, opacity: 0.85, depthWrite: false }),
-  );
-  line.frustumCulled = false;
-  line.visible = false;
-  line.renderOrder = 1;
-  return line;
 }

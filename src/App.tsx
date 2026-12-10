@@ -3,6 +3,7 @@ import { SceneView } from './render/SceneView';
 import { catalogEntry } from './scenarios/catalog';
 import type { ScenarioId } from './scenarios/types';
 import { SimClient } from './sim/client';
+import { PATH_INTERVAL_MS } from './sim/prediction';
 import type { FrameSnapshot } from './sim/protocol';
 import type { SceneDoc } from './sim/sceneDoc';
 import { BodyTree } from './ui/BodyTree';
@@ -55,7 +56,7 @@ function applyDisplay(view: SceneView, d: Display): void {
 }
 
 /** The orbits stream feeds the orbit paths and the stars' masses for the habitable zones. */
-const wantsOrbits = (d: Display) => d.orbits || d.habitable;
+const wantsOrbits = (d: Display) => d.orbits !== 'off' || d.habitable;
 
 /** True if the frame contains body `id` (O(n), called at most a few times per second). */
 /** Saves a data URL as a file. */
@@ -87,7 +88,7 @@ const KEY_HANDLERS: Record<
   scale: (s) => s.toggleScale(),
   grid: (s) => s.toggleOverlay('grid'),
   habitable: (s) => s.toggleOverlay('habitable'),
-  orbits: (s) => s.toggleOverlay('orbits'),
+  orbits: (s) => s.cycleOrbits(),
   help: (s) => s.setHelp(!s.helpOpen),
 };
 
@@ -174,7 +175,32 @@ export function App() {
       if (!disposed) store.getState().receiveHierarchy(entries);
     };
     client.onInspect = (data) => {
-      if (!disposed) store.getState().receiveInspect(data, (id) => frameHas(client.latest, id));
+      if (disposed) return;
+      store.getState().receiveInspect(data, (id) => frameHas(client.latest, id));
+      path.changed = true;
+    };
+    // The selected body's predicted path while O is on (all or selected): refreshed at most every
+    // PATH_INTERVAL_MS, when time moved or the body was edited (an inspect message), at once for a new selection.
+    const path = { id: null as number | null, at: -Infinity, time: NaN, changed: false };
+    const wantsPath = (s: SimState) => (s.display.orbits !== 'off' ? s.selectedId : null);
+    const updatePath = (now: number) => {
+      const s = store.getState();
+      const id = wantsPath(s);
+      if (id !== path.id) {
+        view.setPath(null);
+        path.id = id;
+        path.at = -Infinity;
+      }
+      const time = client.latest?.time ?? NaN;
+      if (id === null || now - path.at < PATH_INTERVAL_MS || (time === path.time && !path.changed)) return;
+      client.predictPath(id);
+      path.at = now;
+      path.time = time;
+      path.changed = false;
+    };
+    client.onPath = (msg) => {
+      if (disposed || msg.id !== wantsPath(store.getState())) return;
+      view.setPath({ points: msg.points, refId: msg.parentId, impact: msg.impactId !== null });
     };
     const placement = attachPlacement(canvas, view, client, store);
     placementRef.current = placement;
@@ -236,7 +262,11 @@ export function App() {
       if (s.paused !== prev.paused) client.send({ type: 'setPaused', paused: s.paused });
       if (s.display !== prev.display) applyDisplay(view, s.display);
       if (wantsOrbits(s.display) !== wantsOrbits(prev.display)) client.send({ type: 'watchOrbits', on: wantsOrbits(s.display) });
-      if (s.selectedId !== prev.selectedId) client.send({ type: 'select', id: s.selectedId });
+      if (s.selectedId !== prev.selectedId) {
+        client.send({ type: 'select', id: s.selectedId });
+        view.selectedId = s.selectedId;
+      }
+      if (wantsPath(s) !== wantsPath(prev)) updatePath(performance.now());
       if (s.lockRequest !== prev.lockRequest && s.lockedId !== null) view.focusOn(s.lockedId);
     });
 
@@ -282,6 +312,7 @@ export function App() {
       s.setStats(latest.time, latest.achievedWarp, client.latestReceivedAt);
       // A safety net: a selected body missing from the frames is gone (merged or deleted).
       if (s.selectedId !== null && !frameHas(latest, s.selectedId)) s.select(null);
+      updatePath(performance.now());
     }, HUD_REFRESH_MS);
 
     // A hidden tab stops the simulation (rAF stops too, so nothing would be drawn) without changing Pause.
