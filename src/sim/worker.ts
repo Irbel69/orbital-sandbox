@@ -14,6 +14,7 @@ import {
 import { LivePublisher } from './publisher';
 import { RewindBuffer } from './rewind';
 import { SimRunner } from './runner';
+import { TrailSampler } from './trailSampler';
 import { docFromState, validateDoc, type SceneView } from './sceneDoc';
 import { UndoStack } from './undo';
 
@@ -57,6 +58,8 @@ const infos = new Map<number, BodyInfo>();
 let names: string[] = [];
 /** The loaded scenario, or the base scenario of a loaded document (for `requestDoc`). */
 let scenarioId: ScenarioId = 'solar-system';
+/** Orbit trails, sampled after every step (point bodies have none). */
+const trails = new TrailSampler({ exclude: (id) => infos.get(id)?.point === true });
 /** Snapshots for rewinding: one at load, then one per REWIND_MS of wall time while time runs. */
 const rewind = new RewindBuffer();
 const REWIND_MS = 1000;
@@ -158,6 +161,12 @@ function emptyPrediction(requestId: number, velocity: Vec3, centerVelocity: Vec3
   });
 }
 
+/** Samples the trails after every step of `r` (reading `sim.state` each time: a restore replaces it). */
+function attachTrails(r: SimRunner): void {
+  trails.reset();
+  r.afterStep = () => trails.sample(r.sim.state, r.sim.time, publisher.parents);
+}
+
 /** Reports an error to the main thread and stops the simulation, so a broken state is not stepped again. */
 function fail(err: unknown): void {
   runner = null;
@@ -209,6 +218,7 @@ function start(base: Scenario, bodies: StartBody[], time: number, view: SceneVie
   });
   runner.warp = warp;
   runner.paused = paused || hidden;
+  attachTrails(runner);
   publisher.reset();
   undo.clear();
   infos.clear();
@@ -255,6 +265,7 @@ function handle(msg: ToWorker): void {
       // A rewind is undoable like an edit: Ctrl+Z returns to the moment it was made.
       undo.record(runner.sim);
       rewind.restore(runner.sim, msg.index);
+      trails.reset();
       paused = true;
       runner.paused = true;
       rewindAt = performance.now();
@@ -263,6 +274,9 @@ function handle(msg: ToWorker): void {
       postRewindList();
       break;
     }
+    case 'setTrails':
+      trails.configure(msg.mode, msg.focusId, msg.epoch);
+      break;
     case 'setWarp':
       warp = msg.warp;
       if (runner) runner.warp = warp;
@@ -313,6 +327,7 @@ function handle(msg: ToWorker): void {
       const done = msg.type === 'undo' ? undo.undo(runner.sim) : undo.redo(runner.sim);
       let bodies: BodyInfo[] | null = null;
       if (done) {
+        trails.reset();
         bodies = liveInfos(runner.sim.state);
         publisher.invalidate();
       }
@@ -441,6 +456,7 @@ setInterval(() => {
   if (!runner) return;
   try {
     runner.tick(realDt);
+    trails.endTick();
     // A snapshot per second of wall time while time runs (not paused or hidden); none at the same instant.
     if (!runner.paused && now - rewindAt >= REWIND_MS) {
       rewindAt = now;
@@ -461,7 +477,7 @@ setInterval(() => {
     if (!dirty && runner.sim.time === lastPostedTime) return;
     dirty = false;
     lastPostedTime = runner.sim.time;
-    const frame = packFrame(runner.sim.state, runner.sim.time, runner.achievedWarp);
+    const frame = packFrame(runner.sim.state, runner.sim.time, runner.achievedWarp, trails.take(), trails.epoch);
     scope.postMessage({ type: 'frame', frame }, frameTransferables(frame));
   } catch (err) {
     fail(err);

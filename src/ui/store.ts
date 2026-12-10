@@ -27,9 +27,9 @@ export interface Display {
 }
 
 const INITIAL_DISPLAY: Display = {
-  labels: true, trails: 'star', scale: 'visual', grid: false, habitable: false, orbits: false,
+  labels: true, trails: 'origin', scale: 'visual', grid: false, habitable: false, orbits: false,
 };
-const NEXT_TRAILS: Record<TrailFrame, TrailFrame> = { off: 'star', star: 'focus', focus: 'off' };
+const NEXT_TRAILS: Record<TrailFrame, TrailFrame> = { origin: 'parent', parent: 'focus', focus: 'off', off: 'origin' };
 
 /**
  * UI state. React components read it with `useSim`; `App` mirrors it into `SimClient` and `SceneView`

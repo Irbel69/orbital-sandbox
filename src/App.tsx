@@ -143,6 +143,12 @@ export function App() {
     view.onCameraModeChange = (mode) => {
       if (!disposed) store.getState().setCameraMode(mode);
     };
+    view.onTrailConfig = (mode, focusId, epoch) => {
+      if (!disposed) client.send({ type: 'setTrails', mode, focusId, epoch });
+    };
+    client.onTrail = (records, epoch) => {
+      if (!disposed) view.addTrailRecords(records, epoch);
+    };
     view.onTexturesPending = (n) => {
       if (!disposed) store.getState().setTexturesPending(n);
     };
@@ -257,6 +263,7 @@ export function App() {
     client.send({ type: 'setPaused', paused: initial.paused });
     client.send({ type: 'setHidden', hidden: document.hidden });
     client.send({ type: 'watchOrbits', on: wantsOrbits(initial.display) });
+    view.restartTrails(); // tells the worker the trail frame
 
     let raf = 0;
     const loop = () => {

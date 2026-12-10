@@ -7,6 +7,7 @@ import { CSS2DObject, CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer
 import type { RenderFrame } from '../sim/interpolate';
 import type { OrbitInfo } from '../sim/orbits';
 import type { BodyInfo, CollisionInfo } from '../sim/protocol';
+import type { TrailMode } from '../sim/trailSampler';
 import { defaultPlacementOffset, rayPlaneZ } from '../ui/placement';
 import { createBodyVisual, type BodyVisual } from './bodyVisual';
 import { CameraController, type CameraMode, type CameraWorld } from './CameraController';
@@ -24,9 +25,10 @@ import { pickBody, type PickCandidate } from './picking';
 import { skyRotation } from './sky';
 import { TextureCache } from './textures';
 import { TrailLine } from './trailLine';
+import { TrailFeed } from './trails';
 
-/** Reference body of the orbit trails: none, the (largest) star, or the focused body. */
-export type TrailFrame = 'off' | 'star' | 'focus';
+/** The frame of the orbit trails: the world (simulation origin), each body's Hill parent, the locked body, or none. */
+export type TrailFrame = TrailMode;
 /** 'visual' keeps every body at least MIN_RADIUS_PX on screen; 'real' draws the true radius. */
 export type ScaleMode = 'visual' | 'real';
 
@@ -154,12 +156,12 @@ export class SceneView {
   /** Grid (G), habitable zones (H) and orbits (O). */
   private readonly overlays = new Overlays();
   private labelsOn = true;
-  /** One per non-star body. */
+  /** One per body that is not a point body (stars too: in the 'origin' frame they move). */
   private readonly trails = new Map<number, TrailLine>();
-  private trailMode: TrailFrame = 'star';
+  private trailMode: TrailFrame = 'origin';
+  /** Trail points from the worker, waiting for the displayed time to reach them. */
+  private readonly trailFeed = new TrailFeed();
   private scale: ScaleMode = 'visual';
-  /** The body the trails were last sampled around; when it changes they start over. */
-  private trailRefId: number | null = null;
   private readonly infos = new Map<number, BodyInfo>();
   /** Per frame: body id → index in the frame. Reused across frames. */
   private readonly index = new Map<number, number>();
@@ -213,6 +215,11 @@ export class SceneView {
   /** A single click on the canvas that hit no body. */
   onEmptyClick: (() => void) | null = null;
   onCameraModeChange: ((mode: CameraMode) => void) | null = null;
+  /**
+   * The trail setting the worker must sample with changed (the mode, or the locked body in 'focus' mode):
+   * send it as `setTrails`. Points of an older epoch are dropped.
+   */
+  onTrailConfig: ((mode: TrailFrame, focusId: number | null, epoch: number) => void) | null = null;
   /** The number of texture loads in flight changed (for a loading indicator). */
   onTexturesPending: ((pending: number) => void) | null = null;
 
@@ -329,11 +336,21 @@ export class SceneView {
     this.infos.set(b.id, b);
     this.pendingSince.set(b.id, performance.now());
     this.labels.set(b.id, this.createLabel(b, visual.group));
-    if (!b.star) {
-      const trail = new TrailLine(b.color);
-      this.scene.add(trail.line);
-      this.trails.set(b.id, trail);
-    }
+    const trail = new TrailLine(b.color);
+    this.scene.add(trail.line);
+    this.trails.set(b.id, trail);
+  }
+
+  /** Trail points that came with a frame (`FrameSnapshot.trail`), drawn once the displayed time reaches them. */
+  addTrailRecords(records: Float64Array, epoch: number): void {
+    this.trailFeed.push(records, epoch);
+  }
+
+  /** Starts every trail over under a new epoch and reports the setting (`onTrailConfig`). */
+  restartTrails(): void {
+    this.clearTrails();
+    this.trailFeed.epoch++;
+    this.onTrailConfig?.(this.trailMode, this.trailMode === 'focus' ? this.focusId : null, this.trailFeed.epoch);
   }
 
   /**
@@ -407,11 +424,11 @@ export class SceneView {
     this.prediction = { refId: p.refId, impact: p.impact };
   }
 
-  /** Orbit trails around the star, around the focused body, or none. Changing it clears them. */
+  /** The frame of the orbit trails. Changing it starts them over. */
   set trailFrame(frame: TrailFrame) {
     if (frame === this.trailMode) return;
     this.trailMode = frame;
-    this.clearTrails();
+    this.restartTrails();
   }
 
   get trailFrame(): TrailFrame {
@@ -473,7 +490,7 @@ export class SceneView {
   /** Jump (no animation) to a focus and distance, for example after loading a scenario. */
   setView(focusId: number, distance: number): void {
     const changed = focusId !== this.focusId;
-    this.focusId = focusId;
+    this.setFocusId(focusId);
     this.controller.jumpTo(focusId, distance);
     this.controller.minDistance = 1.5 * (this.infos.get(focusId)?.radius ?? 1);
     // Zooming out stops at 20 times the scenario's view (but never below the Solar System's 1e15 m).
@@ -492,7 +509,7 @@ export class SceneView {
     if (!info) return;
     const locked = this.controller.mode === 'locked';
     if (id === this.focusId && (locked || auto)) return;
-    this.focusId = id;
+    this.setFocusId(id);
     if (auto && !locked) {
       this.controller.setLockTarget(id);
     } else {
@@ -500,6 +517,13 @@ export class SceneView {
       this.controller.lockOn(id, FOCUS_DISTANCE_RADII * info.radius);
     }
     this.onFocusChange?.(id, auto);
+  }
+
+  /** The locked body changes; trails relative to it start over. */
+  private setFocusId(id: number | null): void {
+    if (id === this.focusId) return;
+    this.focusId = id;
+    if (this.trailMode === 'focus') this.restartTrails();
   }
 
   get cameraMode(): CameraMode {
@@ -678,6 +702,7 @@ export class SceneView {
     this.onBodyClick = null;
     this.onEmptyClick = null;
     this.onCameraModeChange = null;
+    this.onTrailConfig = null;
     this.onTexturesPending = null;
     this.resizeObserver.disconnect();
     this.dprQuery?.removeEventListener('change', this.onPixelRatioChange);
@@ -768,20 +793,37 @@ export class SceneView {
   }
 
   /**
-   * Samples each trail relative to the reference body (the largest star, or the focus) and places it. The
-   * reference's own trail and those of bodies missing from the frame are hidden.
+   * Appends the trail points the displayed time has reached, then draws each trail at its reference body with
+   * the body's live position as its last vertex. A trail whose body or reference is not in the frame is hidden;
+   * a point relative to another reference than the trail's (a new Hill parent) starts it over.
    */
   private updateTrails(frame: RenderFrame, origin: Vec3): void {
-    const refId = this.trailMode === 'off' ? null : this.trailMode === 'focus' ? this.focusId : this.largestStar();
-    if (refId !== this.trailRefId) {
-      this.clearTrails();
-      this.trailRefId = refId;
-    }
-    const ri = refId === null ? undefined : this.index.get(refId);
+    this.trailFeed.drain(frame.time, (id, refId, x, y, z) => {
+      const trail = this.trails.get(id);
+      if (!trail) return;
+      if (trail.refId !== refId) {
+        trail.clear();
+        trail.refId = refId;
+      }
+      trail.append(x, y, z);
+    });
+    const p = frame.positions;
+    const live: Vec3 = [0, 0, 0];
+    const ref: Vec3 = [0, 0, 0];
     for (const [id, trail] of this.trails) {
       const bi = this.index.get(id);
-      if (ri === undefined || bi === undefined || id === refId) trail.line.visible = false;
-      else trail.update(frame.positions, bi, frame.positions, ri, origin);
+      const ri = trail.refId > 0 ? this.index.get(trail.refId) : -1;
+      if (this.trailMode === 'off' || trail.refId < 0 || bi === undefined || ri === undefined) {
+        trail.line.visible = false;
+        continue;
+      }
+      ref[0] = ri < 0 ? 0 : p[3 * ri];
+      ref[1] = ri < 0 ? 0 : p[3 * ri + 1];
+      ref[2] = ri < 0 ? 0 : p[3 * ri + 2];
+      live[0] = p[3 * bi] - ref[0];
+      live[1] = p[3 * bi + 1] - ref[1];
+      live[2] = p[3 * bi + 2] - ref[2];
+      trail.update(live, ref, origin);
     }
   }
 
@@ -934,19 +976,10 @@ export class SceneView {
     this.flashes.length = 0;
   }
 
-  /** The star with the largest radius in this frame, else the largest body; null for an empty frame. */
-  private largestStar(): number | null {
-    let best: BodyInfo | null = null;
-    for (const id of this.index.keys()) {
-      const info = this.infos.get(id);
-      if (!info || info.point) continue;
-      if (!best || (info.star && !best.star) || (info.star === best.star && info.radius > best.radius)) best = info;
-    }
-    return best?.id ?? null;
-  }
-
+  /** Empties every trail and the points still waiting (the time jumped, or the frame changed). */
   private clearTrails(): void {
     for (const trail of this.trails.values()) trail.clear();
+    this.trailFeed.clear();
   }
 
   private createLabel(info: BodyInfo, group: THREE.Group): Label {
@@ -1053,7 +1086,7 @@ export class SceneView {
       trail.dispose();
     }
     this.trails.clear();
-    this.trailRefId = null;
+    this.trailFeed.clear();
     this.fineId = null;
     this.infos.clear();
     this.pointColors.clear();

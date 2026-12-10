@@ -5,6 +5,7 @@ import type { HierarchyEntry, InspectData } from './inspect';
 import type { OrbitInfo } from './orbits';
 import type { RewindEntryInfo } from './rewind';
 import type { SceneDoc, SceneView } from './sceneDoc';
+import type { TrailMode } from './trailSampler';
 
 /** Static, per-body data sent once when a scenario loads. */
 export interface BodyInfo {
@@ -54,6 +55,13 @@ export interface FrameSnapshot {
   radii: Float64Array;
   /** x0, y0, z0, x1, ... in metres. */
   positions: Float64Array;
+  /**
+   * Trail points recorded since the last frame, after every physics step (`TrailSampler`): records of
+   * `TRAIL_RECORD` values (id, time, reference id or 0, x, y, z relative to the reference), oldest first.
+   */
+  trail: Float64Array;
+  /** The epoch of the `setTrails` the trail points were recorded under. */
+  trailEpoch: number;
 }
 
 export type ToWorker =
@@ -71,6 +79,11 @@ export type ToWorker =
   | { type: 'rewindTo'; index: number }
   /** Serializes the current scene (massive bodies; no debris) with `view`. Answered by `doc`. */
   | { type: 'requestDoc'; requestId: number; view?: SceneView }
+  /**
+   * The trail frame (see `TrailMode`) and, for 'focus', the locked body. Every trail starts over; the points
+   * then carry `epoch`, so the main thread can drop those recorded under an earlier setting.
+   */
+  | { type: 'setTrails'; mode: TrailMode; focusId: number | null; epoch: number }
   | { type: 'setWarp'; warp: number }
   | { type: 'setPaused'; paused: boolean }
   /** The page is hidden: stop stepping without touching the user's paused setting. */
@@ -166,7 +179,9 @@ export type FromWorker =
   /** Something in the worker threw; the simulation has stopped. */
   | { type: 'error'; message: string };
 
-export function packFrame(s: BodyState, time: number, achievedWarp: number): FrameSnapshot {
+export function packFrame(
+  s: BodyState, time: number, achievedWarp: number, trail: Float64Array = new Float64Array(0), trailEpoch = 0,
+): FrameSnapshot {
   const n = s.count;
   const positions = new Float64Array(3 * n);
   for (let i = 0; i < n; i++) {
@@ -182,9 +197,11 @@ export function packFrame(s: BodyState, time: number, achievedWarp: number): Fra
     kinds: s.kind.slice(0, n),
     radii: s.radius.slice(0, n),
     positions,
+    trail,
+    trailEpoch,
   };
 }
 
 export function frameTransferables(f: FrameSnapshot): ArrayBuffer[] {
-  return [f.ids.buffer, f.kinds.buffer, f.radii.buffer, f.positions.buffer] as ArrayBuffer[];
+  return [f.ids.buffer, f.kinds.buffer, f.radii.buffer, f.positions.buffer, f.trail.buffer] as ArrayBuffer[];
 }

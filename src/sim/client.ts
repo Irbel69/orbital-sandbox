@@ -41,6 +41,8 @@ export class SimClient {
   onRestored: ((action: RestoreAction, bodies: BodyInfo[] | null) => void) | null = null;
   /** The rewind entries, oldest first (after a load, a rewind, and each snapshot). */
   onRewindList: ((entries: RewindEntryInfo[]) => void) | null = null;
+  /** The trail points that came with a frame (see `FrameSnapshot.trail`), with their epoch. */
+  onTrail: ((records: Float64Array, epoch: number) => void) | null = null;
   latest: FrameSnapshot | null = null;
   /** The state jumped (undo, redo): the next frame is not blended with the one before. */
   private jumped = false;
@@ -77,6 +79,7 @@ export class SimClient {
           this.prevAt = this.latestAt;
           this.latest = msg.frame;
           this.latestAt = performance.now();
+          if (msg.frame.trail.length > 0) this.onTrail?.(msg.frame.trail, msg.frame.trailEpoch);
           break;
         case 'hierarchy':
           this.parents = new Map(msg.entries);
@@ -187,6 +190,7 @@ export class SimClient {
     this.onOrbits = null;
     this.onRestored = null;
     this.onRewindList = null;
+    this.onTrail = null;
     this.rejectDocRequests('The simulation was closed.');
     this.worker.terminate();
   }

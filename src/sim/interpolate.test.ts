@@ -11,6 +11,8 @@ function frame(time: number, bodies: [id: number, x: number][]): FrameSnapshot {
     kinds: new Uint8Array(bodies.length),
     radii: new Float64Array(bodies.length).fill(1),
     positions: Float64Array.from(bodies.flatMap(([, x]) => [x, 0, 0])),
+    trail: new Float64Array(0),
+    trailEpoch: 0,
   };
 }
 

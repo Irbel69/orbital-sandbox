@@ -63,7 +63,7 @@ The bindings follow the modern Universe Sandbox. Press **F1** or **?** in the ap
 | C | Land on the selected body; press again to take off |
 | G / H / O | Grid / habitable zones / orbits |
 | I | Icons (minimum on-screen size) or real scale |
-| L / T | Labels / trails (around the largest star, around the locked body, off) |
+| L / T | Labels / trails (in the simulation frame, around each body's parent, around the locked body, off) |
 | Space | Pause or resume |
 | , / . (or < / >) | Slower / faster |
 | 1–6 | Place a body: asteroid, moon, rocky planet, gas giant, red dwarf, Sun-like star. Then click to place, drag to throw, or C for a circular orbit |
@@ -108,7 +108,7 @@ The simulation lives in a Web Worker, so the main thread only draws. The worker 
 
 - **Three.js** with a floating origin and a logarithmic depth buffer, so one scene can hold a landed camera 13 km above Earth and a galaxy 10²⁰ m across.
 - **Body visuals:** textured spheres oriented by their IAU pole and spin. Earth has clouds and night lights, atmospheres have a glow shell, and Saturn has its rings.
-- **Effects:** bloom on the Sun and impact flashes; a Milky Way sky in galactic orientation; trails stored in float64 relative to a reference body.
+- **Effects:** bloom on the Sun and impact flashes; a Milky Way sky in galactic orientation; trails sampled in the worker after every physics step (so they stay smooth at any warp) and stored in float64 relative to a reference body.
 - **Interface:** a React HUD backed by a zustand store. It never touches the scene during a frame.
 
 ## The 2022 original

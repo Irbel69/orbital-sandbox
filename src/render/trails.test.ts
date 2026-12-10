@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { shouldSample, TrailBuffer } from './trails';
+import { FEED_MAX_PENDING, TrailBuffer, TrailFeed } from './trails';
 
 describe('TrailBuffer', () => {
   it('keeps the newest `capacity` points in order', () => {
@@ -28,14 +28,43 @@ describe('TrailBuffer', () => {
   });
 });
 
-describe('shouldSample', () => {
-  it('samples the first point and then every ~minAngle of motion around the reference', () => {
-    expect(shouldSample(null, [1, 0, 0], 0.01)).toBe(true);
-    expect(shouldSample([1, 0, 0], [Math.cos(0.005), Math.sin(0.005), 0], 0.01)).toBe(false);
-    expect(shouldSample([1, 0, 0], [Math.cos(0.02), Math.sin(0.02), 0], 0.01)).toBe(true);
+describe('TrailFeed', () => {
+  const rec = (id: number, time: number, x = 0): number[] => [id, time, 0, x, 0, 0];
+  const drainAll = (f: TrailFeed, time: number): number[][] => {
+    const out: number[][] = [];
+    f.drain(time, (id, ref, x) => out.push([id, ref, x]));
+    return out;
+  };
+
+  it('hands out records up to the displayed time, across chunks, and keeps the rest', () => {
+    const f = new TrailFeed();
+    f.push(new Float64Array([...rec(1, 10, 1), ...rec(2, 20, 2)]), 0);
+    f.push(new Float64Array([...rec(1, 30, 3)]), 0);
+    expect(drainAll(f, 5)).toEqual([]);
+    expect(drainAll(f, 20)).toEqual([[1, 0, 1], [2, 0, 2]]);
+    expect(f.pending).toBe(1);
+    expect(drainAll(f, 100)).toEqual([[1, 0, 3]]);
+    expect(f.pending).toBe(0);
   });
 
-  it('also samples on large radial change (plunging or escaping orbits)', () => {
-    expect(shouldSample([1, 0, 0], [1.05, 0, 0], 0.01)).toBe(true);
+  it('drops records of another epoch', () => {
+    const f = new TrailFeed();
+    f.epoch = 2;
+    f.push(new Float64Array(rec(1, 1)), 1);
+    expect(f.pending).toBe(0);
+    f.push(new Float64Array(rec(1, 1)), 2);
+    expect(f.pending).toBe(1);
+  });
+
+  it('drops the oldest chunks beyond FEED_MAX_PENDING records, and clear() empties it', () => {
+    const f = new TrailFeed();
+    const half = new Float64Array(6 * (FEED_MAX_PENDING / 2 + 1));
+    f.push(half, 0);
+    f.push(half.slice(), 0);
+    f.push(new Float64Array(rec(7, 0)), 0);
+    expect(f.pending).toBe(FEED_MAX_PENDING / 2 + 2);
+    f.clear();
+    expect(f.pending).toBe(0);
+    expect(drainAll(f, 1)).toEqual([]);
   });
 });

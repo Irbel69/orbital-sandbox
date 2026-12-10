@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import type { TrailFrame } from '../render/SceneView';
 import { simStore, useSim } from './store';
 
-const TRAIL_NAMES: Record<TrailFrame, string> = { off: 'off', star: 'star', focus: 'focus' };
+const TRAIL_NAMES: Record<TrailFrame, string> = { origin: 'origin', parent: 'parent', focus: 'focus', off: 'off' };
 const { toggleLabels, cycleTrails, toggleScale, toggleOverlay, toggleUi, setHelp } = simStore.getState();
 
 /**
@@ -49,7 +49,7 @@ export function Hud({ menus, onUndo, onRedo }: { menus?: ReactNode; onUndo: () =
         </button>
         <button
           type="button" onClick={cycleTrails} aria-pressed={display.trails !== 'off'}
-          title="Orbit trails: off, around the largest star, or around the focused body (T)"
+          title="Orbit trails: in the simulation frame (origin), around each parent, around the locked body (focus), or off (T)"
         >
           <kbd>T</kbd> Trails: {TRAIL_NAMES[display.trails]}
         </button>
