@@ -1,54 +1,8 @@
 @import './styles/tokens.css';
 @import './styles/base.css';
 @import './styles/panels.css';
-/* Not restyled yet: the header, the bottom stack, overlays and the responsive rules. */
-.hud-header { grid-area: header; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
-.hud-top { letter-spacing: 0.04em; margin-right: auto; }
-.hud-actions { display: flex; gap: 4px; }
-.hud-actions button, .show-ui { min-width: 2.2em; background: rgba(12, 16, 26, 0.72); font-size: 13px;
-  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 2px 6px; }
-.hud-actions button:hover { background: rgba(255, 255, 255, 0.14); }
-.show-ui { position: fixed; top: max(10px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right));
-  z-index: 5; font: 13px/1.4 var(--mono); color: #dfe6f3; cursor: pointer;
-  opacity: 0.45; }
-.show-ui:hover, .show-ui:focus-visible { opacity: 1; }
-.hud-bottom { grid-area: bottom; position: relative; display: flex; flex-direction: column; align-items: center; gap: 8px;
-  min-width: 0; }
-.hud-top a { color: #8fb3ff; }
-.timebar { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 10px; align-items: center; padding: 8px 14px;
-  white-space: nowrap; max-width: 100%; box-sizing: border-box; font-variant-numeric: tabular-nums; }
-.timebar button { background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 6px; padding: 4px 10px; }
-.timebar button:hover, .hud-toggles button:hover { background: rgba(255, 255, 255, 0.14); }
-.timebar-play { min-width: 2.6em; }
-.timebar-play[aria-pressed="true"] { border-color: rgba(255, 184, 107, 0.6); color: #ffb86b; }
-.timebar-slider { width: 200px; margin: 0; accent-color: #8fb3ff; cursor: pointer; }
-.timebar-warp { min-width: 6.5em; text-align: right; }
-.timebar-warp.is-paused { opacity: 0.5; }
-.timebar-sep { width: 1px; align-self: stretch; background: rgba(255, 255, 255, 0.12); }
-/* Below this width the bar may wrap, and a separator would dangle at a line end. */
-@media (max-width: 1099.98px) { .timebar-sep { display: none; } }
-.timebar-focus { opacity: 0.7; max-width: 16em; overflow: hidden; text-overflow: ellipsis; }
-.hud-toggles { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
-.hud-toggles button { background: rgba(12, 16, 26, 0.72); font-size: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; padding: 3px 9px; opacity: 0.6; }
-.hud-toggles button[aria-pressed="true"] { opacity: 1; border-color: rgba(143, 179, 255, 0.55); }
-.hud-warn { color: #ffb86b; }
-.hud-toggles kbd, .palette kbd { font: inherit; font-size: 11px; opacity: 0.55; margin-right: 1px; }
-.palette { display: flex; gap: 2px; padding: 3px; max-width: 100%; box-sizing: border-box; flex-wrap: wrap;
-  justify-content: center; }
-.palette button { display: flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12px;
-  background: none; border: 1px solid transparent; border-radius: 6px; padding: 3px 9px; }
-.palette button:hover { background: rgba(255, 255, 255, 0.08); }
-.palette button[aria-pressed="true"] { background: rgba(143, 179, 255, 0.16); border-color: rgba(143, 179, 255, 0.55); }
-.placement-hint { opacity: 0.9; color: #8fd8ff; }
-.placement-hint:empty { margin-bottom: -8px; }
-.placement-actions { display: flex; gap: 8px; }
-.placement-actions button { background: rgba(12, 16, 26, 0.8); border: 1px solid rgba(143, 216, 255, 0.4);
-  border-radius: 6px; padding: 3px 10px; font-size: 12px; }
-.placement-actions button:hover { background: rgba(255, 255, 255, 0.14); }
-.placement-hint.is-warning { color: #ffb86b; }
-.hud-hint { opacity: 0.55; font-size: 12px; max-width: 100%; text-align: center; }
+@import './styles/controls.css';
+/* Not restyled yet: overlays and the responsive rules. */
 .error-overlay { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: min(480px, 90vw);
   padding: 14px 18px; color: #ffd2d2; background: rgba(40, 10, 14, 0.9); border: 1px solid rgba(255, 120, 120, 0.4);
   border-radius: 10px; font: 14px/1.4 var(--mono); text-align: center; }
@@ -94,10 +48,6 @@
   .hud .menu-button, .hud-toggles button, .hud-actions button { min-height: 32px; }
 }
 
-.toast { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); font-size: 12px; padding: 5px 12px;
-  border-radius: 6px; background: rgba(12, 16, 26, 0.85); border: 1px solid rgba(255, 255, 255, 0.12);
-  opacity: 0; transition: opacity 0.2s; pointer-events: none; width: max-content; max-width: 90vw; }
-.toast.is-shown { opacity: 1; }
 .help-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; align-items: center;
   justify-content: center; z-index: 20; color: #dfe6f3;
   font: 13px/1.4 var(--mono); }
@@ -113,11 +63,6 @@
 .help dd { margin: 0; opacity: 0.85; }
 
 /* Scenario and scene menus (top left, after the title). */
-.hud-top { display: flex; align-items: center; gap: 10px; z-index: 10; position: relative; }
-.timebar-rewind { width: 90px; margin: 0; accent-color: #ffb86b; cursor: pointer; }
-.timebar-rewind:disabled { opacity: 0.35; cursor: default; }
-.timebar-rewind-icon { opacity: 0.6; }
-.timebar-date.is-preview { color: #ffb86b; }
 .error-overlay p { margin: 0 0 8px; }
 .error-detail { font-size: 12px; opacity: 0.75; }
 .error-overlay button { font: inherit; color: inherit; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.2);
