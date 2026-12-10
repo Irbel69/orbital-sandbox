@@ -24,6 +24,8 @@ import { TimeBar } from './ui/TimeBar';
 import { Toast } from './ui/Toast';
 
 const HUD_REFRESH_MS = 250;
+/** How long a just-added, selected body may be missing from the frames before the selection is dropped. */
+const NEW_BODY_GRACE_MS = 1000;
 
 /**
  * The scene of the page's `#scene=` link, if any. The hash is then cleared, so the address bar does not keep
@@ -131,6 +133,10 @@ export function App() {
     // Set by the cleanup. A terminated worker can still have a message in flight, and StrictMode runs this
     // effect twice, so nothing below may touch the view after it was disposed.
     let disposed = false;
+    let justAdded: { id: number; at: number } | null = null;
+    // A body announced by `bodyAdded` that may not be in the frames yet.
+    const isJustAdded = (id: number) =>
+      justAdded !== null && justAdded.id === id && performance.now() - justAdded.at < NEW_BODY_GRACE_MS;
     const client = new SimClient();
     clientRef.current = client;
     viewRef.current = view;
@@ -189,7 +195,7 @@ export function App() {
     };
     client.onInspect = (data) => {
       if (disposed) return;
-      store.getState().receiveInspect(data, (id) => frameHas(client.latest, id));
+      store.getState().receiveInspect(data, (id) => frameHas(client.latest, id) || isJustAdded(id));
       path.changed = true;
     };
     // The selected body's predicted path while O is on (all or selected): refreshed at most every
@@ -255,8 +261,13 @@ export function App() {
       if (disposed) return;
       view.addBody(info);
       store.getState().bodyAdded(info);
-      // Only the placement creates bodies: select the new one and fly to it.
-      store.getState().lock(info.id);
+      // Only the placement creates bodies: select the new one, but keep the camera on the body it was
+      // locked on (a fly-to the new body swung the view around); with no lock, lock the new body.
+      const st = store.getState();
+      if (st.lockedId === null) st.lock(info.id);
+      else st.select(info.id);
+      // `bodyAdded` can arrive before the first frame that has the body: the safety net below waits for it.
+      justAdded = { id: info.id, at: performance.now() };
     };
     client.onOrbits = (orbits) => {
       if (!disposed) view.setOrbits(orbits);
@@ -328,7 +339,7 @@ export function App() {
       const s = store.getState();
       s.setStats(latest.time, latest.achievedWarp, client.latestReceivedAt);
       // A safety net: a selected body missing from the frames is gone (merged or deleted).
-      if (s.selectedId !== null && !frameHas(latest, s.selectedId)) s.select(null);
+      if (s.selectedId !== null && !isJustAdded(s.selectedId) && !frameHas(latest, s.selectedId)) s.select(null);
       updatePath(performance.now());
     }, HUD_REFRESH_MS);
 
