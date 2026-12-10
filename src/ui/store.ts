@@ -29,7 +29,7 @@ export interface Display {
 }
 
 const INITIAL_DISPLAY: Display = {
-  labels: true, trails: 'origin', scale: 'visual', grid: false, habitable: false, orbits: 'off',
+  labels: true, trails: 'origin', scale: 'visual', grid: false, habitable: false, orbits: 'all',
 };
 const NEXT_ORBITS: Record<OrbitsMode, OrbitsMode> = { off: 'all', all: 'selected', selected: 'off' };
 const NEXT_TRAILS: Record<TrailFrame, TrailFrame> = { origin: 'parent', parent: 'focus', focus: 'off', off: 'origin' };
