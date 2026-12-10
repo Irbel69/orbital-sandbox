@@ -3,7 +3,9 @@ import type { TrailFrame } from '../render/SceneView';
 import { simStore, useSim } from './store';
 
 const TRAIL_NAMES: Record<TrailFrame, string> = { origin: 'origin', parent: 'parent', focus: 'focus', off: 'off' };
-const { toggleLabels, cycleTrails, toggleScale, toggleOverlay, cycleOrbits, toggleUi, setHelp } = simStore.getState();
+const {
+  toggleLabels, cycleTrails, toggleScale, toggleOverlay, cycleOrbits, toggleUi, setHelp, requestRotating,
+} = simStore.getState();
 
 /**
  * The header: title (with the scenario and scene menus), the edit and view actions (on-screen versions of
@@ -11,6 +13,8 @@ const { toggleLabels, cycleTrails, toggleScale, toggleOverlay, cycleOrbits, togg
  */
 export function Hud({ menus, onUndo, onRedo }: { menus?: ReactNode; onUndo: () => void; onRedo: () => void }) {
   const display = useSim((s) => s.display);
+  const rotating = useSim((s) => s.rotating);
+  const canRotate = useSim((s) => s.cameraMode === 'locked');
   return (
     <header className="hud-header">
       <div className="hud-top">
@@ -46,6 +50,12 @@ export function Hud({ menus, onUndo, onRedo }: { menus?: ReactNode; onUndo: () =
           title="Icons: visual scale keeps every body visible; off draws true radii (I)"
         >
           <kbd>I</kbd> Icons
+        </button>
+        <button
+          type="button" onClick={requestRotating} aria-pressed={rotating} disabled={!canRotate && !rotating}
+          title="Rotating frame: the locked camera turns with the locked body's orbit, so its parent stays fixed on screen (K)"
+        >
+          <kbd>K</kbd> Rotating
         </button>
         <button type="button" onClick={toggleLabels} aria-pressed={display.labels} title="Show body labels (L)">
           <kbd>L</kbd> Labels

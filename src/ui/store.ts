@@ -54,6 +54,12 @@ export interface SimState {
   lockRequest: number;
   /** As the view reports it. */
   cameraMode: CameraMode;
+  /** K: the locked camera rotates with the locked body's orbit (as the view reports it). */
+  rotating: boolean;
+  setRotating(on: boolean): void;
+  /** Bumped by the K key and the HUD button: `App` toggles the view's rotating frame. */
+  rotatingRequest: number;
+  requestRotating(): void;
   /** The body in the inspector. A click selects without moving the camera; locking selects too. */
   selectedId: number | null;
   display: Display;
@@ -177,6 +183,10 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     lockedId: null,
     lockRequest: 0,
     cameraMode: 'locked',
+    rotating: false,
+    setRotating: (on) => set({ rotating: on }),
+    rotatingRequest: 0,
+    requestRotating: () => set((s) => ({ rotatingRequest: s.rotatingRequest + 1 })),
     selectedId: null,
     display: INITIAL_DISPLAY,
     bodies: new Map(),

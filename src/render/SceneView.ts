@@ -157,6 +157,8 @@ export class SceneView {
   private readonly trailFeed = new TrailFeed();
   private scale: ScaleMode = 'visual';
   private readonly infos = new Map<number, BodyInfo>();
+  /** Body id → Hill parent id, from the latest hierarchy (for the rotating frame). */
+  private parents = new Map<number, number | null>();
   /** Per frame: body id → index in the frame. Reused across frames. */
   private readonly index = new Map<number, number>();
   /** Per body per frame: the direction to the star in view space. */
@@ -226,6 +228,8 @@ export class SceneView {
   /** A single click on the canvas that hit no body. */
   onEmptyClick: (() => void) | null = null;
   onCameraModeChange: ((mode: CameraMode) => void) | null = null;
+  /** The rotating frame (K) was turned on or off (off also when the camera unlocks or a scenario loads). */
+  onRotatingChange: ((on: boolean) => void) | null = null;
   /**
    * The trail setting the worker must sample with changed (the mode, or the locked body in 'focus' mode):
    * send it as `setTrails`. Points of an older epoch are dropped.
@@ -249,6 +253,7 @@ export class SceneView {
       const visual = this.visuals.get(id);
       return visual && this.lastFrame && this.index.has(id) ? visual.axes(this.lastFrame.time) : null;
     },
+    parent: (id) => this.parents.get(id) ?? null,
     nearestBody: (p) => {
       const f = this.lastFrame;
       if (!f) return null;
@@ -312,6 +317,7 @@ export class SceneView {
       onClick: (x, y) => this.pick(x, y, false),
       onDoubleClick: (x, y) => this.pick(x, y, true),
       onModeChange: (mode) => this.onCameraModeChange?.(mode),
+      onRotatingChange: (on) => this.onRotatingChange?.(on),
       keyTarget: window,
       viewport: () => ({ fovY: THREE.MathUtils.degToRad(this.camera.fov), heightPx: this.canvas.clientHeight || 1 }),
     });
@@ -541,6 +547,23 @@ export class SceneView {
     if (this.trailMode === 'focus') this.restartTrails();
   }
 
+  /** The latest hierarchy: every body's Hill parent. */
+  setParents(entries: readonly (readonly [number, number | null])[]): void {
+    this.parents = new Map(entries);
+  }
+
+  /**
+   * K: the locked camera co-rotates with the line from the locked body's parent to it, so the parent stays
+   * fixed on screen. Only while locked; returns whether it is on. 'focus' trails stay in world axes.
+   */
+  set rotatingFrame(on: boolean) {
+    this.controller.setRotating(on);
+  }
+
+  get rotatingFrame(): boolean {
+    return this.controller.rotating;
+  }
+
   get cameraMode(): CameraMode {
     return this.controller.mode;
   }
@@ -721,6 +744,7 @@ export class SceneView {
     this.onBodyClick = null;
     this.onEmptyClick = null;
     this.onCameraModeChange = null;
+    this.onRotatingChange = null;
     this.onTrailConfig = null;
     this.onTexturesPending = null;
     this.resizeObserver.disconnect();

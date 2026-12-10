@@ -3,7 +3,7 @@ import { sphericalToCartesian } from './cameraMath';
 import {
   DOLLY_MAX_FRACTION, LANDED_ALTITUDE, MAX_APPROACH_FRACTION, blendOffset, clampDolly, limitApproach, nearestBodyIndex, cameraBasis, flySpeed, flyStep, freeLook, isDoubleClick, landedPose, latLonOf,
   lockFromPose, nearestSurfaceDistance, orbitPose, quatFromAxisAngle, quatMultiply, quatSlerp, rollBy, rotateVec,
-  type Quat, type Vec3,
+  ROTATING_TAU_S, frameStep, measuredNormal, orbitFrame, smoothNormal, type Quat, type Vec3,
 } from './cameraModes';
 
 const len = (v: Vec3) => Math.hypot(v[0], v[1], v[2]);
@@ -271,5 +271,51 @@ describe('nearestBodyIndex', () => {
     expect(nearestBodyIndex([97, 0, 0], positions, radii, 2)).toBe(1);
     expect(nearestBodyIndex([97, 0, 0], positions, radii, 2, (i) => i !== 1)).toBe(0);
     expect(nearestBodyIndex([0, 0, 0], positions, radii, 0)).toBe(-1);
+  });
+});
+
+describe('rotating frame', () => {
+  const close = (a: readonly number[], b: readonly number[], digits = 9) => a.forEach((v, k) => expect(v).toBeCloseTo(b[k], digits));
+
+  it('orbitFrame maps x to the radial direction and z to the normal made perpendicular', () => {
+    const q = orbitFrame([0, 5, 0], [0.1, 0.2, 1])!;
+    close(rotateVec(q, [1, 0, 0]), [0, 1, 0]);
+    const z = rotateVec(q, [0, 0, 1]);
+    expect(z[1]).toBeCloseTo(0, 12);
+    expect(Math.hypot(...z)).toBeCloseTo(1, 12);
+    close(rotateVec(q, [0, 1, 0]), [-z[2], 0, z[0]]); // y = z × x, tangential
+    expect(orbitFrame([0, 0, 0], [0, 0, 1])).toBeNull();
+    expect(orbitFrame([0, 0, 2], [0, 0, 1])).toBeNull();
+  });
+
+  it('measuredNormal is the unit angular momentum direction, null without motion', () => {
+    close(measuredNormal([1, 0, 0], [Math.cos(0.1), Math.sin(0.1), 0])!, [0, 0, 1], 12);
+    close(measuredNormal([1, 0, 0], [Math.cos(0.1), -Math.sin(0.1), 0])!, [0, 0, -1], 12);
+    expect(measuredNormal([1, 0, 0], [1, 0, 0])).toBeNull();
+    expect(measuredNormal([1, 0, 0], [2, 0, 0])).toBeNull(); // radial
+  });
+
+  it('smoothNormal starts at the first measurement, follows with the time constant and keeps it without one', () => {
+    expect(smoothNormal(null, [0, 0, 1], 0.016)).toEqual([0, 0, 1]);
+    expect(smoothNormal([0, 0, 1], null, 0.016)).toEqual([0, 0, 1]);
+    const n = smoothNormal([0, 0, 1], [0, 1, 0], ROTATING_TAU_S)!;
+    // One time constant: 63% of the way (before renormalising), i.e. atan(0.632 / 0.368) from z.
+    expect(Math.atan2(n[1], n[2])).toBeCloseTo(Math.atan2(1 - Math.exp(-1), Math.exp(-1)), 12);
+  });
+
+  it('frameStep turns an offset with the frame: the parent stays in the same direction from the camera', () => {
+    const normal: Vec3 = [0, 0, 1];
+    let r: Quat = [0, 0, 0, 1];
+    let qPrev = orbitFrame([1, 0, 0], normal)!;
+    // A camera behind the body, looking past it at the parent: offset (+x, +z) from the body at angle 0.
+    const offset: Vec3 = [2, 0, 1];
+    for (let k = 1; k <= 90; k++) {
+      const a = (k * Math.PI) / 180;
+      const qNow = orbitFrame([Math.cos(a), Math.sin(a), 0], normal)!;
+      r = frameStep(r, qPrev, qNow);
+      qPrev = qNow;
+    }
+    // A quarter orbit later the offset has turned a quarter turn about the normal, like the radial direction.
+    close(rotateVec(r, offset), [0, 2, 1]);
   });
 });

@@ -505,3 +505,69 @@ describe('CameraController review fixes', () => {
     expect(onZoom).not.toHaveBeenCalled();
   });
 });
+
+describe('CameraController rotating frame (K)', () => {
+  /** Body 1 on a circle of radius 1e11 around body 2 at the origin, at angle `a()` (counter-clockwise). */
+  function orbiting(a: () => number): CameraWorld {
+    const at = (): Vec3 => [1e11 * Math.cos(a()), 1e11 * Math.sin(a()), 0];
+    return {
+      position: (id) => (id === 1 ? at() : id === 2 ? [0, 0, 0] : null),
+      radius: () => 1,
+      axes: () => ({ pole: [0, 0, 1], primeMeridian: [1, 0, 0] }),
+      nearestBody: (p) => ({ center: at(), radius: 1, distance: dist(p, at()) - 1 }),
+      parent: (id) => (id === 1 ? 2 : null),
+    };
+  }
+  /** The parent's direction as the camera sees it (camera axes). */
+  function parentInView(c: CameraController): Vec3 {
+    const p = pose(c);
+    const d: Vec3 = [-p.world[0], -p.world[1], -p.world[2]];
+    const n = Math.hypot(...d);
+    const { right, up, forward } = cameraBasis(p.q);
+    const dot = (u: Vec3) => (u[0] * d[0] + u[1] * d[1] + u[2] * d[2]) / n;
+    return [dot(right), dot(up), dot(forward)];
+  }
+
+  it('keeps the parent fixed on screen while the locked body orbits, and folds the turn in when turned off', () => {
+    const { c } = setup();
+    const onRotating = vi.fn();
+    c.onRotatingChange = onRotating;
+    let angle = 0;
+    const w = orbiting(() => angle);
+    c.jumpTo(1, 1e9);
+    c.update(0, w);
+    expect(c.setRotating(true)).toBe(true);
+    expect(onRotating).toHaveBeenLastCalledWith(true);
+    c.update(16, w);
+    angle = 0.001;
+    c.update(32, w);
+    const start = parentInView(c);
+    for (let k = 1; k <= 120; k++) {
+      angle = 0.001 + (k * Math.PI) / 240; // half an orbit over 2 s
+      c.update(32 + 16 * k, w);
+    }
+    const end = parentInView(c);
+    for (let k = 0; k < 3; k++) expect(end[k]).toBeCloseTo(start[k], 6);
+    const before = pose(c);
+    c.setRotating(false);
+    expect(onRotating).toHaveBeenLastCalledWith(false);
+    c.update(32 + 16 * 121, w);
+    const after = pose(c);
+    for (let k = 0; k < 3; k++) expect(after.world[k]).toBeCloseTo(before.world[k], -2); // m, at 1e11 m: no jump
+    for (let k = 0; k < 4; k++) expect(Math.abs(after.q[k])).toBeCloseTo(Math.abs(before.q[k]), 6);
+  });
+
+  it('is off outside locked mode, and turns off when the camera unlocks', () => {
+    const { c, key } = setup();
+    const w = orbiting(() => 0);
+    c.jumpTo(1, 1e9);
+    c.update(0, w);
+    c.setRotating(true);
+    key('keydown', 'w'); // flying unlocks
+    c.update(16, w);
+    key('keyup', 'w');
+    expect(c.mode).toBe('free');
+    expect(c.rotating).toBe(false);
+    expect(c.setRotating(true)).toBe(false);
+  });
+});

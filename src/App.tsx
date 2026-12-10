@@ -90,6 +90,7 @@ const KEY_HANDLERS: Record<
   habitable: (s) => s.toggleOverlay('habitable'),
   orbits: (s) => s.cycleOrbits(),
   help: (s) => s.setHelp(!s.helpOpen),
+  rotating: (s) => s.requestRotating(),
   balance: (s) => {
     if (s.placement.mode !== 'idle') s.toggleBalance();
   },
@@ -149,6 +150,9 @@ export function App() {
     view.onCameraModeChange = (mode) => {
       if (!disposed) store.getState().setCameraMode(mode);
     };
+    view.onRotatingChange = (on) => {
+      if (!disposed) store.getState().setRotating(on);
+    };
     view.onTrailConfig = (mode, focusId, epoch) => {
       if (!disposed) client.send({ type: 'setTrails', mode, focusId, epoch });
     };
@@ -177,7 +181,9 @@ export function App() {
       if (!disposed) store.getState().setError(`Simulation error: ${message}`);
     };
     client.onHierarchy = (entries) => {
-      if (!disposed) store.getState().receiveHierarchy(entries);
+      if (disposed) return;
+      view.setParents(entries);
+      store.getState().receiveHierarchy(entries);
     };
     client.onInspect = (data) => {
       if (disposed) return;
@@ -273,6 +279,10 @@ export function App() {
       }
       if (wantsPath(s) !== wantsPath(prev)) updatePath(performance.now());
       if (s.lockRequest !== prev.lockRequest && s.lockedId !== null) view.focusOn(s.lockedId);
+      if (s.rotatingRequest !== prev.rotatingRequest) {
+        view.rotatingFrame = !view.rotatingFrame;
+        if (!view.rotatingFrame && s.cameraMode !== 'locked') s.showToast('Rotating frame: lock the camera on a body first');
+      }
     });
 
     /** Loads a link's scene, or shows why it cannot (the scene on screen, if any, stays). */

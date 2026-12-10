@@ -348,3 +348,52 @@ export function isDoubleClick(
   return prev !== null && cur.t - prev.t <= DOUBLE_CLICK_MS && Math.hypot(cur.x - prev.x, cur.y - prev.y) <= DOUBLE_CLICK_PX;
 }
 
+
+// --- rotating frame (K) -----------------------------------------------------------------------------------
+
+/** Time constant (s, wall time) of the low-pass on the rotating frame's normal. */
+export const ROTATING_TAU_S = 0.3;
+
+/**
+ * The orbit frame of a body at `rel` from its parent, as a rotation: x radial (rel), z the orbit normal
+ * (`normal` made perpendicular to x), y tangential (z × x, along the motion for a prograde normal). Null when
+ * `rel` is zero or `normal` is (anti)parallel to it.
+ */
+export function orbitFrame(rel: Vec3, normal: Vec3): Quat | null {
+  const x = normalize(rel);
+  if (length(x) === 0) return null;
+  const nDotX = normal[0] * x[0] + normal[1] * x[1] + normal[2] * x[2];
+  const z = normalize([normal[0] - nDotX * x[0], normal[1] - nDotX * x[1], normal[2] - nDotX * x[2]]);
+  if (length(z) < 0.5) return null;
+  return quatFromBasis(x, cross(z, x), z);
+}
+
+/**
+ * The direction of the relative angular momentum measured from two successive offsets from the parent
+ * (prev × curr, unit), or null when the body did not move around it (paused, radial motion).
+ */
+export function measuredNormal(prev: Vec3, curr: Vec3): Vec3 | null {
+  const n = cross(prev, curr);
+  const scaleSq = (prev[0] ** 2 + prev[1] ** 2 + prev[2] ** 2) * (curr[0] ** 2 + curr[1] ** 2 + curr[2] ** 2);
+  // Below ~1e-9 rad of motion the cross product is rounding noise.
+  if (!(n[0] ** 2 + n[1] ** 2 + n[2] ** 2 > 1e-18 * scaleSq)) return null;
+  return normalize(n);
+}
+
+/**
+ * Low-passes the frame normal towards `measured` over `dt` seconds (time constant `tau`), so the frame does
+ * not jitter. Keeps `prev` while nothing is measured; starts at the first measurement.
+ */
+export function smoothNormal(prev: Vec3 | null, measured: Vec3 | null, dt: number, tau = ROTATING_TAU_S): Vec3 | null {
+  if (!measured) return prev;
+  if (!prev) return measured;
+  const k = 1 - Math.exp(-Math.max(0, dt) / tau);
+  const n = normalize([prev[0] + (measured[0] - prev[0]) * k, prev[1] + (measured[1] - prev[1]) * k, prev[2] + (measured[2] - prev[2]) * k]);
+  return length(n) === 0 ? measured : n;
+}
+
+/** The accumulated frame rotation `r` advanced by the frame's turn from `qPrev` to `qNow` (Q_now · Q_prev⁻¹ · r). */
+export function frameStep(r: Quat, qPrev: Quat, qNow: Quat): Quat {
+  const inv: Quat = [-qPrev[0], -qPrev[1], -qPrev[2], qPrev[3]];
+  return quatNormalize(quatMultiply(quatMultiply(qNow, inv), r));
+}
