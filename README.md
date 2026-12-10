@@ -5,7 +5,6 @@
 Orbital Sandbox is a 3D Newtonian gravity sandbox that runs in the browser, in the spirit of Universe Sandbox. It opens on the real Solar System on 1 January 2000, with positions checked against NASA JPL Horizons. From there you can throw planets, drop a second star into the system, smash a moon into Earth and watch the debris spread, land on any body, rewind time, and send the whole scene to a friend as a link. The physics runs in a Web Worker with a fourth-order symplectic integrator, so orbits stay closed for thousands of years of simulated time while the page stays smooth.
 
 **Live demo:** <https://irbel69.github.io/orbital-sandbox/>
-(This address works once the repository is renamed to `orbital-sandbox` and `master` is deployed to GitHub Pages.)
 
 | | |
 |---|---|
