@@ -11,7 +11,7 @@ import { balancesByDefault, templateById, type TemplateId } from '../scenarios/t
 import { parseQuickBar, QUICK_BAR_KEY, togglePin } from './bodyCatalog';
 import type { ScenarioId } from '../scenarios/types';
 import { nextWarp } from './format';
-import { IDLE, placementStep, type Commit, type Placement, type PlacementEvent } from './placement';
+import { IDLE, placementStep, type AimForecast, type Commit, type Placement, type PlacementEvent } from './placement';
 import { acceptSample, smoothAchieved, snapWarp } from './warp';
 
 export const INITIAL_WARP = DAY;
@@ -82,6 +82,9 @@ export interface SimState {
   toggleBalance(): void;
   /** Why a placement ended without the user asking (e.g. its reference body was deleted); null if none. */
   placementNotice: string | null;
+  /** What the latest prediction of the current aim says (orbit, escape, impact); null outside an aim. */
+  aimForecast: AimForecast | null;
+  setAimForecast(f: AimForecast | null): void;
 
   /** The loaded scenario, or the base scenario of a loaded scene; null before the first load. */
   scenario: ScenarioId | null;
@@ -226,6 +229,8 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     error: null,
     placement: IDLE,
     placementNotice: null,
+    aimForecast: null,
+    setAimForecast: (f) => set({ aimForecast: get().placement.mode === 'aiming' ? f : null }),
     balance: false,
     toggleBalance: () => set((s) => ({ balance: !s.balance })),
     toast: null,
@@ -310,8 +315,11 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
         };
       }),
     placementEvent: (ev) => {
-      const { state, commit, notice } = placementStep(get().placement, ev);
-      if (state !== get().placement) set({ placement: state });
+      const prev = get().placement;
+      const { state, commit, notice } = placementStep(prev, ev);
+      if (state !== prev) set({ placement: state });
+      // A forecast belongs to one aim.
+      if ((state.mode !== 'aiming' || prev.mode !== 'aiming') && get().aimForecast !== null) set({ aimForecast: null });
       if (ev.type === 'start') {
         const t = templateById(ev.template);
         set({ balance: t !== undefined && balancesByDefault(t) });

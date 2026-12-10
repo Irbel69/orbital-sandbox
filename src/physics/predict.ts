@@ -11,6 +11,11 @@ export interface PredictOptions {
   sampleEvery: number;
   /** Gravitational softening (m), as in the simulation. */
   softening?: number;
+  /**
+   * Id (in the input state) of a massive body whose position is recorded at the same samples (`tracked`),
+   * so the path can be drawn in its co-moving frame.
+   */
+  trackId?: number;
 }
 
 export interface Prediction {
@@ -20,6 +25,8 @@ export interface Prediction {
   impactId: number | null;
   /** Point index of the impact (the last point, at first contact), or -1 without an impact. */
   impactIndex: number;
+  /** Positions of the `trackId` body at the same samples (same layout as `points`), or null if none was tracked. */
+  tracked: Float64Array | null;
 }
 
 /**
@@ -51,6 +58,9 @@ export class TrajectoryStepper {
   private readonly sampleEvery: number;
   private readonly softening: number;
   private readonly points: Float64Array;
+  /** Index of the tracked body in `s`, or -1. */
+  private readonly t: number;
+  private readonly tracked: Float64Array | null;
   private n = 0;
   private step = 0;
   private impactId: number | null = null;
@@ -58,7 +68,7 @@ export class TrajectoryStepper {
   private finished = false;
 
   constructor(state: BodyState, body: BodyInit, opts: PredictOptions) {
-    const { dt, steps, sampleEvery, softening = 0 } = opts;
+    const { dt, steps, sampleEvery, softening = 0, trackId } = opts;
     if (!(Number.isFinite(dt) && dt > 0)) throw new RangeError(`dt must be finite and > 0, got ${dt}`);
     if (!(Number.isInteger(steps) && steps >= 0)) throw new RangeError(`steps must be an integer >= 0, got ${steps}`);
     if (!(Number.isInteger(sampleEvery) && sampleEvery >= 1)) {
@@ -75,6 +85,9 @@ export class TrajectoryStepper {
     // Nothing is removed from here on, so the new body keeps the last index.
     this.k = s.count - 1;
     this.points = new Float64Array(3 * (2 + Math.floor(steps / sampleEvery)));
+    this.t = trackId === undefined ? -1 : s.indexOf(trackId);
+    if (this.t >= 0 && s.kind[this.t] !== Kind.Massive) this.t = -1;
+    this.tracked = this.t >= 0 ? new Float64Array(this.points.length) : null;
     this.push();
   }
 
@@ -122,15 +135,26 @@ export class TrajectoryStepper {
 
   /** The prediction so far (complete once `done`). */
   result(): Prediction {
-    return { points: this.points.slice(0, 3 * this.n), impactId: this.impactId, impactIndex: this.impactIndex };
+    return {
+      points: this.points.slice(0, 3 * this.n), impactId: this.impactId, impactIndex: this.impactIndex,
+      tracked: this.tracked ? this.tracked.slice(0, 3 * this.n) : null,
+    };
   }
 
-  /** Records the body's position, `ahead` seconds along its current velocity (the contact point). */
+  /**
+   * Records the body's position (and the tracked body's), `ahead` seconds along its current velocity (the
+   * contact point).
+   */
   private push(ahead = 0): void {
-    const { s, k, points, n } = this;
+    const { s, k, t, points, tracked, n } = this;
     points[3 * n] = s.x[k] + s.vx[k] * ahead;
     points[3 * n + 1] = s.y[k] + s.vy[k] * ahead;
     points[3 * n + 2] = s.z[k] + s.vz[k] * ahead;
+    if (tracked) {
+      tracked[3 * n] = s.x[t] + s.vx[t] * ahead;
+      tracked[3 * n + 1] = s.y[t] + s.vy[t] * ahead;
+      tracked[3 * n + 2] = s.z[t] + s.vz[t] * ahead;
+    }
     this.n++;
   }
 }

@@ -181,10 +181,15 @@ export type FromWorker =
    * `centerVelocity` is the velocity of the dominant body at the position ([0, 0, 0] if none or invalid),
    * so the UI can measure a drag against the circular speed there. With `relativeTo`, `velocity`,
    * `centerVelocity` and `points` are relative to that body's state at the time of the prediction.
+   * `centerId` is that dominant body (null if none or invalid), and `bound` says whether the new body's
+   * two-body orbit around it is bound (negative energy; false when there is none), so the UI can say what
+   * the aimed body will orbit. `centerPoints` (transferred) are the dominant body's positions at the same
+   * samples, in the same frame as `points` (empty when there is none), so the path can be drawn in its
+   * co-moving frame: a moon's orbit stays a loop instead of smearing along the planet's own orbit.
    */
   | {
-    type: 'prediction'; requestId: number; velocity: Vec3; centerVelocity: Vec3; points: Float64Array;
-    impactId: number | null; tooExpensive: boolean;
+    type: 'prediction'; requestId: number; velocity: Vec3; centerVelocity: Vec3; centerId: number | null;
+    bound: boolean; points: Float64Array; centerPoints: Float64Array; impactId: number | null; tooExpensive: boolean;
   }
   /**
    * The answer to `predictPath`: points (x, y, z, m; transferred) relative to `parentId`'s position at the

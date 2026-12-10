@@ -224,7 +224,7 @@ describe('sim store', () => {
     expect(store.getState().placement).toEqual({ mode: 'idle' });
     store.getState().startPlacement('rocky-planet');
     expect(store.getState().placement).toEqual({ mode: 'placing', template: 'rocky-planet', refId: 2, ghost: null, missed: false });
-    store.getState().placementEvent({ type: 'move', point: [1, 2, 0], metresPerPx: 1 });
+    store.getState().placementEvent({ type: 'move', point: [1, 2, 0], screen: [0, 0] });
     expect(store.getState().placementEvent({ type: 'circular' })).toEqual({
       template: 'rocky-planet', refId: 2, position: [1, 2, 0], velocity: 'circular',
     });
@@ -236,6 +236,21 @@ describe('sim store', () => {
     store.getState().startPlacement('moon');
     store.getState().loaded([info(1, 'Sun')], 1);
     expect(store.getState().placement.mode).toBe('idle');
+  });
+
+  it('keeps the aim forecast only while aiming, for that aim', () => {
+    const store = loadedStore();
+    const f = { centerId: 2, bound: true, impactId: null };
+    store.getState().setAimForecast(f);
+    expect(store.getState().aimForecast).toBeNull();
+    store.getState().startPlacement('moon');
+    store.getState().placementEvent({ type: 'down', point: [1, 2, 0], screen: [0, 0] });
+    store.getState().setAimForecast(f);
+    expect(store.getState().aimForecast).toEqual(f);
+    store.getState().placementEvent({ type: 'move', point: [1, 9, 0], screen: [0, 50] });
+    expect(store.getState().aimForecast).toEqual(f);
+    store.getState().cancelPlacement();
+    expect(store.getState().aimForecast).toBeNull();
   });
 
   it('balances momentum by default for stars and stellar remnants, and M toggles it', () => {

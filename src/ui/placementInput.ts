@@ -3,7 +3,7 @@ import { templateById } from '../scenarios/templates';
 import type { PredictionMessage, SimClient } from '../sim/client';
 import type { Vec3 } from '../sim/protocol';
 import type { CollisionInfo } from '../sim/protocol';
-import { REF_GONE_NOTICE, aimVelocity, type Commit, type Placement, type PlacementEvent } from './placement';
+import { REF_GONE_NOTICE, aimVelocity, comovingPath, type Commit, type PlacementEvent } from './placement';
 import type { SimState } from './store';
 import type { StoreApi } from 'zustand/vanilla';
 
@@ -28,10 +28,11 @@ export interface PlacementInput {
  * - while placing or aiming, the camera's pointer gestures are off (the wheel still zooms) and the canvas
  *   shows a crosshair; a pointer move puts the ghost on the placement plane;
  * - pointer down fixes the position and asks the worker for the circular orbit there (its answer gives the
- *   drag scale); every change of the drag then asks for a prediction (the client's throttle keeps it to
- *   ~10 Hz, one in flight), which the view draws;
- * - pointer up or C sends `addBody`, relative to the reference body; Esc (the store's cancelPlacement)
- *   cancels.
+ *   drag scale); every change of the aimed velocity then asks for a prediction (the client's throttle keeps
+ *   it to ~10 Hz, one in flight), which the view draws, and whose outcome (orbit around / escapes / hits)
+ *   goes to the store's `aimForecast` for the hint;
+ * - pointer up (a circular orbit after a plain click) or C sends `addBody`, relative to the reference body;
+ *   Esc (the store's cancelPlacement) cancels.
  */
 export function attachPlacement(
   canvas: HTMLCanvasElement, view: SceneView, client: SimClient, store: StoreApi<SimState>,
@@ -42,6 +43,8 @@ export function attachPlacement(
   let capturedId: number | null = null;
   /** Gives up waiting for the circular-speed answer after a quick flick. */
   let heldTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The aimed velocity and balance of the last prediction asked for, so an unchanged aim is not asked again. */
+  let lastAim = '';
 
   const dispatch = (ev: PlacementEvent): void => {
     const commit = store.getState().placementEvent(ev);
@@ -63,14 +66,22 @@ export function attachPlacement(
 
   const relativeTo = (refId: number | null): number | undefined => refId ?? undefined;
 
-  const metresPerPx = (s: Placement, fallback: number): number =>
-    s.mode === 'aiming' ? (view.metresPerPxAt(s.refId, s.position) ?? s.metresPerPx) : fallback;
+  /**
+   * Draws a prediction in the co-moving frame of its dominant body when the view has it: the path relative
+   * to where that body will be at each sample, so an orbit around a planet is a loop, not a line smeared
+   * along the planet's own orbit. Otherwise relative to the reference body's position now.
+   */
+  const showPrediction = (msg: PredictionMessage, refId: number | null): void => {
+    const impact = msg.impactId !== null;
+    const rel = msg.centerId !== null && view.hasBody(msg.centerId) ? comovingPath(msg.points, msg.centerPoints) : null;
+    view.setPrediction(rel ? { points: rel, refId: msg.centerId, impact } : { points: msg.points, refId, impact });
+  };
 
   const onMove = (e: PointerEvent): void => {
     const s = store.getState().placement;
     if (s.mode === 'idle') return;
     const hit = view.planePoint(e.clientX, e.clientY, s.refId);
-    dispatch({ type: 'move', point: hit?.point ?? null, metresPerPx: metresPerPx(s, hit?.metresPerPx ?? 1) });
+    dispatch({ type: 'move', point: hit?.point ?? null, screen: [e.clientX, e.clientY] });
   };
 
   const onDown = (e: PointerEvent): void => {
@@ -84,7 +95,7 @@ export function attachPlacement(
     } catch {
       // The pointer is gone already; aiming still works while it stays over the canvas.
     }
-    dispatch({ type: 'down', point: hit.point, metresPerPx: hit.metresPerPx });
+    dispatch({ type: 'down', point: hit.point, screen: [e.clientX, e.clientY] });
   };
 
   const onUp = (): void => {
@@ -159,10 +170,14 @@ export function attachPlacement(
       client.cancelPrediction();
       view.setPrediction(null);
       circularRequest = client.predict(s.template, s.position, 'circular', relativeTo(s.refId), state.balance);
+      lastAim = JSON.stringify(['circular', state.balance]);
       return;
     }
+    // A click aim predicts the circular orbit (already asked for unless it was dragged out and back).
     const v = aimVelocity(s);
-    if (v && (s.drag !== p.drag || s.frame !== p.frame || state.balance !== prev.balance)) {
+    const aim = JSON.stringify([v, state.balance]);
+    if (v && !s.released && aim !== lastAim) {
+      lastAim = aim;
       client.predict(s.template, s.position, v, relativeTo(s.refId), state.balance);
     }
   });
@@ -180,21 +195,27 @@ export function attachPlacement(
     onPrediction: (msg) => {
       const s = store.getState().placement;
       if (s.mode !== 'aiming') return;
+      // Every answer says what the aimed body would do (the hint shows it); none from an invalid request.
+      store.getState().setAimForecast(
+        msg.centerId === null && msg.impactId === null
+          ? null : { centerId: msg.centerId, bound: msg.bound, impactId: msg.impactId },
+      );
       if (msg.requestId === circularRequest && !s.frame) {
         const c = msg.centerVelocity;
         const rel: Vec3 = [msg.velocity[0] - c[0], msg.velocity[1] - c[1], msg.velocity[2] - c[2]];
         // The drag is about to replace this path (the store change asks for a new prediction), but it shows
         // the circular orbit until then.
-        view.setPrediction({ points: msg.points, refId: s.refId, impact: msg.impactId !== null });
+        showPrediction(msg, s.refId);
         // Also from a `tooExpensive` answer (no path, but the velocities are valid); not from an invalid one.
         // The drag is relative to the reference body (the focus), not to the dominant body: no drag is at
         // rest relative to what the camera follows, so a throw at it goes where it looks. (They differ only
         // outside the focus's Hill sphere.) Only the scale comes from the circular speed around the dominant body.
+        // The speed scale only: a drag of PX_PER_CIRCULAR screen px is this speed, whatever the view angle.
         const circularSpeed = Math.hypot(...rel);
         if (circularSpeed > 0) dispatch({ type: 'frame', frame: { baseVelocity: [0, 0, 0], circularSpeed } });
         return;
       }
-      view.setPrediction({ points: msg.points, refId: s.refId, impact: msg.impactId !== null });
+      showPrediction(msg, s.refId);
     },
     dispose: () => {
       unsubscribe();

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { TEMPLATES, type TemplateId } from '../scenarios/templates';
 import {
-  IDLE, PX_PER_CIRCULAR, aimVelocity, defaultPlacementOffset, dragVelocity, placementStep, rayPlaneZ, templateForHotkey,
-  type AimFrame, type Placement, type PlacementEvent,
+  DRAG_DEAD_ZONE_PX, IDLE, PX_PER_CIRCULAR, aimVelocity, comovingPath, defaultPlacementOffset, dragVelocity, forecastLabel, isClickAim,
+  placementStep, rayPlaneZ, templateForHotkey, type AimFrame, type Placement, type PlacementEvent,
 } from './placement';
 
 const run = (events: PlacementEvent[], from: Placement = IDLE) => {
@@ -21,63 +21,64 @@ const start: PlacementEvent = { type: 'start', template: 'moon', refId: 4 };
 
 describe('placementStep', () => {
   it('idle → placing on start; the ghost follows the pointer on the plane', () => {
-    const { state } = run([start, { type: 'move', point: [5, 6, 0], metresPerPx: 1 }]);
+    const { state } = run([start, { type: 'move', point: [5, 6, 0], screen: [0, 0] }]);
     expect(state).toEqual({ mode: 'placing', template: 'moon', refId: 4, ghost: [5, 6, 0], missed: false });
     // Off the plane (null): the ghost is hidden, and the miss is recorded so the hint can say why.
-    expect(run([{ type: 'move', point: null, metresPerPx: 1 }], state).state).toMatchObject({ ghost: null, missed: true });
+    expect(run([{ type: 'move', point: null, screen: [0, 0] }], state).state).toMatchObject({ ghost: null, missed: true });
   });
 
   it('a pointer that leaves the scene hides the ghost without counting as a miss', () => {
-    const { state } = run([start, { type: 'move', point: null, metresPerPx: 1 }, { type: 'leave' }]);
+    const { state } = run([start, { type: 'move', point: null, screen: [0, 0] }, { type: 'leave' }]);
     expect(state).toMatchObject({ mode: 'placing', ghost: null, missed: false });
     // While aiming, leaving keeps the aim (the pointer is captured; the drag ends on release).
-    const aiming = run([start, { type: 'down', point: [0, 0, 0], metresPerPx: 1 }]).state;
+    const aiming = run([start, { type: 'down', point: [0, 0, 0], screen: [0, 0] }]).state;
     expect(run([{ type: 'leave' }], aiming).state).toBe(aiming);
   });
 
   it('a hit after a miss clears the miss', () => {
-    const { state } = run([start, { type: 'move', point: null, metresPerPx: 1 }, { type: 'move', point: [1, 1, 0], metresPerPx: 1 }]);
+    const { state } = run([start, { type: 'move', point: null, screen: [0, 0] }, { type: 'move', point: [1, 1, 0], screen: [0, 0] }]);
     expect(state).toMatchObject({ ghost: [1, 1, 0], missed: false });
   });
 
   it('pointer down fixes the position and aims; moves set the drag; release commits', () => {
-    const { state: aiming } = run([start, { type: 'down', point: [10, 0, 0], metresPerPx: 2 }]);
+    const { state: aiming } = run([start, { type: 'down', point: [10, 0, 0], screen: [300, 200] }]);
     expect(aiming).toEqual({
-      mode: 'aiming', template: 'moon', refId: 4, position: [10, 0, 0], drag: [0, 0, 0], metresPerPx: 2, frame: null,
-      released: false,
+      mode: 'aiming', template: 'moon', refId: 4, position: [10, 0, 0], screen: [300, 200], drag: [0, 0, 0], dragPx: 0,
+      frame: null, released: false,
     });
     const { state, commits } = run([
       { type: 'frame', frame },
-      { type: 'move', point: [10, 200, 0], metresPerPx: 2 },
+      { type: 'move', point: [10, 200, 0], screen: [300, 100] },
       { type: 'up' },
     ], aiming);
     expect(state).toEqual(IDLE);
-    // 200 m of drag at 2 m/px is 100 px: the circular speed, along +y, plus the base velocity.
+    // 100 px on the screen: the circular speed, along the drag on the plane (+y), plus the base velocity.
     expect(commits).toEqual([{ template: 'moon', refId: 4, position: [10, 0, 0], velocity: [1000, 5000, 0] }]);
   });
 
   it('a move off the plane while aiming keeps the last drag', () => {
     const { state } = run([
-      start, { type: 'down', point: [0, 0, 0], metresPerPx: 1 }, { type: 'move', point: [3, 4, 0], metresPerPx: 1 },
-      { type: 'move', point: null, metresPerPx: 1 },
+      start, { type: 'down', point: [0, 0, 0], screen: [0, 0] }, { type: 'move', point: [3, 4, 0], screen: [0, 10] },
+      { type: 'move', point: null, screen: [0, 60] },
     ]);
-    expect(state).toMatchObject({ mode: 'aiming', drag: [3, 4, 0] });
+    // The direction stays; the screen length still counts.
+    expect(state).toMatchObject({ mode: 'aiming', drag: [3, 4, 0], dragPx: 60 });
   });
 
   it('a down off the plane does not start aiming, and is a miss', () => {
-    const { state } = run([start, { type: 'down', point: null, metresPerPx: 1 }]);
+    const { state } = run([start, { type: 'down', point: null, screen: [0, 0] }]);
     expect(state).toMatchObject({ mode: 'placing', missed: true });
   });
 
   it('a quick flick (released before the circular speed is known) waits for it, then commits the drag', () => {
     const { state, commits } = run([
-      start, { type: 'down', point: [1, 2, 0], metresPerPx: 1 }, { type: 'move', point: [1, 102, 0], metresPerPx: 1 },
+      start, { type: 'down', point: [1, 2, 0], screen: [0, 0] }, { type: 'move', point: [1, 102, 0], screen: [0, -100] },
       { type: 'up' },
     ]);
     expect(commits).toEqual([]);
     expect(state).toMatchObject({ mode: 'aiming', released: true, drag: [0, 100, 0] });
     // Moves after the release do not change the throw.
-    const moved = run([{ type: 'move', point: [500, 500, 0], metresPerPx: 1 }], state).state;
+    const moved = run([{ type: 'move', point: [500, 500, 0], screen: [0, 0] }], state).state;
     expect(moved).toBe(state);
     expect(run([{ type: 'frame', frame }], state)).toEqual({
       state: IDLE, commits: [{ template: 'moon', refId: 4, position: [1, 2, 0], velocity: [1000, 5000, 0] }],
@@ -85,22 +86,44 @@ describe('placementStep', () => {
   });
 
   it('a held release that times out without an answer commits a circular orbit', () => {
-    const held = run([start, { type: 'down', point: [1, 2, 0], metresPerPx: 1 }, { type: 'up' }]).state;
+    const held = run([
+      start, { type: 'down', point: [1, 2, 0], screen: [0, 0] }, { type: 'move', point: [1, 9, 0], screen: [0, -30] },
+      { type: 'up' },
+    ]).state;
+    expect(held).toMatchObject({ mode: 'aiming', released: true });
     expect(run([{ type: 'timeout' }], held)).toEqual({
       state: IDLE, commits: [{ template: 'moon', refId: 4, position: [1, 2, 0], velocity: 'circular' }],
     });
     // A timeout while still dragging, or after the commit, does nothing.
-    const aiming = run([start, { type: 'down', point: [1, 2, 0], metresPerPx: 1 }]).state;
+    const aiming = run([start, { type: 'down', point: [1, 2, 0], screen: [0, 0] }]).state;
     expect(placementStep(aiming, { type: 'timeout' }).state).toBe(aiming);
     expect(placementStep(IDLE, { type: 'timeout' }).state).toBe(IDLE);
   });
 
+  it('a plain click (no drag) commits a circular orbit at once, without waiting for the frame', () => {
+    expect(run([start, { type: 'down', point: [1, 2, 0], screen: [50, 50] }, { type: 'up' }])).toEqual({
+      state: IDLE, commits: [{ template: 'moon', refId: 4, position: [1, 2, 0], velocity: 'circular' }],
+    });
+    // A jitter inside the dead zone is still a click, even with the frame known.
+    const jitter = run([
+      start, { type: 'down', point: [1, 2, 0], screen: [50, 50] }, { type: 'frame', frame },
+      { type: 'move', point: [1, 3, 0], screen: [50 + DRAG_DEAD_ZONE_PX - 1, 50] }, { type: 'up' },
+    ]);
+    expect(jitter.commits).toEqual([{ template: 'moon', refId: 4, position: [1, 2, 0], velocity: 'circular' }]);
+    // Dragged out and back to the start: a click again.
+    const back = run([
+      start, { type: 'down', point: [1, 2, 0], screen: [50, 50] }, { type: 'frame', frame },
+      { type: 'move', point: [1, 40, 0], screen: [50, 0] }, { type: 'move', point: [1, 2, 0], screen: [50, 50] }, { type: 'up' },
+    ]);
+    expect(back.commits[0].velocity).toBe('circular');
+  });
+
   it('C commits a circular orbit at the ghost or at the aimed position', () => {
-    const placing = run([start, { type: 'move', point: [7, 8, 0], metresPerPx: 1 }]).state;
+    const placing = run([start, { type: 'move', point: [7, 8, 0], screen: [0, 0] }]).state;
     expect(run([{ type: 'circular' }], placing)).toEqual({
       state: IDLE, commits: [{ template: 'moon', refId: 4, position: [7, 8, 0], velocity: 'circular' }],
     });
-    const aiming = run([{ type: 'down', point: [9, 9, 0], metresPerPx: 1 }, { type: 'frame', frame }], placing).state;
+    const aiming = run([{ type: 'down', point: [9, 9, 0], screen: [0, 0] }, { type: 'frame', frame }], placing).state;
     expect(run([{ type: 'circular' }], aiming).commits).toEqual([
       { template: 'moon', refId: 4, position: [9, 9, 0], velocity: 'circular' },
     ]);
@@ -117,12 +140,12 @@ describe('placementStep', () => {
       state: IDLE, commits: [{ template: 'moon', refId: 4, position: [0, -30, 0], velocity: 'circular' }],
     });
     // A ghost wins over the default.
-    const ghosted = run([{ type: 'move', point: [7, 8, 0], metresPerPx: 1 }], placing).state;
+    const ghosted = run([{ type: 'move', point: [7, 8, 0], screen: [0, 0] }], placing).state;
     expect(run([{ type: 'circular', fallback: [0, -30, 0] }], ghosted).commits[0].position).toEqual([7, 8, 0]);
   });
 
   it('follows the merge survivor when the reference body is absorbed, starting the aim over', () => {
-    const aiming = run([start, { type: 'down', point: [1, 2, 0], metresPerPx: 1 }]).state;
+    const aiming = run([start, { type: 'down', point: [1, 2, 0], screen: [0, 0] }]).state;
     expect(placementStep(aiming, { type: 'refGone', id: 4, survivorId: 9 })).toEqual({
       state: { mode: 'placing', template: 'moon', refId: 9, ghost: null, missed: false }, commit: null,
     });
@@ -141,12 +164,12 @@ describe('placementStep', () => {
 
   it('Esc cancels at any stage', () => {
     const placing = run([start]).state;
-    const aiming = run([{ type: 'down', point: [0, 0, 0], metresPerPx: 1 }], placing).state;
+    const aiming = run([{ type: 'down', point: [0, 0, 0], screen: [0, 0] }], placing).state;
     for (const s of [IDLE, placing, aiming]) expect(run([{ type: 'cancel' }], s)).toEqual({ state: IDLE, commits: [] });
   });
 
   it('start while placing or aiming switches the template and starts over', () => {
-    const aiming = run([start, { type: 'down', point: [0, 0, 0], metresPerPx: 1 }]).state;
+    const aiming = run([start, { type: 'down', point: [0, 0, 0], screen: [0, 0] }]).state;
     expect(run([{ type: 'start', template: 'asteroid', refId: 2 }], aiming).state).toEqual({
       mode: 'placing', template: 'asteroid', refId: 2, ghost: null, missed: false,
     });
@@ -154,7 +177,7 @@ describe('placementStep', () => {
 
   it('ignores events that do not apply to the mode', () => {
     for (const ev of [
-      { type: 'move', point: [1, 1, 0], metresPerPx: 1 }, { type: 'down', point: [1, 1, 0], metresPerPx: 1 },
+      { type: 'move', point: [1, 1, 0], screen: [0, 0] }, { type: 'down', point: [1, 1, 0], screen: [0, 0] },
       { type: 'up' }, { type: 'frame', frame }, { type: 'circular' }, { type: 'leave' }, { type: 'timeout' },
     ] as PlacementEvent[]) {
       expect(placementStep(IDLE, ev)).toEqual({ state: IDLE, commit: null });
@@ -166,29 +189,72 @@ describe('placementStep', () => {
 });
 
 describe('dragVelocity', () => {
-  it('makes 100 px of drag the circular speed at any zoom', () => {
+  it('makes 100 screen px of drag the circular speed, however long the drag is on the plane', () => {
     expect(PX_PER_CIRCULAR).toBe(100);
-    for (const metresPerPx of [1e3, 1e6, 1e9]) {
-      const v = dragVelocity([100 * metresPerPx, 0, 0], metresPerPx, { baseVelocity: [0, 0, 0], circularSpeed: 7 });
-      expect(v[0]).toBeCloseTo(7, 12);
-      expect(v[1]).toBe(0);
+    // An oblique view foreshortens the plane: the same 100 px can span any distance on it.
+    for (const metres of [1e3, 1e6, 7.23e8]) {
+      const v = dragVelocity([0, metres, 0], 100, { baseVelocity: [0, 0, 0], circularSpeed: 7 });
+      expect(v[0]).toBe(0);
+      expect(v[1]).toBeCloseTo(7, 12);
     }
   });
 
-  it('scales linearly, keeps the direction and adds the base velocity', () => {
-    const v = dragVelocity([30, 40, 0], 1, frame);
+  it('scales linearly with the screen length, takes the plane direction and adds the base velocity', () => {
+    const v = dragVelocity([30e6, 40e6, 0], 50, frame);
     // 50 px → half the circular speed (1500 m/s) along (0.6, 0.8).
     expect(v[0]).toBeCloseTo(1000 + 900, 9);
     expect(v[1]).toBeCloseTo(2000 + 1200, 9);
     expect(v[2]).toBe(0);
-    expect(dragVelocity([0, 0, 0], 1, frame)).toEqual([1000, 2000, 0]);
+    expect(dragVelocity([0, 0, 0], 50, frame)).toEqual([1000, 2000, 0]);
   });
 
-  it('aimVelocity is null until the frame is known', () => {
-    const aiming = run([start, { type: 'down', point: [0, 0, 0], metresPerPx: 1 }]).state;
+  it('reproduces the reported case: an 80 px drag is 0.8 × circular, not 2.6 ×', () => {
+    // Locked on Earth, 680,000 km out, the plane seen obliquely: 80 px spanned 7.5e8 m on the plane.
+    const v = dragVelocity([1.99e8, 7.23e8, 0], 80, { baseVelocity: [0, 0, 0], circularSpeed: 766 });
+    expect(Math.hypot(...v)).toBeCloseTo(0.8 * 766, 9);
+  });
+
+  it('aimVelocity: circular for a click, null for a throw until the frame is known', () => {
+    const aiming = run([start, { type: 'down', point: [0, 0, 0], screen: [0, 0] }]).state;
     if (aiming.mode !== 'aiming') throw new Error('not aiming');
-    expect(aimVelocity(aiming)).toBeNull();
-    expect(aimVelocity({ ...aiming, frame })).toEqual([1000, 2000, 0]);
+    expect(isClickAim(aiming)).toBe(true);
+    expect(aimVelocity(aiming)).toBe('circular');
+    const thrown = run([{ type: 'move', point: [5, 0, 0], screen: [100, 0] }], aiming).state;
+    if (thrown.mode !== 'aiming') throw new Error('not aiming');
+    expect(isClickAim(thrown)).toBe(false);
+    expect(aimVelocity(thrown)).toBeNull();
+    expect(aimVelocity({ ...thrown, frame })).toEqual([4000, 2000, 0]);
+    // A drag with no direction on the plane (the pointer never met it) is a click too.
+    expect(aimVelocity({ ...aiming, dragPx: 80, frame })).toBe('circular');
+  });
+});
+
+describe('comovingPath', () => {
+  it('subtracts the tracked body point by point', () => {
+    const points = new Float64Array([10, 0, 0, 40, 5, 0]);
+    const tracked = new Float64Array([0, 0, 0, 30, 0, 0]);
+    expect(Array.from(comovingPath(points, tracked)!)).toEqual([10, 0, 0, 10, 5, 0]);
+  });
+
+  it('is null without a matching track', () => {
+    expect(comovingPath(new Float64Array([1, 2, 3]), new Float64Array(0))).toBeNull();
+    expect(comovingPath(new Float64Array([1, 2, 3]), new Float64Array([1, 2, 3, 4, 5, 6]))).toBeNull();
+  });
+});
+
+describe('forecastLabel', () => {
+  const names = new Map([[3, 'Earth'], [10, 'Sun']]);
+  const nameOf = (id: number) => names.get(id);
+  it('says what the aimed body will do', () => {
+    expect(forecastLabel({ centerId: 3, bound: true, impactId: null }, nameOf)).toBe('orbit around Earth');
+    expect(forecastLabel({ centerId: 3, bound: false, impactId: null }, nameOf)).toBe('escapes Earth');
+    expect(forecastLabel({ centerId: 3, bound: true, impactId: 10 }, nameOf)).toBe('hits Sun');
+  });
+
+  it('is null when nothing is known', () => {
+    expect(forecastLabel(null, nameOf)).toBeNull();
+    expect(forecastLabel({ centerId: null, bound: false, impactId: null }, nameOf)).toBeNull();
+    expect(forecastLabel({ centerId: 99, bound: true, impactId: null }, nameOf)).toBe('orbit around the dominant body');
   });
 });
 

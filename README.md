@@ -17,7 +17,7 @@ Orbital Sandbox is a 3D Newtonian gravity sandbox that runs in the browser, in t
 ## Features
 
 - **The real Solar System:** the Sun, the eight planets and the Moon at J2000. The ephemeris comes from JPL's approximate orbital elements and is checked against Horizons (see "How it works").
-- **Create and throw:** pick a template (asteroid, moon, rocky planet, gas giant, red dwarf, Sun-like star), click to place it, or drag to throw it. A dashed line predicts its path and marks where it will hit something.
+- **Create and throw:** pick a template (asteroid, moon, rocky planet, gas giant, red dwarf, Sun-like star), click to put it on a circular orbit around whatever dominates there, or drag to throw it (100 px of drag is the circular speed, at any zoom or view angle). A dashed line predicts its path and marks where it will hit something, and the hint says what it will orbit or escape.
 - **Collisions:** bodies merge, keeping mass and momentum. Energetic impacts flash and throw out a cone of debris particles.
 - **Camera:** orbit a body, fly freely with WASD, or land on a surface and look around. The camera follows the body it is locked on.
 - **Overlays:** orbits (osculating conics), habitable zones, a polar grid, labels, trails, and icon or true scale.
@@ -69,7 +69,7 @@ The bindings follow the modern Universe Sandbox. Press **F1** or **?** in the ap
 | L / T | Labels / trails (in the simulation frame, around each body's parent, around the locked body, off) |
 | Space | Pause or resume |
 | , / . (or < / >) | Slower / faster |
-| 1–6 | Place a body: asteroid, moon, rocky planet, gas giant, red dwarf, Sun-like star. Then click to place, drag to throw, or C for a circular orbit |
+| 1–6 | Place a body: asteroid, moon, rocky planet, gas giant, red dwarf, Sun-like star. Then click for a circular orbit, drag to throw (100 px = circular speed), or C for a circular orbit at the pointer |
 | M (while placing) | Balance momentum: the rest of the system takes the opposite momentum, so nothing drifts (on by default for stars) |
 | Delete or Backspace | Delete the selected body |
 | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y | Undo / redo an edit (add, delete, property change) or a rewind |

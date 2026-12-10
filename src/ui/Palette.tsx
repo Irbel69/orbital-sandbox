@@ -2,16 +2,26 @@ import { useEffect, useState, type KeyboardEvent } from 'react';
 import { templateById, type BodyTemplate } from '../scenarios/templates';
 import { BodyDot } from './BodyDot';
 import { PlusIcon } from './icons';
-import { simStore, useSim } from './store';
+import { forecastLabel, isClickAim, PX_PER_CIRCULAR } from './placement';
+import { simStore, useSim, type SimState } from './store';
 
 const { toggleTemplate, setPlacementNotice, cancelPlacement, toggleBalance, setCatalog } = simStore.getState();
 
 const HINTS = {
-  placing: 'click to place · drag to throw · C circular orbit · M balance momentum · Esc cancel',
+  placing: 'click: circular orbit · drag: throw (100 px = circular speed) · M balance momentum · Esc cancel',
   missed:
     "can't place here: the placement plane (through the focus, parallel to the ecliptic) is not under the pointer · point nearer the focus · Esc cancel",
-  aiming: 'drag to set the speed (100 px = circular orbit) · release to throw · C circular orbit · M balance momentum · Esc cancel',
+  aiming: 'release to place · 100 px = circular speed · M balance momentum · Esc cancel',
 } as const;
+
+/** The aim in a few words: the throw's speed in circular speeds (or a click's circular orbit) and its outcome. */
+function aimStatus(s: SimState): string | null {
+  const p = s.placement;
+  if (p.mode !== 'aiming') return null;
+  const speed = isClickAim(p) ? 'circular orbit' : `${(p.dragPx / PX_PER_CIRCULAR).toFixed(2)}× circular speed`;
+  const outcome = forecastLabel(s.aimForecast, (id) => s.bodies.get(id)?.name);
+  return outcome ? `${speed} → ${outcome}` : speed;
+}
 /** A notice (placement cancelled for the user) stays this long (ms). */
 const NOTICE_MS = 5000;
 
@@ -24,6 +34,7 @@ export function Palette({ onCircular }: { onCircular: () => void }) {
   const mode = useSim((s) => (s.placement.mode === 'placing' && s.placement.missed ? 'missed' : s.placement.mode));
   const active = useSim((s) => (s.placement.mode === 'idle' ? null : s.placement.template));
   const notice = useSim((s) => s.placementNotice);
+  const aim = useSim(aimStatus);
   const balance = useSim((s) => s.balance);
   const quickBar = useSim((s) => s.quickBar);
   const catalogOpen = useSim((s) => s.catalogOpen);
@@ -53,7 +64,7 @@ export function Palette({ onCircular }: { onCircular: () => void }) {
     buttons[next]?.focus();
   };
 
-  const status = mode !== 'idle' ? HINTS[mode] : (notice ?? '');
+  const status = mode === 'aiming' && aim ? `${aim} · ${HINTS.aiming}` : mode !== 'idle' ? HINTS[mode] : (notice ?? '');
   return (
     <>
       {/* Always mounted, so screen readers announce changes; empty (and taking no space) when idle. */}

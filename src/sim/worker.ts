@@ -167,10 +167,23 @@ function periodAround(s: BodyState, req: CreateRequest, v: Vec3, center: number 
 }
 
 /** An empty answer to predict: no scenario, invalid input, or too expensive. */
-function emptyPrediction(requestId: number, velocity: Vec3, centerVelocity: Vec3, tooExpensive: boolean): void {
+function emptyPrediction(
+  requestId: number, velocity: Vec3, centerVelocity: Vec3, tooExpensive: boolean, centerId: number | null = null,
+  bound = false,
+): void {
   scope.postMessage({
-    type: 'prediction', requestId, velocity, centerVelocity, points: new Float64Array(0), impactId: null, tooExpensive,
+    type: 'prediction', requestId, velocity, centerVelocity, centerId, bound, points: new Float64Array(0),
+    centerPoints: new Float64Array(0), impactId: null, tooExpensive,
   });
+}
+
+/** True if a body of `mass` at `p` with velocity `v` is on a bound two-body orbit around body index `c` of `s`. */
+function boundAround(s: BodyState, c: number, mass: number, p: Vec3, v: Vec3): boolean {
+  if (c < 0) return false;
+  const r = Math.hypot(p[0] - s.x[c], p[1] - s.y[c], p[2] - s.z[c]);
+  if (!(r > 0)) return false;
+  const v2 = (v[0] - s.vx[c]) ** 2 + (v[1] - s.vy[c]) ** 2 + (v[2] - s.vz[c]) ** 2;
+  return v2 / 2 - (G * (s.mass[c] + mass)) / r < 0;
 }
 
 /** Samples the trails after every step of `r` (reading `sim.state` each time: a restore replaces it). */
@@ -419,31 +432,40 @@ function handle(msg: ToWorker): void {
       for (let i = 0; i < s.count; i++) if (s.kind[i] === Kind.Massive) massive++;
       const settings = predictionSettings({ period: periodAround(s, req, v, center), baseDt, massiveCount: massive });
       if (settings.tooExpensive) {
-        emptyPrediction(msg.requestId, minus(v, ref.v), minus(centerVelocity, ref.v), true);
+        emptyPrediction(
+          msg.requestId, minus(v, ref.v), minus(centerVelocity, ref.v), true, c < 0 ? null : center, boundAround(s, c, t.mass, p, v),
+        );
         break;
       }
       // With balance, on a copy that takes the opposite momentum, as addBody will.
       const base = msg.balance === true ? s.clone() : s;
       const vb = msg.balance === true ? balanceMomentum(base, t.mass, v) : v;
-      const { points, impactId } = predictTrajectory(
+      const bound = boundAround(base, c, t.mass, p, vb);
+      const { points, impactId, tracked } = predictTrajectory(
         base,
         { x: p[0], y: p[1], z: p[2], vx: vb[0], vy: vb[1], vz: vb[2], mass: t.mass, radius: t.radius },
-        { dt: settings.dt, steps: settings.steps, sampleEvery: settings.sampleEvery, softening: sim.softening },
+        {
+          dt: settings.dt, steps: settings.steps, sampleEvery: settings.sampleEvery, softening: sim.softening,
+          ...(c < 0 ? {} : { trackId: center! }),
+        },
       );
+      const centerPoints = tracked ?? new Float64Array(0);
       // Relative to the reference body's state now (a no-op without one).
       if (msg.relativeTo !== undefined) {
-        for (let i = 0; i < points.length; i += 3) {
-          points[i] -= ref.p[0];
-          points[i + 1] -= ref.p[1];
-          points[i + 2] -= ref.p[2];
+        for (const arr of [points, centerPoints]) {
+          for (let i = 0; i < arr.length; i += 3) {
+            arr[i] -= ref.p[0];
+            arr[i + 1] -= ref.p[1];
+            arr[i + 2] -= ref.p[2];
+          }
         }
       }
       scope.postMessage(
         {
           type: 'prediction', requestId: msg.requestId, velocity: minus(v, ref.v), centerVelocity: minus(centerVelocity, ref.v),
-          points, impactId, tooExpensive: false,
+          centerId: c < 0 ? null : center, bound, points, centerPoints, impactId, tooExpensive: false,
         },
-        [points.buffer],
+        [points.buffer, centerPoints.buffer],
       );
       break;
     }

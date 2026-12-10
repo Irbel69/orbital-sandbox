@@ -188,6 +188,24 @@ describe('worker commands', () => {
     // Earth dominates there: two periods of 3.6 d at period/200, every step sampled, plus the start.
     // (Around the Sun it would be the work-budget cap at ~4,760 steps, sampled every 8.)
     expect(circ.points.length / 3).toBe(401);
+    // It names the dominant body, and the orbit around it is bound.
+    expect(circ.centerId).toBe(id('Earth'));
+    expect(circ.bound).toBe(true);
+    // Earth's positions at the same samples: in Earth's co-moving frame the circle stays a circle (in the
+    // world frame Earth moves ~1.9e10 m in the two periods drawn, 190 times the radius).
+    expect(circ.centerPoints.length).toBe(circ.points.length);
+    expect(Array.from(circ.centerPoints.subarray(0, 3))).toEqual(earth);
+    let maxDev = 0;
+    for (let k = 0; k < circ.points.length; k += 3) {
+      const r = Math.hypot(
+        circ.points[k] - circ.centerPoints[k], circ.points[k + 1] - circ.centerPoints[k + 1],
+        circ.points[k + 2] - circ.centerPoints[k + 2],
+      );
+      maxDev = Math.max(maxDev, Math.abs(r / 1e8 - 1));
+    }
+    // Measured at 9.3e-4 (the Sun's tide and the Moon perturb the circle); 2e-3 keeps a 2× margin, while a
+    // world-frame path would be off by ~190.
+    expect(maxDev).toBeLessThan(2e-3);
 
     // The same velocity with 50 km/s added straight at Earth: it hits Earth. (The 2 km/s circular speed
     // left over gives an impact parameter of 1e8 · 2/50 = 4,000 km, inside Earth's radius.)
@@ -197,6 +215,9 @@ describe('worker commands', () => {
     expect(hit.requestId).toBe(8);
     expect(hit.velocity).toEqual([v[0] - 5e4, v[1], v[2]]);
     expect(hit.impactId).toBe(id('Earth'));
+    expect(hit.centerId).toBe(id('Earth'));
+    // 50 km/s at 100,000 km from Earth is far above its escape speed (2.8 km/s).
+    expect(hit.bound).toBe(false);
     // A prediction adds nothing.
     send({ type: 'select', id: id('Earth') });
     expect(ofType(take(), 'bodyAdded')).toEqual([]);
@@ -268,8 +289,9 @@ describe('worker commands', () => {
       expect(ofType(msgs, 'error')).toEqual([]);
       expect(ofType(msgs, 'prediction')).toEqual([
         {
-          type: 'prediction', requestId: 10 + k, velocity: [0, 0, 0], centerVelocity: [0, 0, 0],
-          points: new Float64Array(0), impactId: null, tooExpensive: false,
+          type: 'prediction', requestId: 10 + k, velocity: [0, 0, 0], centerVelocity: [0, 0, 0], centerId: null,
+          bound: false, points: new Float64Array(0), centerPoints: new Float64Array(0), impactId: null,
+          tooExpensive: false,
         },
       ]);
     });
