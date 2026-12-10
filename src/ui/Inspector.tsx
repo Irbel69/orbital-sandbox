@@ -3,6 +3,8 @@ import type { InspectData } from '../sim/inspect';
 import {
   commitDraft, formatDensity, formatEccentricity, formatInputKm, formatInputKms, parseRadiusKm, parseSpeedKms,
 } from './inspectorInput';
+import { Bracketed } from './Bracketed';
+import { ChevronDown, ChevronRight, CloseIcon } from './icons';
 import { isNarrowScreen } from './layout';
 import { simStore, useSim } from './store';
 import {
@@ -130,7 +132,8 @@ function NumberField({ label, value, parse, onCommit, invalidText, disabled, tit
 function Row({ label, children, title }: { label: string; children: ReactNode; title?: string }) {
   return (
     <>
-      <dt title={title}>{label}</dt>
+      {/* One-letter labels are the orbital elements' symbols (a, e, i, ω, ν): their case is meaningful. */}
+      <dt title={title} className={label.length === 1 ? 'sym' : undefined}>{label}</dt>
       <dd className="num">{children}</dd>
     </>
   );
@@ -175,10 +178,10 @@ function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: 
           type="button" className="icon" onClick={onToggle} aria-expanded={!collapsed} aria-controls={detailsId}
           aria-label="Details" title={collapsed ? 'Show details' : 'Hide details'}
         >
-          {collapsed ? '▸' : '▾'}
+          {collapsed ? <ChevronRight /> : <ChevronDown />}
         </button>
         <button type="button" className="icon" onClick={() => select(null)} aria-label="Close inspector" title="Close">
-          ×
+          <CloseIcon />
         </button>
       </header>
       <p className="inspector-sub">
@@ -187,6 +190,7 @@ function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: 
       {data && !collapsed && (
         <div id={detailsId}>
           <section aria-label="Body">
+            <h3><Bracketed>Body</Bracketed></h3>
             <NumberField
               resetKey={unit} label="Mass" value={formatMass(data.mass, unit)} parse={(t) => parseMass(t, unit)}
               onCommit={(mass) => onEdit(id, { mass })} invalidText="Enter a number greater than 0."
@@ -221,7 +225,7 @@ function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: 
             </label>
           </section>
           <section aria-label="Orbit">
-            <h3>Orbit{parent ? ` around ${parent.name}` : ''}</h3>
+            <h3><Bracketed>Orbit{parent ? ` around ${parent.name}` : ''}</Bracketed></h3>
             <NumberField
               label="Speed" value={formatInputKms(data.speedRelParent)} parse={parseSpeedKms}
               onCommit={(speed) => onEdit(id, { speed })} invalidText="Enter a number of km/s from 0 to below the speed of light."

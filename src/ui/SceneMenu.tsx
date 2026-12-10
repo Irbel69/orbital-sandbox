@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { encodeDoc, type SceneDoc } from '../sim/sceneDoc';
 import { formatDate } from './format';
+import { Bracketed } from './Bracketed';
+import { CloseIcon } from './icons';
 import { Menu } from './Menu';
 import { SHARE_LIMIT, SaveSlots, checkImportSize, parseSceneFile, shareUrl, type SlotInfo } from './sceneIO';
 
@@ -157,7 +159,7 @@ function SceneMenuBody({ actions, close }: { actions: SceneActions; close: () =>
         </p>
       )}
       <section>
-        <h3>Saved in this browser</h3>
+        <h3><Bracketed>Saved in this browser</Bracketed></h3>
         {!slots && <p className="menu-status is-error">Saving is not available here (storage is blocked).</p>}
         {slots && (
           <form className="menu-save" onSubmit={(e) => { e.preventDefault(); void save(false); }}>
@@ -194,7 +196,7 @@ function SceneMenuBody({ actions, close }: { actions: SceneActions; close: () =>
                     }
                   }}
                 >
-                  ×
+                  <CloseIcon />
                 </button>
               </li>
             ))}

@@ -1,4 +1,6 @@
 import { useMemo, useState, type KeyboardEvent } from 'react';
+import { Bracketed } from './Bracketed';
+import { LockedIcon } from './icons';
 import { isNarrowScreen } from './layout';
 import { simStore, useSim } from './store';
 import { buildTree, type TreeNode } from './tree';
@@ -37,7 +39,7 @@ function TreeItem({ node, selectedId, lockedId }: ItemProps) {
       >
         <span className={`dot${node.star ? ' is-star' : ''}`} style={{ background: node.color }} aria-hidden="true" />
         <span className="tree-name">{node.name}</span>
-        {locked && <span className="tree-focus" title="Camera locked">◎<span className="sr-only"> (camera locked)</span></span>}
+        {locked && <span className="tree-focus" title="Camera locked"><LockedIcon /><span className="sr-only"> (camera locked)</span></span>}
       </button>
       {node.children.length > 0 && (
         <ul>
@@ -62,7 +64,8 @@ export function BodyTree() {
   return (
     <details className="panel tree" open={initiallyOpen}>
       <summary>
-        Bodies <span className="panel-count">{hierarchy.length}</span>
+        <span><Bracketed>Bodies</Bracketed></span>
+        <span className="panel-count num">{hierarchy.length}</span>
       </summary>
       {tree.length > 0 ? (
         <ul className="tree-list" onKeyDown={onListKey} aria-label="Bodies by orbit">
