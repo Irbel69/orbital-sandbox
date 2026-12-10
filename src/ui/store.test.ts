@@ -6,7 +6,7 @@ import { createSimStore, INITIAL_WARP } from './store';
 
 const info = (id: number, name: string): BodyInfo => ({ id, name, color: '#fff', radius: 1, star: id === 1 });
 const data = (id: number): InspectData => ({
-  id, parentId: 1, mass: 1, radius: 1, density: 1, distanceToParent: 1, speedRelParent: 1, elements: null,
+  id, parentId: 1, mass: 1, radius: 1, locked: false, density: 1, distanceToParent: 1, speedRelParent: 1, elements: null,
 });
 
 function loadedStore() {
@@ -235,6 +235,18 @@ describe('sim store', () => {
     store.getState().startPlacement('moon');
     store.getState().loaded([info(1, 'Sun')], 1);
     expect(store.getState().placement.mode).toBe('idle');
+  });
+
+  it('balances momentum by default for stars only, and M toggles it', () => {
+    const store = loadedStore();
+    store.getState().startPlacement('sun-like');
+    expect(store.getState().balance).toBe(true);
+    store.getState().toggleBalance();
+    expect(store.getState().balance).toBe(false);
+    store.getState().startPlacement('rocky-planet');
+    expect(store.getState().balance).toBe(false);
+    store.getState().startPlacement('red-dwarf');
+    expect(store.getState().balance).toBe(true);
   });
 
   it('a template hotkey starts placing it, or cancels when it is the one being placed', () => {

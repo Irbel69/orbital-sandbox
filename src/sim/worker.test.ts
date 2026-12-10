@@ -317,6 +317,44 @@ describe('worker commands', () => {
     expect(gone.points).toHaveLength(0);
   });
 
+  it('balances the momentum of an added star, and locks a body in place (setBody locked)', async () => {
+    const { send, take } = await startWorker();
+    send({ type: 'setPaused', paused: true });
+    send({ type: 'load', scenario: 'earth-moon' });
+    const loaded = ofType(take(), 'loaded')[0] as LoadedMessage;
+    const earth = loaded.bodies.find((b) => b.name === 'Earth')!.id;
+    const momentum = async () => {
+      send({ type: 'requestDoc', requestId: 1 });
+      const [doc] = ofType(take(), 'doc');
+      const p = [0, 0, 0];
+      let m = 0;
+      for (const b of doc.doc!.bodies) {
+        m += b.mass;
+        for (let k = 0; k < 3; k++) p[k] += b.mass * b.v[k];
+      }
+      return { p, m, doc: doc.doc! };
+    };
+    const before = await momentum();
+    send({ type: 'addBody', template: 'red-dwarf', position: [1e9, 0, 0], velocity: [0, 3e4, 0], relativeTo: earth, balance: true });
+    take();
+    const after = await momentum();
+    // The barycentre velocity stays what it was (rounding of ~1e33 kg·m/s momenta only).
+    for (let k = 0; k < 3; k++) expect(after.p[k] / after.m - before.p[k] / before.m).toBeCloseTo(0, 6);
+    // Without balance it drifts: the dwarf carries 0.2 M☉ × 30 km/s (out of the plane, where nothing moved yet).
+    send({ type: 'addBody', template: 'red-dwarf', position: [-1e9, 0, 0], velocity: [0, 0, 3e4], relativeTo: earth });
+    take();
+    const drift = await momentum();
+    expect(Math.abs(drift.p[2] / drift.m - after.p[2] / after.m)).toBeGreaterThan(1000);
+
+    send({ type: 'setBody', id: earth, locked: true });
+    send({ type: 'select', id: earth });
+    const [inspect] = ofType(take(), 'inspect');
+    expect(inspect.data?.locked).toBe(true);
+    const e = (await momentum()).doc.bodies.find((b) => b.name === 'Earth')!;
+    expect(e.locked).toBe(true);
+    expect(e.v).toEqual([0, 0, 0]);
+  });
+
   it('does not force a frame for a predict', async () => {
     const { send, take, earth } = await solar();
     vi.advanceTimersByTime(20);

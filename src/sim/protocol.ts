@@ -102,7 +102,7 @@ export type ToWorker =
    * Edits a body; omitted fields are kept. `speed` (m/s) is relative to the parent, keeping the direction
    * (see `velocityForSpeed`). An id that no longer exists is ignored; an invalid value is an error.
    */
-  | { type: 'setBody'; id: number; mass?: number; radius?: number; speed?: number }
+  | { type: 'setBody'; id: number; mass?: number; radius?: number; speed?: number; locked?: boolean }
   /** Deletes a body; an id that no longer exists is ignored. */
   | { type: 'removeBody'; id: number }
   /**
@@ -118,8 +118,13 @@ export type ToWorker =
    * An unknown template or a non-finite value is an error that stops the simulation ("addBody: …").
    * With `relativeTo`, `position` and a `velocity` vector are relative to that body's state when the command
    * arrives (so time may run while the user aims); a `relativeTo` that no longer exists ignores the command.
+   * With `balance`, the rest of the system takes the opposite momentum (`balanceMomentum`), so nothing drifts;
+   * the velocity relative to every other body is kept.
    */
-  | { type: 'addBody'; template: TemplateId; position: Vec3; velocity: Vec3 | 'circular'; relativeTo?: number }
+  | {
+    type: 'addBody'; template: TemplateId; position: Vec3; velocity: Vec3 | 'circular'; relativeTo?: number;
+    balance?: boolean;
+  }
   /**
    * Predicts the path of the body `addBody` would create, without creating it. Always answered by
    * `prediction`; invalid input (or a `relativeTo` that is gone) gets an empty one (not an error). Does not
@@ -127,7 +132,7 @@ export type ToWorker =
    */
   | {
     type: 'predict'; requestId: number; template: TemplateId; position: Vec3; velocity: Vec3 | 'circular';
-    relativeTo?: number;
+    relativeTo?: number; balance?: boolean;
   };
 
 export interface LoadedMessage {

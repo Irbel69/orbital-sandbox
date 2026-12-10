@@ -154,9 +154,12 @@ export class SimClient {
    * if none is in flight, else held (replacing any held request). Returns the request id. With
    * `relativeTo`, position, velocity and the answer are relative to that body (see the protocol).
    */
-  predict(template: TemplateId, position: Vec3, velocity: Vec3 | 'circular', relativeTo?: number): number {
+  predict(
+    template: TemplateId, position: Vec3, velocity: Vec3 | 'circular', relativeTo?: number, balance = false,
+  ): number {
     return this.predictions.request((requestId) => ({
       type: 'predict', requestId, template, position, velocity, ...(relativeTo === undefined ? {} : { relativeTo }),
+      ...(balance ? { balance: true } : {}),
     }));
   }
 

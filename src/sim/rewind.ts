@@ -12,6 +12,8 @@ export interface PackedState extends SimClock {
   /** F64_PER_BODY values per massive body, body after body. */
   data: Float64Array;
   ids: Uint32Array;
+  /** Position lock per body (1 locked), in the order of `ids`. */
+  locked: Uint8Array;
 }
 
 interface Entry extends PackedState {
@@ -28,7 +30,7 @@ function massiveCount(sim: Simulation): number {
 }
 
 /**
- * Packs the massive bodies (positions, velocities, masses, radii, ids), the next id, the clock, the
+ * Packs the massive bodies (positions, velocities, masses, radii, ids, position locks), the next id, the clock, the
  * unstepped remainder and the RNG state. No accelerations (recomputed on the first step, from the same
  * bodies in the same order, so bit-identical) and no debris.
  */
@@ -37,6 +39,7 @@ export function packState(sim: Simulation): PackedState {
   const massive = massiveCount(sim);
   const data = new Float64Array(massive * F64_PER_BODY);
   const ids = new Uint32Array(massive);
+  const locked = new Uint8Array(massive);
   for (let i = 0, k = 0; i < s.count; i++) {
     if (s.kind[i] !== Kind.Massive) continue;
     const o = k * F64_PER_BODY;
@@ -48,9 +51,10 @@ export function packState(sim: Simulation): PackedState {
     data[o + 5] = s.vz[i];
     data[o + 6] = s.mass[i];
     data[o + 7] = s.radius[i];
+    locked[k] = s.locked[i];
     ids[k++] = s.id[i];
   }
-  return { ...sim.clock(), nextId: s.nextFreeId, data, ids };
+  return { ...sim.clock(), nextId: s.nextFreeId, data, ids, locked };
 }
 
 /**
@@ -66,7 +70,7 @@ export function restoreState(sim: Simulation, e: PackedState): void {
     state.addWithId({
       x: e.data[o], y: e.data[o + 1], z: e.data[o + 2],
       vx: e.data[o + 3], vy: e.data[o + 4], vz: e.data[o + 5],
-      mass: e.data[o + 6], radius: e.data[o + 7],
+      mass: e.data[o + 6], radius: e.data[o + 7], locked: e.locked[k] === 1,
     }, e.ids[k]);
   }
   state.reserveIds(Math.max(e.nextId, sim.state.nextFreeId));
@@ -97,7 +101,7 @@ export class RewindBuffer {
 
   /** Bytes counted for an entry of `bodies` massive bodies. */
   static entryBytes(bodies: number): number {
-    return ENTRY_OVERHEAD + bodies * (F64_PER_BODY * 8 + 4);
+    return ENTRY_OVERHEAD + bodies * (F64_PER_BODY * 8 + 4 + 1);
   }
 
   /** Bytes held now. */

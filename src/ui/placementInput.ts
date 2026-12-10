@@ -57,6 +57,7 @@ export function attachPlacement(
     client.send({
       type: 'addBody', template: c.template, position: c.position, velocity: c.velocity,
       ...(c.refId === null ? {} : { relativeTo: c.refId }),
+      ...(store.getState().balance ? { balance: true } : {}),
     });
   };
 
@@ -122,7 +123,7 @@ export function attachPlacement(
   const unsubscribe = store.subscribe((state, prev) => {
     const s = state.placement;
     const p = prev.placement;
-    if (s === p) return;
+    if (s === p && state.balance === prev.balance) return;
     view.pointerGestures = s.mode === 'idle';
     // On the root: the crosshair, and the tree, inspector and labels let the pointer through (styles.css),
     // so the whole scene can be placed in.
@@ -157,11 +158,13 @@ export function attachPlacement(
       // A new aim: forget answers for an earlier one, and measure the drag against the circular orbit here.
       client.cancelPrediction();
       view.setPrediction(null);
-      circularRequest = client.predict(s.template, s.position, 'circular', relativeTo(s.refId));
+      circularRequest = client.predict(s.template, s.position, 'circular', relativeTo(s.refId), state.balance);
       return;
     }
     const v = aimVelocity(s);
-    if (v && (s.drag !== p.drag || s.frame !== p.frame)) client.predict(s.template, s.position, v, relativeTo(s.refId));
+    if (v && (s.drag !== p.drag || s.frame !== p.frame || state.balance !== prev.balance)) {
+      client.predict(s.template, s.position, v, relativeTo(s.refId), state.balance);
+    }
   });
 
   return {

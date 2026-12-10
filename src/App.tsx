@@ -90,6 +90,9 @@ const KEY_HANDLERS: Record<
   habitable: (s) => s.toggleOverlay('habitable'),
   orbits: (s) => s.cycleOrbits(),
   help: (s) => s.setHelp(!s.helpOpen),
+  balance: (s) => {
+    if (s.placement.mode !== 'idle') s.toggleBalance();
+  },
 };
 
 /**

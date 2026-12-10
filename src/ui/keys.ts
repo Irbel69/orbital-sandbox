@@ -1,7 +1,7 @@
 /** What a keyboard shortcut does. */
 export type KeyAction =
   | 'pause' | 'slower' | 'faster' | 'labels' | 'trails' | 'scale' | 'grid' | 'habitable' | 'orbits' | 'land' | 'cancel'
-  | 'delete' | 'hideUi' | 'screenshot' | 'help' | 'rewind';
+  | 'delete' | 'hideUi' | 'screenshot' | 'help' | 'rewind' | 'balance';
 
 /**
  * Discrete shortcuts. The camera's held keys (W/A/S/D, R/F, Q/E, arrows) are read by `CameraController`.
@@ -11,6 +11,8 @@ const ACTIONS: Readonly<Record<string, KeyAction>> = {
   // I: icons, i.e. the minimum-size markers of visual scale versus real scale.
   i: 'scale',
   g: 'grid', h: 'habitable', o: 'orbits',
+  // M: while placing a body, balance its momentum against the rest of the system (or not).
+  m: 'balance',
   // C: land on the selected body or take off again; while placing a body, commit a circular orbit instead.
   c: 'land',
   // Esc: cancel a placement, else deselect, else leave free or landed camera mode.

@@ -18,6 +18,8 @@ export interface BodyInit {
   kind?: Kind;
   /** Simulation time (s) when the body was created; used to expire debris. */
   born?: number;
+  /** Position lock: the body stays where it is (velocity 0) but still attracts the others. */
+  locked?: boolean;
 }
 
 const F64_FIELDS = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'ax', 'ay', 'az', 'mass', 'radius', 'born'] as const;
@@ -45,6 +47,11 @@ export class BodyState {
   radius!: Float64Array;
   born!: Float64Array;
   kind!: Uint8Array;
+  /**
+   * 1 for a body with a position lock: the integrator leaves its position alone and keeps its velocity at 0,
+   * while it still attracts the others. Momentum is then not conserved (the lock is an external force).
+   */
+  locked!: Uint8Array;
   /**
    * Stable id of the body at each index. Do not write it: only add, addWithId, removeAt and clone may change ids
    * or move bodies between slots, because the id → index map depends on it.
@@ -122,6 +129,12 @@ export class BodyState {
     this.radius[i] = b.radius;
     this.born[i] = b.born ?? 0;
     this.kind[i] = kind;
+    this.locked[i] = b.locked ? 1 : 0;
+    if (b.locked) {
+      this.vx[i] = 0;
+      this.vy[i] = 0;
+      this.vz[i] = 0;
+    }
     this.id[i] = id;
     this.index.set(id, i);
     this.nextId = Math.max(this.nextId, id + 1);
@@ -168,6 +181,20 @@ export class BodyState {
     this.invalidate();
   }
 
+  /**
+   * Sets or clears the position lock of body `id`; locking also zeroes its velocity. Throws RangeError
+   * for an unknown id.
+   */
+  setLocked(id: number, on: boolean): void {
+    const i = this.require(id);
+    this.locked[i] = on ? 1 : 0;
+    if (on) {
+      this.vx[i] = 0;
+      this.vy[i] = 0;
+      this.vz[i] = 0;
+    }
+  }
+
   /** Marks the cached accelerations stale. Call after writing positions, masses or kinds directly. */
   invalidate(): void {
     this.accValid = false;
@@ -184,6 +211,7 @@ export class BodyState {
     if (i !== last) {
       for (const f of F64_FIELDS) this[f][i] = this[f][last];
       this.kind[i] = this.kind[last];
+      this.locked[i] = this.locked[last];
       this.id[i] = this.id[last];
       this.index.set(this.id[i], i);
     }
@@ -201,6 +229,7 @@ export class BodyState {
     const c = new BodyState(this.count);
     for (const f of F64_FIELDS) c[f].set(this[f].subarray(0, this.count));
     c.kind.set(this.kind.subarray(0, this.count));
+    c.locked.set(this.locked.subarray(0, this.count));
     c.id.set(this.id.subarray(0, this.count));
     c.n = this.n;
     for (const [id, i] of this.index) c.index.set(id, i);
@@ -224,10 +253,13 @@ export class BodyState {
       this[f] = next;
     }
     const kind = new Uint8Array(capacity);
+    const locked = new Uint8Array(capacity);
     const id = new Uint32Array(capacity);
     if (this.kind) kind.set(this.kind.subarray(0, this.count));
+    if (this.locked) locked.set(this.locked.subarray(0, this.count));
     if (this.id) id.set(this.id.subarray(0, this.count));
     this.kind = kind;
+    this.locked = locked;
     this.id = id;
     this.capacity = capacity;
   }

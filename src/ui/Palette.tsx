@@ -2,13 +2,13 @@ import { useEffect, useState, type KeyboardEvent } from 'react';
 import { TEMPLATES } from '../scenarios/templates';
 import { simStore, useSim } from './store';
 
-const { toggleTemplate, setPlacementNotice, cancelPlacement } = simStore.getState();
+const { toggleTemplate, setPlacementNotice, cancelPlacement, toggleBalance } = simStore.getState();
 
 const HINTS = {
-  placing: 'click to place · drag to throw · C circular orbit · Esc cancel',
+  placing: 'click to place · drag to throw · C circular orbit · M balance momentum · Esc cancel',
   missed:
     "can't place here: the placement plane (through the focus, parallel to the ecliptic) is not under the pointer · point nearer the focus · Esc cancel",
-  aiming: 'drag to set the speed (100 px = circular orbit) · release to throw · C circular orbit · Esc cancel',
+  aiming: 'drag to set the speed (100 px = circular orbit) · release to throw · C circular orbit · M balance momentum · Esc cancel',
 } as const;
 /** A notice (placement cancelled for the user) stays this long (ms). */
 const NOTICE_MS = 5000;
@@ -22,6 +22,7 @@ export function Palette({ onCircular }: { onCircular: () => void }) {
   const mode = useSim((s) => (s.placement.mode === 'placing' && s.placement.missed ? 'missed' : s.placement.mode));
   const active = useSim((s) => (s.placement.mode === 'idle' ? null : s.placement.template));
   const notice = useSim((s) => s.placementNotice);
+  const balance = useSim((s) => s.balance);
   // The button that holds the toolbar's single tab stop: the active template, else the last one focused.
   const [rover, setRover] = useState(0);
   const activeIndex = TEMPLATES.findIndex((t) => t.id === active);
@@ -61,6 +62,12 @@ export function Palette({ onCircular }: { onCircular: () => void }) {
         // The keys' on-screen twins, for touch screens.
         <div className="placement-actions" role="group" aria-label="Placing">
           <button type="button" onClick={onCircular} title="Place it now on a circular orbit (C)">Circular orbit</button>
+          <button
+            type="button" onClick={toggleBalance} aria-pressed={balance}
+            title="Balance momentum: the rest of the system gets the opposite momentum, so nothing drifts (M; on by default for stars)"
+          >
+            Balance momentum: {balance ? 'on' : 'off'}
+          </button>
           <button type="button" onClick={cancelPlacement} title="Cancel (Esc)">Cancel</button>
         </div>
       )}

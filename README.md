@@ -69,6 +69,7 @@ The bindings follow the modern Universe Sandbox. Press **F1** or **?** in the ap
 | Space | Pause or resume |
 | , / . (or < / >) | Slower / faster |
 | 1–6 | Place a body: asteroid, moon, rocky planet, gas giant, red dwarf, Sun-like star. Then click to place, drag to throw, or C for a circular orbit |
+| M (while placing) | Balance momentum: the rest of the system takes the opposite momentum, so nothing drifts (on by default for stars) |
 | Delete or Backspace | Delete the selected body |
 | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y | Undo / redo an edit (add, delete, property change) or a rewind |
 | B | Rewind to the previous snapshot (one per second of play) and pause |

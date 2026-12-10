@@ -14,6 +14,8 @@ export interface BodyEdit {
   mass?: number;
   radius?: number;
   speed?: number;
+  /** Position lock: the body stays in place but still attracts the others. */
+  locked?: boolean;
 }
 
 interface InspectorProps {
@@ -207,6 +209,16 @@ function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: 
             <dl className="readouts">
               <Row label="Density">{formatDensity(data.density)}</Row>
             </dl>
+            <label
+              className="field-check"
+              title="Position lock: the body stays where it is (velocity 0) but still attracts the others. Momentum is then not conserved."
+            >
+              <input
+                type="checkbox" checked={data.locked} disabled={massless}
+                onChange={(e) => onEdit(id, { locked: e.target.checked })}
+              />
+              Position lock
+            </label>
           </section>
           <section aria-label="Orbit">
             <h3>Orbit{parent ? ` around ${parent.name}` : ''}</h3>

@@ -7,7 +7,7 @@ import type { ScaleMode, TrailFrame } from '../render/SceneView';
 import type { HierarchyEntry, InspectData } from '../sim/inspect';
 import type { BodyInfo } from '../sim/protocol';
 import type { RewindEntryInfo } from '../sim/rewind';
-import type { TemplateId } from '../scenarios/templates';
+import { templateById, type TemplateId } from '../scenarios/templates';
 import type { ScenarioId } from '../scenarios/types';
 import { nextWarp } from './format';
 import { IDLE, placementStep, type Commit, type Placement, type PlacementEvent } from './placement';
@@ -66,6 +66,12 @@ export interface SimState {
   error: string | null;
   /** Placing a new body (see placement.ts). */
   placement: Placement;
+  /**
+   * Balance momentum when the body being placed is added (the rest of the system takes the opposite
+   * momentum, so nothing drifts). Set to the template's star flag when a placement starts; M toggles it.
+   */
+  balance: boolean;
+  toggleBalance(): void;
   /** Why a placement ended without the user asking (e.g. its reference body was deleted); null if none. */
   placementNotice: string | null;
 
@@ -179,6 +185,8 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     error: null,
     placement: IDLE,
     placementNotice: null,
+    balance: false,
+    toggleBalance: () => set((s) => ({ balance: !s.balance })),
     toast: null,
     rewind: [],
     scenario: null,
@@ -263,6 +271,7 @@ export function createSimStore(opts: StoreOptions = {}): StoreApi<SimState> {
     placementEvent: (ev) => {
       const { state, commit, notice } = placementStep(get().placement, ev);
       if (state !== get().placement) set({ placement: state });
+      if (ev.type === 'start') set({ balance: templateById(ev.template)?.star === true });
       if (notice !== undefined) set({ placementNotice: notice });
       else if (ev.type === 'start' && get().placementNotice !== null) set({ placementNotice: null });
       return commit;

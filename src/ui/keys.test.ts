@@ -17,6 +17,7 @@ describe('keyAction', () => {
     for (const k of ['g', 'G']) expect(key(k)).toBe('grid');
     for (const k of ['h', 'H']) expect(key(k)).toBe('habitable');
     for (const k of ['o', 'O']) expect(key(k)).toBe('orbits');
+    for (const k of ['m', 'M']) expect(key(k)).toBe('balance');
     // R is the camera's up key now (CameraController), not a shortcut.
     expect(key('r')).toBeNull();
     for (const k of ['c', 'C']) expect(key(k)).toBe('land');

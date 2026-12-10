@@ -27,6 +27,16 @@ describe('resolveCollisions', () => {
     expect(ev.impactEnergy / (0.5 * reduced * 1e8)).toBeCloseTo(1, 12);
   });
 
+  it('keeps a survivor with a position lock where it is, at rest', () => {
+    const s = new BodyState();
+    s.add(body({ x: 5, mass: 6e24, radius: 6.4e6, locked: true }));
+    s.add(body({ x: 7e6, vx: -1e4, mass: 7e22, radius: 1.7e6 }));
+    resolveCollisions(s, 1);
+    expect(s.count).toBe(1);
+    expect([s.x[0], s.vx[0], s.locked[0]]).toEqual([5, 0, 1]);
+    expect(s.mass[0]).toBe(6e24 + 7e22);
+  });
+
   it('places each event at the impact site: the final survivor’s surface along the impact normal', () => {
     const s = new BodyState();
     s.add(body({ mass: 6e24, radius: 6.4e6 }));

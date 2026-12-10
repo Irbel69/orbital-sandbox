@@ -1,5 +1,6 @@
 import { G } from '../physics/constants';
 import { predictTrajectory } from '../physics/predict';
+import { balanceMomentum } from '../physics/momentum';
 import { Simulation } from '../physics/simulation';
 import { Kind, type BodyInit, type BodyState } from '../physics/state';
 import { loadScenario } from '../scenarios';
@@ -74,6 +75,7 @@ interface StartBody extends BodyInit {
   style?: string;
   star?: boolean;
   point?: boolean;
+  locked?: boolean;
 }
 
 /** A checked addBody/predict request. */
@@ -205,7 +207,9 @@ function start(base: Scenario, bodies: StartBody[], time: number, view: SceneVie
   names = bodies.map((b) => b.name);
   const added: BodyInfo[] = bodies.map((b) => {
     const info: BodyInfo = {
-      id: sim.state.add({ x: b.x, y: b.y, z: b.z, vx: b.vx, vy: b.vy, vz: b.vz, mass: b.mass, radius: b.radius }),
+      id: sim.state.add({
+        x: b.x, y: b.y, z: b.z, vx: b.vx, vy: b.vy, vz: b.vz, mass: b.mass, radius: b.radius, locked: b.locked,
+      }),
       name: b.name,
       color: b.color,
       radius: b.radius,
@@ -250,7 +254,7 @@ function handle(msg: ToWorker): void {
       // The UI validates first; this guards the worker against a document that skipped it.
       const doc = validateDoc(msg.doc);
       const bodies: StartBody[] = doc.bodies.map((b) => ({
-        name: b.name, color: b.color, style: b.style, star: b.star, point: b.point,
+        name: b.name, color: b.color, style: b.style, star: b.star, point: b.point, locked: b.locked,
         x: b.p[0], y: b.p[1], z: b.p[2], vx: b.v[0], vy: b.v[1], vz: b.v[2], mass: b.mass, radius: b.radius,
       }));
       start(loadScenario(doc.scenario), bodies, doc.time, doc.view ?? {});
@@ -308,6 +312,7 @@ function handle(msg: ToWorker): void {
       // so a mass applied before an invalid radius or speed throws does not matter.
       if (msg.mass !== undefined) s.setMass(msg.id, msg.mass);
       if (msg.radius !== undefined) s.setRadius(msg.id, msg.radius);
+      if (msg.locked !== undefined) s.setLocked(msg.id, msg.locked);
       // One parents computation per edit, after the mass change: the speed is relative to the same parent
       // that the hierarchy and inspect messages posted next will show (a velocity does not change parents).
       const parents = publisher.refresh(s);
@@ -354,8 +359,9 @@ function handle(msg: ToWorker): void {
       req = toAbsolute(req, ref);
       const { template: t, position: p } = req;
       const center = dominantBodyAt(s, publisher.parents, p[0], p[1], p[2]);
-      const v = resolveVelocity(s, req, center);
+      let v = resolveVelocity(s, req, center);
       undo.record(runner.sim);
+      if (msg.balance === true) v = balanceMomentum(s, t.mass, v);
       const id = s.add({
         x: p[0], y: p[1], z: p[2], vx: v[0], vy: v[1], vz: v[2], mass: t.mass, radius: t.radius, kind: Kind.Massive,
       });
@@ -404,9 +410,12 @@ function handle(msg: ToWorker): void {
         emptyPrediction(msg.requestId, minus(v, ref.v), minus(centerVelocity, ref.v), true);
         break;
       }
+      // With balance, on a copy that takes the opposite momentum, as addBody will.
+      const base = msg.balance === true ? s.clone() : s;
+      const vb = msg.balance === true ? balanceMomentum(base, t.mass, v) : v;
       const { points, impactId } = predictTrajectory(
-        s,
-        { x: p[0], y: p[1], z: p[2], vx: v[0], vy: v[1], vz: v[2], mass: t.mass, radius: t.radius },
+        base,
+        { x: p[0], y: p[1], z: p[2], vx: vb[0], vy: vb[1], vz: vb[2], mass: t.mass, radius: t.radius },
         { dt: settings.dt, steps: settings.steps, sampleEvery: settings.sampleEvery, softening: sim.softening },
       );
       // Relative to the reference body's state now (a no-op without one).

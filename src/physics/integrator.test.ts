@@ -92,3 +92,38 @@ describe('integrators', () => {
     expect(Math.hypot(s.vx[0] - v0[0], s.vy[0] - v0[1])).toBeGreaterThan(1e3);
   });
 });
+
+describe('position lock', () => {
+  it('keeps a locked body in place at rest while it still attracts the others', () => {
+    const s = new BodyState();
+    const sun = s.add({ x: 0, y: 0, z: 0, vx: 5, vy: 0, vz: 0, mass: M_SUN, radius: 7e8, locked: true });
+    const vc = Math.sqrt((G * M_SUN) / AU);
+    s.add({ x: AU, y: 0, z: 0, vx: 0, vy: vc, vz: 0, mass: M_EARTH, radius: 6.4e6 });
+    expect(s.vx[0]).toBe(0); // locking zeroes the velocity
+    const T = 2 * Math.PI * Math.sqrt(AU ** 3 / (G * M_SUN));
+    const dt = T / 400;
+    for (let k = 0; k < 200; k++) yoshida4(s, dt);
+    expect([s.x[0], s.y[0], s.z[0], s.vx[0], s.vy[0], s.vz[0]]).toEqual([0, 0, 0, 0, 0, 0]);
+    // Half an orbit around the fixed Sun: on the far side, still at 1 AU (the Sun did pull it round). The
+    // radius is off by 6.3e-8 (measured: Yoshida-4 at T/400), hence 6 digits.
+    expect(s.x[1] / AU).toBeCloseTo(-1, 6);
+    expect(Math.hypot(s.x[1], s.y[1]) / AU).toBeCloseTo(1, 6);
+    // Momentum is not conserved: the lock absorbs the Earth's change of momentum.
+    expect(Math.abs(linearMomentum(s)[1] + M_EARTH * vc)).toBeLessThan(1e-6 * M_EARTH * vc);
+    expect(s.indexOf(sun)).toBe(0);
+  });
+
+  it('setLocked zeroes the velocity, and the flag survives clone and removal of another body', () => {
+    const s = new BodyState(1);
+    const a = s.add({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 1, radius: 1 });
+    const b = s.add({ x: 1, y: 0, z: 0, vx: 3, vy: 4, vz: 0, mass: 1, radius: 1 });
+    s.setLocked(b, true);
+    expect([s.vx[1], s.vy[1]]).toEqual([0, 0]);
+    s.removeById(a); // b moves into slot 0
+    expect(s.locked[s.indexOf(b)]).toBe(1);
+    expect(s.clone().locked[0]).toBe(1);
+    s.setLocked(b, false);
+    expect(s.locked[0]).toBe(0);
+    expect(() => s.setLocked(99, true)).toThrow(RangeError);
+  });
+});

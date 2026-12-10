@@ -11,6 +11,8 @@ export interface SceneBody {
   style?: string;
   star?: boolean;
   point?: boolean;
+  /** Position lock (Inspector): the body stays in place. */
+  locked?: boolean;
   kind: 'massive';
   /** kg */
   mass: number;
@@ -74,6 +76,7 @@ export function docFromState(
     if (info.style !== undefined) b.style = info.style;
     if (info.star) b.star = true;
     if (info.point) b.point = true;
+    if (state.locked[i]) b.locked = true;
     bodies.push(b);
   }
   const doc: SceneDoc = { v: 1, scenario, time: z(time), bodies };
@@ -148,6 +151,8 @@ function body(raw: unknown, k: number): SceneBody {
   if (star !== undefined) b.star = star;
   const point = optionalBoolean(raw, 'point', f);
   if (point !== undefined) b.point = point;
+  const locked = optionalBoolean(raw, 'locked', f);
+  if (locked) b.locked = true;
   return b;
 }
 
