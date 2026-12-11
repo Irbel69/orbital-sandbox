@@ -26,6 +26,8 @@ export interface BodyStyle {
   look?: 'black-hole' | 'artificial';
   /** An 'artificial' body's 3D model, drawn instead of the faceted body once it is large enough on screen. */
   model?: SpacecraftModelId;
+  /** A gas or ice giant: no solid surface, so an impact leaves no molten spot (`heatSpots.ts`). */
+  gaseous?: boolean;
 }
 
 /** No texture: the pole and spin only matter for a map, so any will do. */
@@ -63,21 +65,25 @@ export const BODY_STYLES: Record<string, BodyStyle> = {
     atmosphere: { color: '#ffb38a', strength: 0.25 },
   },
   Jupiter: {
+    gaseous: true,
     map: '2k_jupiter.jpg', pole: { raDeg: 268.0572, decDeg: 64.4958 }, primeMeridianDeg: 284.95,
     rotationPeriodHours: 9.925,
     atmosphere: { color: '#f3dcb8', strength: 0.35 },
   },
   Saturn: {
+    gaseous: true,
     map: '2k_saturn.jpg', pole: { raDeg: 40.589, decDeg: 83.537 }, primeMeridianDeg: 38.9, rotationPeriodHours: 10.656,
     atmosphere: { color: '#f5e3b5', strength: 0.3 },
     ring: { inner: 1.24, outer: 2.27, texture: '2k_saturn_ring_alpha.png' },
   },
   Uranus: {
+    gaseous: true,
     map: '2k_uranus.jpg', pole: { raDeg: 257.311, decDeg: -15.175 }, primeMeridianDeg: 203.81,
     rotationPeriodHours: -17.24,
     atmosphere: { color: '#a9e8f0', strength: 0.4 },
   },
   Neptune: {
+    gaseous: true,
     map: '2k_neptune.jpg', pole: { raDeg: 299.334, decDeg: 42.95 }, primeMeridianDeg: 249.996,
     rotationPeriodHours: 15.9663,
     atmosphere: { color: '#7d9cff', strength: 0.45 },
@@ -86,8 +92,8 @@ export const BODY_STYLES: Record<string, BodyStyle> = {
   Titan: { ...UNTEXTURED, atmosphere: { color: '#f0a848', strength: 0.8 } },
   SuperEarth: { ...UNTEXTURED, atmosphere: { color: '#a9c4ea', strength: 0.35 } },
   OceanWorld: { ...UNTEXTURED, atmosphere: { color: '#7fb5ff', strength: 0.75 } },
-  HotJupiter: { ...UNTEXTURED, atmosphere: { color: '#7f9cff', strength: 0.55 } },
-  IceGiant: { ...UNTEXTURED, atmosphere: { color: '#a9e8f0', strength: 0.45 } },
+  HotJupiter: { ...UNTEXTURED, gaseous: true, atmosphere: { color: '#7f9cff', strength: 0.55 } },
+  IceGiant: { ...UNTEXTURED, gaseous: true, atmosphere: { color: '#a9e8f0', strength: 0.45 } },
   BlackHole: { ...UNTEXTURED, look: 'black-hole' },
   // A spacecraft without a model (scene documents saved before the models existed).
   Spacecraft: { ...UNTEXTURED, look: 'artificial' },

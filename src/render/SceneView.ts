@@ -24,6 +24,7 @@ import {
   MergeClock, SINK_FLASH_ALPHA, SINK_FLASH_SIZE, ghostEndRadius, ghostRadius, mergeOffset, mergeProgress, sinkDurationMs,
   sinkEntrySlope, sinkStart, tweenRadius,
 } from './mergeAnimation';
+import { heatRadius, toBodyFixed } from './heatSpots';
 import { Overlays, type OrbitsMode } from './overlayObjects';
 import { hoverRing, pickBody, type PickCandidate } from './picking';
 import { skyRotation } from './sky';
@@ -253,6 +254,10 @@ export class SceneView {
   private readonly radiusTweens = new Map<number, RadiusTween>();
   private readonly mergeClock = new MergeClock();
   private readonly ghostOffset: Vec3 = [0, 0, 0];
+  /** Heat spots cool on simulated time and the merge clock: their values at the last frame. */
+  private heatSimTime = Number.NaN;
+  private heatClockMs = 0;
+  private readonly heatDir: Vec3 = [0, 0, 0];
   /** The path of a body being placed (cyan). */
   private readonly prediction: DashedPath;
   /** The selected body's predicted path (O on, yellow). */
@@ -491,6 +496,7 @@ export class SceneView {
       // the frame without the absorbed body; survivorId is the final survivor of a chain.
       if (ev.absorbedId === this.focusId) this.focusOn(ev.survivorId, true);
       this.startMerge(ev);
+      this.addHeatSpot(ev);
       const material = new THREE.SpriteMaterial({
         map: this.glowTexture, color: FLASH_COLOR, blending: THREE.AdditiveBlending,
         depthWrite: false, transparent: true,
@@ -744,6 +750,10 @@ export class SceneView {
     // From here on, the camera and the placement read this frame's positions.
     this.lastFrame = frame;
     const mergeNow = this.mergeClock.advance(now, frame.time);
+    const heatWallMs = mergeNow - this.heatClockMs;
+    const heatSimS = Number.isNaN(this.heatSimTime) ? 0 : Math.max(0, frame.time - this.heatSimTime);
+    this.heatClockMs = mergeNow;
+    this.heatSimTime = frame.time;
 
     for (const [id, since] of this.pendingSince) {
       if (index.has(id) || now - since > PENDING_MS) this.pendingSince.delete(id);
@@ -767,10 +777,12 @@ export class SceneView {
 
     const fovY = THREE.MathUtils.degToRad(this.camera.fov);
     const heightPx = this.canvas.clientHeight || 1;
-    for (const [id, { group }] of this.visuals) {
+    for (const [id, visual] of this.visuals) {
+      const { group } = visual;
       const i = index.get(id);
       if (i === undefined) {
         group.visible = false;
+        visual.heat?.clear(); // gone (absorbed, deleted): its molten spots go with it
         continue;
       }
       // float64 subtraction on the CPU: only the small relative offset reaches the GPU.
@@ -796,6 +808,7 @@ export class SceneView {
       bodyView.sunDirWorld.subVectors(this.light.position, group.position);
       sunDir.copy(bodyView.sunDirWorld).transformDirection(this.camera.matrixWorldInverse);
       bodyView.radiusPx = group.scale.x / worldPerPixel(group.position.distanceTo(this.camera.position), fovY, heightPx);
+      visual.heat?.advance(heatSimS, heatWallMs);
       visual.update(frame.time, sunDir, bodyView);
     }
     const width = this.canvas.clientWidth || 1;
@@ -1174,8 +1187,30 @@ export class SceneView {
     }
   }
 
+  /**
+   * A molten spot on the survivor (`heatSpots.ts`) where the absorbed body goes in: along the sink-in ghost's
+   * start offset (where the eye sees it enter), else the impact normal, turned into the survivor's body-fixed
+   * frame at the displayed time so it spins with the surface. It fades in over the sink-in.
+   */
+  private addHeatSpot(ev: CollisionInfo): void {
+    const survivor = this.visuals.get(ev.survivorId);
+    const heat = survivor?.heat;
+    const f = this.lastFrame;
+    const si = this.index.get(ev.survivorId);
+    if (!survivor || !heat || !f || si === undefined) return;
+    const ai = this.index.get(ev.absorbedId);
+    const ra = ai !== undefined ? f.radii[ai] : (this.infos.get(ev.absorbedId)?.radius ?? 0);
+    const rs = f.radii[si];
+    const ghost = this.mergeGhosts.get(ev.absorbedId);
+    const dir = ghost && ghost.survivorId === ev.survivorId ? ghost.offset : [ev.nx, ev.ny, ev.nz];
+    const { pole, primeMeridian } = survivor.axes(f.time);
+    toBodyFixed(dir, pole, primeMeridian, this.heatDir);
+    heat.add(this.heatDir, heatRadius(ra, rs), ev.energy, this.radiusTweens.get(ev.survivorId)?.duration);
+  }
+
   /** Ends every sink-in at once (load, undo, rewind): the ghosts hide until their body is in a frame again. */
   private clearMerges(): void {
+    for (const visual of this.visuals.values()) visual.heat?.clear();
     for (const id of this.mergeGhosts.keys()) {
       const visual = this.visuals.get(id);
       if (visual && !this.index.has(id)) visual.group.visible = false;
