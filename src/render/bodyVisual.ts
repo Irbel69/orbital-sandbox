@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { BodyInfo } from '../sim/protocol';
 import { styleOfBody, type BodyStyle } from './bodyStyles';
+import { HEAT_RAMP_GLSL, HEAT_SPOTS_MAX, HeatSpotSet } from './heatSpots';
 import { bodyAxes, spinAngle } from './orientation';
 import { ringRadialUvs } from './rings';
 import {
@@ -54,6 +55,11 @@ export interface BodyVisual {
   update(timeS: number, sunDirView: THREE.Vector3, view: BodyView): void;
   /** The body's rotating frame at `timeS`: unit pole and prime-meridian directions (world frame). */
   axes(timeS: number): { pole: Vec3; primeMeridian: Vec3 };
+  /**
+   * Molten impact sites on the surface (`heatSpots.ts`), in the body-fixed frame: the scene adds them on a
+   * merge and advances them each frame. Null for stars, black holes and spacecraft.
+   */
+  readonly heat: HeatSpotSet | null;
   dispose(): void;
 }
 
@@ -72,6 +78,8 @@ const _p = new THREE.Vector3();
 const _m = new THREE.Vector3();
 const _e = new THREE.Vector3();
 const _basis = new THREE.Matrix4();
+const _q = new THREE.Quaternion();
+const _rot = new THREE.Matrix4();
 
 function orient(style: BodyStyle, timeS: number, periodHours: number, target: THREE.Quaternion): void {
   const { pole, primeMeridian } = bodyAxes(
@@ -80,16 +88,104 @@ function orient(style: BodyStyle, timeS: number, periodHours: number, target: TH
   bodyQuaternion(pole, primeMeridian, target);
 }
 
-/** Multiplies the emissive (night-lights) term by how far the surface is on the night side. */
-function maskEmissiveByDaylight(material: THREE.MeshStandardMaterial, sunDirView: { value: THREE.Vector3 }): void {
+/*
+ * Molten impact sites (`heatSpots.ts`): up to HEAT_SPOTS_MAX spots in the body-fixed frame (the sphere's
+ * local frame, so they turn with the body). `heatAt(dir)` is the local heat 0..1 at body-fixed unit direction
+ * `dir`: the spot's heat, falling to 0 at its edge, with an edge broken by value noise and a crust of darker
+ * plates between glowing cracks that grows as the spot cools. Emission is added after lighting, so the night
+ * side glows too. `.y` is the footprint: the ground there turns dark basalt and the clouds burn off.
+ */
+const HEAT_PARS = /* glsl */ `
+uniform vec4 uHeatDir[${HEAT_SPOTS_MAX}];
+uniform vec4 uHeatParam[${HEAT_SPOTS_MAX}];
+varying vec3 vHeatPos;
+${HEAT_RAMP_GLSL}
+float heatHash(vec3 p) {
+  p = fract(p * 0.3183099 + 0.1);
+  p *= 17.0;
+  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+float heatNoise(vec3 x) {
+  vec3 i = floor(x);
+  vec3 f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(heatHash(i), heatHash(i + vec3(1, 0, 0)), f.x),
+                 mix(heatHash(i + vec3(0, 1, 0)), heatHash(i + vec3(1, 1, 0)), f.x), f.y),
+             mix(mix(heatHash(i + vec3(0, 0, 1)), heatHash(i + vec3(1, 0, 1)), f.x),
+                 mix(heatHash(i + vec3(0, 1, 1)), heatHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+}
+vec2 heatAt(vec3 dir) {
+  vec2 best = vec2(0.0);
+  for (int k = 0; k < ${HEAT_SPOTS_MAX}; k++) {
+    float heat = uHeatParam[k].x;
+    vec4 s = uHeatDir[k];
+    if (heat <= 0.0 || s.w > 1.0) continue;
+    float radius = acos(s.w);
+    float angle = acos(clamp(dot(dir, s.xyz), -1.0, 1.0));
+    // The noise pushes the edge out by at most 30%: skip what lies beyond.
+    if (angle > radius * 1.3) continue;
+    // Noise scaled to the spot, so a small and a large spot look alike.
+    vec3 p = dir * (3.0 / radius) + uHeatParam[k].y;
+    float n = 0.5 * heatNoise(p) + 0.3 * heatNoise(p * 2.1) + 0.2 * heatNoise(p * 4.3);
+    float edge = angle / radius + (n - 0.5) * 0.6;
+    float profile = 1.0 - smoothstep(0.0, 1.0, edge);
+    float local = heat * profile * sqrt(profile);
+    // The molten area's footprint: it stays dark (and cloudless) until the heat is nearly gone.
+    float cover = profile * min(1.0, heat * 5.0);
+    // Crust: as a place cools, dark plates close over it and only a network of cracks (ridges of the noise)
+    // still glows; the hottest middle stays one molten pool.
+    vec3 q = p * 3.4 + 7.0;
+    float ridge = 1.0 - abs(2.0 * (0.65 * heatNoise(q) + 0.35 * heatNoise(q * 2.3)) - 1.0);
+    float molten = smoothstep(0.25, 0.85, local);
+    float th = 1.0 - mix(0.14, 1.0, molten);
+    float glow = smoothstep(th - 0.06, th + 0.04, ridge);
+    local *= mix(0.22, 1.0, glow) * (0.85 + 0.3 * heatNoise(p * 9.0));
+    best = max(best, vec2(local, cover));
+  }
+  return best;
+}
+`;
+
+const HEAT_VERTEX = /* glsl */ `#include <begin_vertex>
+vHeatPos = position;`;
+
+/**
+ * The planet surface material's shader edits: heat spots (emission after lighting, a darker, glassy base
+ * under them) and, with night lights, the emissive map hidden on the day side.
+ */
+function patchSurface(
+  material: THREE.MeshStandardMaterial, sunDirView: { value: THREE.Vector3 }, heat: HeatSpotSet, nightLights: boolean,
+): void {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDirView = sunDirView;
-    shader.fragmentShader = `uniform vec3 uSunDirView;\n${shader.fragmentShader}`.replace(
-      '#include <emissivemap_fragment>',
-      `#include <emissivemap_fragment>
-      totalEmissiveRadiance *= smoothstep(0.15, -0.15, dot(normal, uSunDirView));`,
-    );
+    shader.uniforms.uHeatDir = { value: heat.dirs };
+    shader.uniforms.uHeatParam = { value: heat.params };
+    shader.vertexShader = `varying vec3 vHeatPos;\n${shader.vertexShader}`.replace('#include <begin_vertex>', HEAT_VERTEX);
+    shader.fragmentShader = `uniform vec3 uSunDirView;\n${HEAT_PARS}\n${shader.fragmentShader}`
+      .replace('#include <map_fragment>', `#include <map_fragment>
+      vec2 heatLocal = heatAt(normalize(vHeatPos));
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.045, 0.04, 0.038), 0.92 * smoothstep(0.0, 0.35, heatLocal.y));`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      ${nightLights ? 'totalEmissiveRadiance *= smoothstep(0.15, -0.15, dot(normal, uSunDirView));' : ''}
+      totalEmissiveRadiance += heatRamp(heatLocal.x);`);
   };
+  // One closure source for both variants: the key keeps their programs apart.
+  material.customProgramCacheKey = () => (nightLights ? 'surface-heat-night' : 'surface-heat');
+}
+
+/** The cloud layer burns off over a hot spot. `uCloudToBody` turns the cloud's local frame into the body's. */
+function patchClouds(material: THREE.MeshStandardMaterial, heat: HeatSpotSet, cloudToBody: { value: THREE.Matrix3 }): void {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uHeatDir = { value: heat.dirs };
+    shader.uniforms.uHeatParam = { value: heat.params };
+    shader.uniforms.uCloudToBody = cloudToBody;
+    shader.vertexShader = `uniform mat3 uCloudToBody;\nvarying vec3 vHeatPos;\n${shader.vertexShader}`
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+      vHeatPos = uCloudToBody * position;`);
+    shader.fragmentShader = `${HEAT_PARS}\n${shader.fragmentShader}`.replace('#include <alphamap_fragment>', `#include <alphamap_fragment>
+      diffuseColor.a *= 1.0 - smoothstep(0.05, 0.4, heatAt(normalize(vHeatPos)).y);`);
+  };
+  material.customProgramCacheKey = () => 'clouds-heat';
 }
 
 /*
@@ -179,6 +275,7 @@ export function createBodyVisual(info: BodyInfo, ctx: BodyVisualContext): BodyVi
   let material: THREE.MeshBasicMaterial | THREE.MeshStandardMaterial;
   let geometry: THREE.BufferGeometry = ctx.sphere;
   const sunDirView = { value: new THREE.Vector3(0, 0, 1) };
+  let heat: HeatSpotSet | null = null;
   if (style.look === 'black-hole') {
     // Emits nothing, reflects nothing: only the ring (below) shows where it is.
     material = new THREE.MeshBasicMaterial({ color: BLACK_HOLE_COLOR });
@@ -207,11 +304,12 @@ export function createBodyVisual(info: BodyInfo, ctx: BodyVisualContext): BodyVi
         m.needsUpdate = true;
       });
     }
+    heat = new HeatSpotSet();
+    patchSurface(m, sunDirView, heat, Boolean(style.nightMap));
     if (style.nightMap) {
       // Off until the map arrives: an emissive colour without a map would light the whole night side.
       m.emissive.set('#ffcc88');
       m.emissiveIntensity = 0;
-      maskEmissiveByDaylight(m, sunDirView);
       whenLoaded(style.nightMap, (t) => {
         m.emissiveMap = t;
         m.emissiveIntensity = 0.9;
@@ -257,6 +355,7 @@ export function createBodyVisual(info: BodyInfo, ctx: BodyVisualContext): BodyVi
 
   // --- clouds --------------------------------------------------------------------------------------------
   let clouds: THREE.Mesh | null = null;
+  const cloudToBody = { value: new THREE.Matrix3() };
   if (style.clouds) {
     const m = new THREE.MeshStandardMaterial({
       color: 0xffffff, transparent: true, depthWrite: false, roughness: 1, metalness: 0, opacity: 0,
@@ -266,6 +365,7 @@ export function createBodyVisual(info: BodyInfo, ctx: BodyVisualContext): BodyVi
       m.opacity = 1;
       m.needsUpdate = true;
     }, false);
+    if (heat) patchClouds(m, heat, cloudToBody);
     disposables.push(m);
     clouds = new THREE.Mesh(ctx.sphere, m);
     clouds.scale.setScalar(CLOUD_RADIUS);
@@ -339,9 +439,17 @@ export function createBodyVisual(info: BodyInfo, ctx: BodyVisualContext): BodyVi
         lastTime = timeS;
       }
       orient(style, timeS, style.rotationPeriodHours, body.quaternion);
-      if (clouds) orient(style, timeS, style.rotationPeriodHours / CLOUD_SPIN_FACTOR, clouds.quaternion);
+      if (clouds) {
+        orient(style, timeS, style.rotationPeriodHours / CLOUD_SPIN_FACTOR, clouds.quaternion);
+        if (heat && heat.active > 0) {
+          // Cloud local → world → body local: q_body⁻¹ q_cloud.
+          _q.copy(body.quaternion).invert().multiply(clouds.quaternion);
+          cloudToBody.value.setFromMatrix4(_rot.makeRotationFromQuaternion(_q));
+        }
+      }
       sunDirView.value.copy(sunDir);
     },
+    heat,
     axes(timeS) {
       return bodyAxes(style.pole.raDeg, style.pole.decDeg, spinAngle(timeS, style.rotationPeriodHours, style.primeMeridianDeg));
     },
