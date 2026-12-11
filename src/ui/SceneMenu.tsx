@@ -49,7 +49,7 @@ function readSlots(slots: SaveSlots | null): SlotInfo[] {
   }
 }
 
-function SceneMenuBody({ actions, close }: { actions: SceneActions; close: () => void }) {
+export function SceneMenuBody({ actions, close }: { actions: SceneActions; close: () => void }) {
   const [slots] = useState(openSlots);
   const [list, setList] = useState<SlotInfo[]>(() => readSlots(slots));
   // A save or delete in another tab of this site: show the new list (the event never fires in the writing tab).

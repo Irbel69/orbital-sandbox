@@ -25,7 +25,7 @@ function onSliderKey(e: KeyboardEvent<HTMLInputElement>) {
  * The rewind scrubber over the worker's snapshots: dragging (or arrow keys) only picks one and shows its
  * date; releasing sends `onRewind` with the entry's id. At rest it sits at the newest snapshot.
  */
-function RewindScrubber({ onRewind, onPreview }: {
+export function RewindScrubber({ onRewind, onPreview }: {
   onRewind: (index: number) => void;
   /** The picked entry's time while dragging (shown in place of the date, so nothing moves), else null. */
   onPreview: (time: number | null) => void;
@@ -89,6 +89,31 @@ function RewindScrubber({ onRewind, onPreview }: {
   );
 }
 
+/** The log warp slider on its decade ruler. */
+export function WarpTrack() {
+  const warp = useSim((s) => s.warp);
+  const paused = useSim((s) => s.paused);
+  const warpText = formatWarp(warp);
+  return (
+    <span className="timebar-track">
+      <span className="timebar-ticks" aria-hidden="true">
+        {DECADES.map((d) => (
+          <i
+            key={d} className={d % 5 === 0 ? 'is-major' : undefined}
+            style={{ left: `${(100 * (d - SLIDER_MIN)) / (SLIDER_MAX - SLIDER_MIN)}%` }}
+          />
+        ))}
+      </span>
+      <input
+        type="range" className="timebar-slider" min={SLIDER_MIN} max={SLIDER_MAX} step={0.001}
+        value={warpToSlider(warp)} onChange={(e) => setWarp(sliderToWarp(Number(e.target.value)))}
+        onKeyDown={onSliderKey} aria-label="Time warp" aria-valuetext={`${warpText}${paused ? ', paused' : ''}`}
+        title="Time warp: simulated time per real second"
+      />
+    </span>
+  );
+}
+
 /** Play/pause, the log warp slider with rung stepping, the warp and achieved readout, rewind, the date and focus. */
 export function TimeBar({ onRewind }: { onRewind: (index: number) => void }) {
   const warp = useSim((s) => s.warp);
@@ -109,22 +134,7 @@ export function TimeBar({ onRewind }: { onRewind: (index: number) => void }) {
           {paused ? <PlayIcon /> : <PauseIcon />}
         </button>
         <button type="button" onClick={() => stepWarp(-1)} aria-label="Slower" title="Slower (<)"><SlowerIcon /></button>
-        <span className="timebar-track">
-          <span className="timebar-ticks" aria-hidden="true">
-            {DECADES.map((d) => (
-              <i
-                key={d} className={d % 5 === 0 ? 'is-major' : undefined}
-                style={{ left: `${(100 * (d - SLIDER_MIN)) / (SLIDER_MAX - SLIDER_MIN)}%` }}
-              />
-            ))}
-          </span>
-          <input
-            type="range" className="timebar-slider" min={SLIDER_MIN} max={SLIDER_MAX} step={0.001}
-            value={warpToSlider(warp)} onChange={(e) => setWarp(sliderToWarp(Number(e.target.value)))}
-            onKeyDown={onSliderKey} aria-label="Time warp" aria-valuetext={`${warpText}${paused ? ', paused' : ''}`}
-            title="Time warp: simulated time per real second"
-          />
-        </span>
+        <WarpTrack />
         <button type="button" onClick={() => stepWarp(1)} aria-label="Faster" title="Faster (>)"><FasterIcon /></button>
       </div>
       <span className={`timebar-warp${paused ? ' is-paused' : ''}`}>

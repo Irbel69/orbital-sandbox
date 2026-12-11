@@ -22,6 +22,8 @@ import { attachPlacement, type PlacementInput } from './ui/placementInput';
 import { simStore, useSim, type Display, type SimState } from './ui/store';
 import { TimeBar } from './ui/TimeBar';
 import { Toast } from './ui/Toast';
+import { editToast, isTouchOnly, usePhoneLayout } from './ui/layout';
+import { PhoneHud } from './ui/PhoneHud';
 
 const HUD_REFRESH_MS = 250;
 /** How long a just-added, selected body may be missing from the frames before the selection is dropped. */
@@ -114,6 +116,7 @@ export function App() {
   const storeError = useSim((s) => s.error);
   const linkError = useSim((s) => s.linkError);
   const uiHidden = useSim((s) => s.uiHidden);
+  const phone = usePhoneLayout();
   const error = webgl ? storeError : NO_WEBGL;
 
   useEffect(() => {
@@ -229,7 +232,7 @@ export function App() {
       store.getState().bodyRemoved(id);
       placement.onBodyRemoved(id);
       // Only the user deletes bodies (removeBody).
-      store.getState().showToast(`Deleted ${name} · Ctrl+Z to undo`);
+      store.getState().showToast(editToast('delete', isTouchOnly(), name));
     };
     client.onRestored = (action, bodies) => {
       if (disposed) return;
@@ -245,11 +248,7 @@ export function App() {
       for (const id of s.bodies.keys()) if (!now.has(id) && frameHas(client.latest, id)) placement.onBodyRemoved(id);
       view.syncBodies(bodies);
       s.restored(bodies);
-      s.showToast(
-        action === 'undo' ? 'Undone · Ctrl+Shift+Z to redo'
-          : action === 'redo' ? 'Redone · Ctrl+Z to undo'
-            : 'Rewound · Ctrl+Z to undo',
-      );
+      s.showToast(editToast(action, isTouchOnly()));
     };
     client.onRewindList = (entries) => {
       if (!disposed) store.getState().setRewind(entries);
@@ -482,22 +481,31 @@ export function App() {
     <>
       {/* tabIndex -1: focus can be moved here (inspector closed, body deleted) without a Tab stop. */}
       <canvas ref={canvasRef} className="viewport" tabIndex={-1} />
-      <div className="hud" hidden={uiHidden}>
-        <Hud
-          menus={<><ScenarioMenu onLoad={onLoadScenario} /><SceneMenu actions={sceneActions} /></>}
-          onUndo={onUndo} onRedo={onRedo}
-        />
-        <BodyTree />
-        <Inspector onEdit={onEdit} onDelete={onDelete} onLand={onLand} />
-        {/* Bottom to top: time bar, palette, then the hints (and the toast above them). */}
-        <div className="hud-bottom">
-          <Toast />
-          <KeyHint />
-          <Catalog />
-          <Palette onCircular={onCircular} />
-          <TimeBar onRewind={onRewind} />
+      {phone ? (
+        <div className="hud m-hud" hidden={uiHidden}>
+          <PhoneHud
+            onUndo={onUndo} onRedo={onRedo} onRewind={onRewind} onCircular={onCircular} onLoadScenario={onLoadScenario}
+            sceneActions={sceneActions} onEdit={onEdit} onDelete={onDelete} onLand={onLand}
+          />
         </div>
-      </div>
+      ) : (
+        <div className="hud" hidden={uiHidden}>
+          <Hud
+            menus={<><ScenarioMenu onLoad={onLoadScenario} /><SceneMenu actions={sceneActions} /></>}
+            onUndo={onUndo} onRedo={onRedo}
+          />
+          <BodyTree />
+          <Inspector onEdit={onEdit} onDelete={onDelete} onLand={onLand} />
+          {/* Bottom to top: time bar, palette, then the hints (and the toast above them). */}
+          <div className="hud-bottom">
+            <Toast />
+            <KeyHint />
+            <Catalog />
+            <Palette onCircular={onCircular} />
+            <TimeBar onRewind={onRewind} />
+          </div>
+        </div>
+      )}
       <ShowUiButton />
       {!error && !linkError && <Loading />}
       <Help />

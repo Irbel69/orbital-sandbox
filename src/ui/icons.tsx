@@ -54,3 +54,22 @@ export const PinIcon = ({ filled = false }: { filled?: boolean }) => (
     <path d="M8 9v4.5" />
   </Icon>
 );
+/** The phone's menu: three rules. */
+export const MenuIcon = () => <Icon><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" /></Icon>;
+/** The phone's Bodies tab: a hierarchy (a parent and two children on a rule). */
+export const BodiesIcon = () => (
+  <Icon size={18}>
+    <rect x="2" y="2" width="4" height="4" fill="currentColor" stroke="none" />
+    <path d="M4 6v6.5h4M4 9h4" />
+    <rect x="9.5" y="7.5" width="3" height="3" />
+    <rect x="9.5" y="11" width="3" height="3" />
+  </Icon>
+);
+/** The phone's View tab: stacked layers (the display overlays). */
+export const ViewIcon = () => (
+  <Icon size={18}><path d="M8 2.5 14 5.5 8 8.5 2 5.5z" /><path d="M2 8.5l6 3 6-3" /><path d="M2 11.2l6 3 6-3" /></Icon>
+);
+/** The phone's Add tab: a larger plus. */
+export const AddIcon = () => <Icon size={18}><path d="M8 2.5v11M2.5 8h11" /></Icon>;
+/** Up: expands the time strip into its sheet. */
+export const ChevronUp = () => <Icon size={10}><path d="M3.5 10 8 5.5 12.5 10" /></Icon>;

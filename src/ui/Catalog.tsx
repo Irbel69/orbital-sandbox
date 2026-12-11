@@ -50,7 +50,6 @@ export function Catalog() {
 }
 
 function CatalogPanel({ tab, setTab }: { tab: CatalogTab; setTab: (tab: CatalogTab) => void }) {
-  const quickBar = useSim((s) => s.quickBar);
   const [query, setQuery] = useState('');
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -76,13 +75,7 @@ function CatalogPanel({ tab, setTab }: { tab: CatalogTab; setTab: (tab: CatalogT
     startPlacement(id);
   };
 
-  const searching = query.trim() !== '';
   const list = searchTemplates(query, tab);
-  // Grouped by category, with headings when more than one category is listed.
-  const groups = new Map<BodyTemplate['category'], BodyTemplate[]>();
-  for (const t of list) groups.set(t.category, [...(groups.get(t.category) ?? []), t]);
-  const full = quickBar.length >= QUICK_BAR_SIZE;
-
   return (
     <div
       id="catalog" ref={root} className="catalog panel" role="dialog" aria-label="Add a body"
@@ -106,6 +99,28 @@ function CatalogPanel({ tab, setTab }: { tab: CatalogTab; setTab: (tab: CatalogT
         />
         <button type="button" className="catalog-close" onClick={close} aria-label="Close the catalog (Esc)"><CloseIcon /></button>
       </div>
+      <CatalogList query={query} setQuery={setQuery} tab={tab} setTab={setTab} onPick={pick} />
+    </div>
+  );
+}
+
+/**
+ * The category tabs and the list of entries (search results over every category when `query` is set): the
+ * desktop panel's body, and the phone's Add sheet.
+ */
+export function CatalogList({ query, setQuery, tab, setTab, onPick }: {
+  query: string; setQuery: (q: string) => void; tab: CatalogTab; setTab: (tab: CatalogTab) => void;
+  onPick: (id: TemplateId) => void;
+}) {
+  const quickBar = useSim((s) => s.quickBar);
+  const searching = query.trim() !== '';
+  const list = searchTemplates(query, tab);
+  // Grouped by category, with headings when more than one category is listed.
+  const groups = new Map<BodyTemplate['category'], BodyTemplate[]>();
+  for (const t of list) groups.set(t.category, [...(groups.get(t.category) ?? []), t]);
+  const full = quickBar.length >= QUICK_BAR_SIZE;
+  return (
+    <>
       <div className="catalog-tabs" role="tablist" aria-label="Categories">
         {CATALOG_TABS.map((t) => (
           <button
@@ -130,7 +145,7 @@ function CatalogPanel({ tab, setTab }: { tab: CatalogTab; setTab: (tab: CatalogT
                 const pinned = slot >= 0;
                 return (
                   <li key={t.id}>
-                    <button type="button" className="catalog-pick" onClick={() => pick(t.id)} title={`Place a new ${t.name} near the focus`}>
+                    <button type="button" className="catalog-pick" onClick={() => onPick(t.id)} title={`Place a new ${t.name} near the focus`}>
                       <span className="catalog-row">
                         <BodyDot color={t.color} star={t.star} style={t.style} />
                         <span className="catalog-name">{t.name}</span>
@@ -159,6 +174,6 @@ function CatalogPanel({ tab, setTab }: { tab: CatalogTab; setTab: (tab: CatalogT
           </section>
         ))}
       </div>
-    </div>
+    </>
   );
 }
