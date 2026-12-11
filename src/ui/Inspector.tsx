@@ -8,7 +8,6 @@ import { Bracketed } from './Bracketed';
 import { BodyDot } from './BodyDot';
 import { compactNumber } from './format';
 import { ChevronDown, ChevronRight, CloseIcon, EarthSymbol, JupiterSymbol, SunSymbol } from './icons';
-import { isNarrowScreen } from './layout';
 import { simStore, useSim } from './store';
 import {
   formatAngleDeg, formatDistance, formatMass, formatPeriod, MASS_UNITS, parseMass, type MassUnit,
@@ -23,7 +22,7 @@ export interface BodyEdit {
   locked?: boolean;
 }
 
-interface InspectorProps {
+export interface InspectorProps {
   onEdit: (id: number, edit: BodyEdit) => void;
   onDelete: (id: number) => void;
   /** Land on the body, or take off when the camera is landed (C). */
@@ -194,10 +193,15 @@ interface BodyPanelProps extends InspectorProps {
   /** Only the header, the parent line and the actions are shown. */
   collapsed: boolean;
   onToggle: () => void;
+  /**
+   * The phone's sheet: the actions come right after the parent line (they end the sheet's peek, marked
+   * `data-peek-end`), the details below them; the chevron shows `expanded` (the sheet's height).
+   */
+  sheet?: { expanded: boolean };
 }
 
 /** The inspector content for one body; remounted (fresh field state) when the selection changes. */
-function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: BodyPanelProps) {
+export function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle, sheet }: BodyPanelProps) {
   const info = useSim((s) => s.bodies.get(id));
   const parent = useSim((s) => (data?.parentId == null ? undefined : s.bodies.get(data.parentId)));
   const locked = useSim((s) => s.lockedId === id && s.cameraMode === 'locked');
@@ -208,17 +212,29 @@ function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: 
   const massless = data !== null && data.mass === 0;
   const noParent = data !== null && data.parentId === null;
   const detailsId = useId();
+  const expanded = sheet ? sheet.expanded : !collapsed;
+  const actions = (
+    <div className="inspector-actions" data-peek-end={sheet ? '' : undefined}>
+      <button type="button" onClick={() => lock(id)} disabled={locked} title={locked ? 'The camera is locked on it' : 'Fly to this body and lock the camera (double click)'}>
+        {locked ? 'Locked' : 'Lock'}
+      </button>
+      <button type="button" onClick={() => onLand(id)} title={landed ? 'Take off (C)' : 'Land on this body (C)'}>
+        {landed ? 'Take off' : 'Land'}
+      </button>
+      <DeleteButton onDelete={() => onDelete(id)} />
+    </div>
+  );
 
   return (
     <>
-      <header className="inspector-head">
+      <header className="inspector-head" data-sheet-grab={sheet ? '' : undefined}>
         <BodyDot color={info?.color} star={info?.star} style={info?.style} />
         <h2>{name}</h2>
         <button
-          type="button" className="icon" onClick={onToggle} aria-expanded={!collapsed} aria-controls={detailsId}
-          aria-label="Details" title={collapsed ? 'Show details' : 'Hide details'}
+          type="button" className="icon" onClick={onToggle} aria-expanded={expanded} aria-controls={detailsId}
+          aria-label="Details" title={expanded ? 'Hide details' : 'Show details'}
         >
-          {collapsed ? <ChevronRight /> : <ChevronDown />}
+          {expanded ? <ChevronDown /> : <ChevronRight />}
         </button>
         <button type="button" className="icon" onClick={() => select(null)} aria-label="Close inspector" title="Close">
           <CloseIcon />
@@ -227,6 +243,7 @@ function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: 
       <p className="inspector-sub">
         {data === null ? 'Waiting for data…' : parent ? `orbits ${parent.name}` : massless ? 'test particle' : 'no parent'}
       </p>
+      {sheet && actions}
       {data && !collapsed && (
         <div id={detailsId}>
           <section aria-label="Body">
@@ -289,15 +306,7 @@ function BodyPanel({ id, data, onEdit, onDelete, onLand, collapsed, onToggle }: 
           </section>
         </div>
       )}
-      <div className="inspector-actions">
-        <button type="button" onClick={() => lock(id)} disabled={locked} title={locked ? 'The camera is locked on it' : 'Fly to this body and lock the camera (double click)'}>
-          {locked ? 'Locked' : 'Lock'}
-        </button>
-        <button type="button" onClick={() => onLand(id)} title={landed ? 'Take off (C)' : 'Land on this body (C)'}>
-          {landed ? 'Take off' : 'Land'}
-        </button>
-        <DeleteButton onDelete={() => onDelete(id)} />
-      </div>
+      {!sheet && actions}
     </>
   );
 }
@@ -337,8 +346,8 @@ function useFocusRestore(selectedId: number | null) {
 export function Inspector(props: InspectorProps) {
   const selectedId = useSim((s) => s.selectedId);
   const data = useSim((s) => s.inspect);
-  // Kept across selections; collapsed from the start on a narrow screen.
-  const [collapsed, setCollapsed] = useState(isNarrowScreen);
+  // Kept across selections.
+  const [collapsed, setCollapsed] = useState(false);
   const asideRef = useFocusRestore(selectedId);
   if (selectedId === null) return null;
   return (

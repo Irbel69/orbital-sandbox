@@ -6,10 +6,10 @@
  */
 
 /** Shortest and longest sink-in (ms of the merge clock, see `MergeClock`). */
-export const MERGE_MIN_MS = 1200;
+export const MERGE_MIN_MS = 250;
 export const MERGE_MAX_MS = 3500;
-/** The sink speeds up from rest over this first part of the animation, then moves inward at a steady speed. */
-const RAMP = 0.3;
+/** Steepest entry slope of `sinkEase` that still never overshoots the centre (an ease-out cubic). */
+const MAX_SLOPE = 3;
 /** The ghost keeps its full size until this progress (it is already well inside by then), then shrinks. */
 const SHRINK_FROM = 0.85;
 /** At the end the ghost's radius is at most this fraction of the survivor's (pre-merge) radius: inside it. */
@@ -21,13 +21,14 @@ export const SINK_FLASH_ALPHA = 0.45;
 type Vec3 = [number, number, number];
 
 /**
- * Duration (ms) of a sink-in: longer when the absorbed body is large next to the survivor (Mars into Earth,
- * ratio 0.53: about 2.4 s), short for a pebble into a planet. Clamped to [MERGE_MIN_MS, MERGE_MAX_MS].
+ * Duration (ms) of a sink of `depth` metres (contact to centre) entered at `speed` metres of drawn offset per
+ * wall-clock second: constant deceleration to rest at the centre takes T = 2 d / v0. Clamped to
+ * [MERGE_MIN_MS, MERGE_MAX_MS]: a very fast impact is a hard 0.25 s plunge, a crawl takes 3.5 s.
  */
-export function mergeDurationMs(absorbedRadius: number, survivorRadius: number): number {
-  const ratio = survivorRadius > 0 ? absorbedRadius / survivorRadius : 1;
-  const r = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 1;
-  return MERGE_MIN_MS + (MERGE_MAX_MS - MERGE_MIN_MS) * r;
+export function sinkDurationMs(depth: number, speed: number): number {
+  if (!(depth > 0)) return MERGE_MIN_MS;
+  if (!(speed > 0) || !Number.isFinite(speed)) return speed === Infinity ? MERGE_MIN_MS : MERGE_MAX_MS;
+  return Math.min(MERGE_MAX_MS, Math.max(MERGE_MIN_MS, (2000 * depth) / speed));
 }
 
 /** Progress in [0, 1] after `elapsedMs` of a `durationMs` animation. */
@@ -37,14 +38,28 @@ export function mergeProgress(elapsedMs: number, durationMs: number): number {
 }
 
 /**
- * Fraction of the way in at progress `t`: starts at rest (the on-screen approach speed, huge at high warp, is
- * not carried over), accelerates evenly over the first RAMP, then sinks at a steady speed to the centre. Most
- * of the time is spent with the ghost part in, part out.
+ * Entry slope of the sink curve: the entry speed in depths per duration, v0 T / d. Exactly 2 when T = 2 d / v0
+ * (constant deceleration); less when T was clamped up (a slow body keeps its slow start), more when clamped
+ * down, capped at MAX_SLOPE so the curve never overshoots the centre.
  */
-export function mergeEase(t: number): number {
+export function sinkEntrySlope(depth: number, speed: number, durationMs: number): number {
+  if (!(depth > 0) || !(speed > 0)) return 0;
+  return Math.min(MAX_SLOPE, (speed * durationMs) / (1000 * depth));
+}
+
+/**
+ * Fraction of the way in at progress `t` for entry slope `k`: the cubic with u(0) = 0, u'(0) = k, u(1) = 1,
+ * u'(1) = 0, so the ghost enters at its approach speed and comes to rest at the centre. k = 2 is constant
+ * deceleration (u = 2t − t²); monotonic for 0 ≤ k ≤ 3.
+ */
+export function sinkEase(t: number, k: number): number {
   const c = Math.min(1, Math.max(0, t));
-  const v = 1 / (1 - RAMP / 2); // the steady speed, so that the curve ends at exactly 1
-  return c < RAMP ? (v * c * c) / (2 * RAMP) : v * (RAMP / 2 + (c - RAMP));
+  return k * c + (3 - 2 * k) * c * c + (k - 2) * c * c * c;
+}
+
+/** The survivor's drawn radius at progress `t`, from its pre-merge radius `from` to the merged one `to`. */
+export function tweenRadius(from: number, to: number, t: number, k: number): number {
+  return from + (to - from) * sinkEase(t, k);
 }
 
 /**
@@ -62,8 +77,8 @@ export function sinkStart(out: Vec3, drawn: readonly number[], contact: number):
 }
 
 /** The ghost's offset from the survivor's centre at progress `t`, written into `out`: straight in from `start`. */
-export function mergeOffset(out: Vec3, start: readonly number[], t: number): Vec3 {
-  const k = 1 - mergeEase(t);
+export function mergeOffset(out: Vec3, start: readonly number[], t: number, slope: number): Vec3 {
+  const k = 1 - sinkEase(t, slope);
   out[0] = start[0] * k;
   out[1] = start[1] * k;
   out[2] = start[2] * k;
@@ -80,11 +95,6 @@ export function ghostRadius(absorbedRadius: number, endRadius: number, t: number
   const c = Math.min(1, Math.max(0, (t - SHRINK_FROM) / (1 - SHRINK_FROM)));
   const s = c * c * (3 - 2 * c);
   return absorbedRadius + (endRadius - absorbedRadius) * s;
-}
-
-/** The survivor's drawn radius at progress `t`, from its pre-merge radius `from` to the merged one `to`. */
-export function tweenRadius(from: number, to: number, t: number): number {
-  return from + (to - from) * mergeEase(t);
 }
 
 /**

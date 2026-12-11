@@ -15,7 +15,7 @@ const HINTS = {
 } as const;
 
 /** The aim in a few words: the throw's speed in circular speeds (or a click's circular orbit) and its outcome. */
-function aimStatus(s: SimState): string | null {
+export function aimStatus(s: SimState): string | null {
   const p = s.placement;
   if (p.mode !== 'aiming') return null;
   const speed = isClickAim(p) ? 'circular orbit' : `${(p.dragPx / PX_PER_CIRCULAR).toFixed(2)}× circular speed`;
@@ -24,6 +24,15 @@ function aimStatus(s: SimState): string | null {
 }
 /** A notice (placement cancelled for the user) stays this long (ms). */
 const NOTICE_MS = 5000;
+
+/** Clears a placement notice after NOTICE_MS (whichever bar shows it: the palette, or the phone's pill). */
+export function usePlacementNoticeTimeout(notice: string | null): void {
+  useEffect(() => {
+    if (notice === null) return;
+    const timer = setTimeout(() => setPlacementNotice(null), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
+}
 
 /**
  * The template palette: the quick bar (up to 8 pinned templates, hotkeys 1–8; pressing one starts placing it,
@@ -44,11 +53,7 @@ export function Palette({ onCircular }: { onCircular: () => void }) {
   const activeIndex = pinned.findIndex((t) => t.id === active);
   const tabStop = activeIndex >= 0 ? activeIndex : Math.min(rover, pinned.length);
 
-  useEffect(() => {
-    if (notice === null) return;
-    const timer = setTimeout(() => setPlacementNotice(null), NOTICE_MS);
-    return () => clearTimeout(timer);
-  }, [notice]);
+  usePlacementNoticeTimeout(notice);
 
   const onBarKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button'));

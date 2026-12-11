@@ -1,4 +1,5 @@
-/* HUD (docs/plans/2026-12-10-ui-telemetry.md): mid-size, narrow, touch and reduced-motion adjustments; last, so they override. */
+/* HUD (docs/plans/2026-12-10-ui-telemetry.md): mid-size, touch and reduced-motion adjustments (phones have their own
+   layout, phone.css); last but one, so they override. */
 /* Mid-size windows (tablets, split screens): the long title, the toggles' and palette's key caps go (the titles
    and the help still give the keys), so the switch bank and the palette keep one row each. */
 @media (max-width: 1099.98px) {
@@ -14,46 +15,6 @@
   .key-hint .hint-p2 { display: none; }
 }
 
-/* ---------------------------------------------------------------- narrow screens
-   (keep in sync with NARROW_QUERY in src/ui/layout.ts): the panels start collapsed (BodyTree, Inspector), the
-   title row takes the whole width, the toggles scroll sideways in one row next to the actions, the time bar wraps,
-   and the key hint (for keyboards) is hidden. */
-@media (max-width: 719.98px) {
-  .hud { padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
-    max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
-  .hud-top { flex: 1 1 100%; min-width: 0; margin-right: 0; }
-  /* The title shortens, not the row: overflow on the row would clip the menus' panels. */
-  .hud-title { min-width: 0; flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .hud-title-long, .hud-title-mid { display: none; }
-  .hud-title { gap: 8px; }
-  .wordmark { font-size: 12px; font-stretch: 112%; }
-  .hud-top { gap: 6px; }
-  /* The menus open under the whole title row (not under their button, which may sit near the right edge). */
-  .hud .menu { position: static; }
-  .menu-panel { width: min(360px, 100%); box-sizing: border-box; }
-  .hud-toggles { flex: 1 1 0; }
-  .switch { flex: none; }
-  .tree { max-width: 100%; }
-  .tree[open] { width: min(220px, 100%); }
-  /* Leaves room on the left for the collapsed tree's summary (about 120 px). */
-  .inspector { width: min(302px, calc(100% - 126px)); }
-  .timebar { width: 100%; row-gap: 6px; white-space: normal; padding: 6px 8px; }
-  .timebar-track { flex: 1 1 120px; width: auto; min-width: 100px; }
-  .key-hint { display: none; }
-  /* The palette (eight templates and Add) becomes a 3 × 3 table. */
-  .palette { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
-  .palette button { padding: 0 8px; min-width: 0; }
-  .palette button:nth-child(3n + 1) { border-left: 0; }
-  .palette button:nth-child(n + 4) { border-top: 1px solid var(--line); }
-  .placement-hint { font-size: 10px; }
-  .palette button { gap: 5px; }
-  .palette-name { overflow: hidden; text-overflow: ellipsis; }
-  /* The catalog takes the whole width; the title gives way to the search field. */
-  .catalog { width: 100%; max-height: 58vh; }
-  .catalog-head { padding-left: 10px; }
-  .catalog-head .dialog-title { display: none; }
-  .catalog-data { font-size: 10px; }
-}
 /* No hover means no keyboard to speak of: drop the key caps; make every target finger-sized (44 px). */
 @media (hover: none) and (pointer: coarse) {
   .key-hint, .switch kbd, .palette kbd { display: none; }
@@ -72,6 +33,7 @@
   .catalog-tabs button, .catalog-pick { min-height: 44px; }
   .catalog-pin, .catalog-close { min-width: 44px; min-height: 44px; }
   .catalog-search { min-height: 44px; font-size: 16px; }
+  .help-head button { width: 44px; height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .hud *, .toast, .loading-bar::after { transition: none !important; }

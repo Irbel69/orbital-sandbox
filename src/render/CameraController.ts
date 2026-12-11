@@ -1,3 +1,4 @@
+import { clickSlopPx, doubleClickPx, rotatePerPx, sharedMotion } from './gestures';
 import type { PerspectiveCamera } from 'three';
 import { clampElevation, logLerp, pinchDistance, smoothstep, worldPerPixel, zoomDistance } from './cameraMath';
 import {
@@ -31,7 +32,7 @@ export interface CameraWorld {
 }
 
 export interface CameraControllerOptions {
-  /** A click (left button or tap, moved less than CLICK_SLOP_PX); the second click of a double click is not one. */
+  /** A click (left button or tap, moved less than `clickSlopPx`); the second click of a double click is not one. */
   onClick?: (clientX: number, clientY: number) => void;
   onDoubleClick?: (clientX: number, clientY: number) => void;
   /** Every wheel or pinch zoom. */
@@ -45,8 +46,6 @@ export interface CameraControllerOptions {
   viewport?: () => { fovY: number; heightPx: number };
 }
 
-const ROTATE_PER_PX = 0.005;
-const CLICK_SLOP_PX = 4;
 const FLY_MS = 1500;
 /** Duration of the landing and take-off transitions. */
 const LAND_MS = 1200;
@@ -217,9 +216,15 @@ export class CameraController {
   private lastY = 0;
   private moved = 0;
   /** Set while two pointers are down: the spread and distance when the pinch began, and the latest spread. */
-  private pinch: { spread: number; distance: number; last: number } | null = null;
+  private pinch: {
+    spread: number; distance: number; last: number;
+    /** The latest step (px) of a finger whose partner has not moved since (see `moveTwoFinger`). */
+    steps: { id: number; step: [number, number] }[];
+  } | null = null;
   private gestures = true;
   private lastClick: { t: number; x: number; y: number } | null = null;
+  /** The pointer type of the gesture under way ('touch', 'mouse', 'pen'; undefined in tests): sets the slop and rate. */
+  private pointerType: string | undefined = undefined;
 
   private readonly onClick: (x: number, y: number) => void;
   private readonly onDoubleClick: (x: number, y: number) => void;
@@ -821,6 +826,7 @@ export class CameraController {
     }
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (this.pointers.size === 1) {
+      this.pointerType = e.pointerType;
       this.dragKind = e.button === 1 ? 'pan' : 'rotate';
       this.startDrag(e.pointerId, e.clientX, e.clientY);
       // Only the left button (or a tap) clicks.
@@ -830,17 +836,19 @@ export class CameraController {
       this.dragId = null;
       this.lastClick = null;
       const spread = this.spread();
-      this.pinch = { spread, distance: this.distance, last: spread };
+      this.pinch = { spread, distance: this.distance, last: spread, steps: [] };
     }
   };
 
   private onMove = (e: PointerEvent): void => {
     const p = this.pointers.get(e.pointerId);
     if (!p) return;
+    const step: [number, number] = [e.clientX - p.x, e.clientY - p.y];
     p.x = e.clientX;
     p.y = e.clientY;
     if (this.pinch) {
       this.movePinch();
+      this.moveTwoFinger(e.pointerId, step);
       return;
     }
     if (e.pointerId !== this.dragId) return;
@@ -850,21 +858,22 @@ export class CameraController {
     this.lastY = e.clientY;
     this.moved += Math.abs(dx) + Math.abs(dy);
     // A gesture, not a click: the next click cannot complete a double click with the one before.
-    if (this.moved >= CLICK_SLOP_PX) this.lastClick = null;
+    if (this.moved >= clickSlopPx(this.pointerType)) this.lastClick = null;
     if (this.dragKind === 'pan') this.pan(dx, dy);
     else this.rotate(dx, dy);
   };
 
   /** The content follows the pointer: orbit around the locked body, or turn the camera itself. */
   private rotate(dx: number, dy: number): void {
+    const k = rotatePerPx(this.pointerType, Math.min(this.el.clientWidth, this.el.clientHeight));
     if (this.modeValue === 'locked') {
-      this.azimuth -= dx * ROTATE_PER_PX;
-      this.elevation = clampElevation(this.elevation + dy * ROTATE_PER_PX);
+      this.azimuth -= dx * k;
+      this.elevation = clampElevation(this.elevation + dy * k);
     } else if (this.modeValue === 'free' && this.free) {
-      this.free.q = freeLook(this.free.q, dx * ROTATE_PER_PX, dy * ROTATE_PER_PX);
+      this.free.q = freeLook(this.free.q, dx * k, dy * k);
     } else if (this.modeValue === 'landed' && this.landed) {
-      this.landed.heading -= dx * ROTATE_PER_PX;
-      this.landed.pitch = clampPitch(this.landed.pitch + dy * ROTATE_PER_PX);
+      this.landed.heading -= dx * k;
+      this.landed.pitch = clampPitch(this.landed.pitch + dy * k);
     }
   }
 
@@ -886,13 +895,33 @@ export class CameraController {
     for (let i = 0; i < 3; i++) f.offset[i] += (-right[i] * dx + up[i] * dy) * k;
   }
 
+  /**
+   * Two fingers: the motion both share (a two-finger drag, not the spreading of a pinch) turns the view like a
+   * one-finger drag, so a pinch can be steered without lifting a finger. Each finger's last step is kept, and
+   * the shared part of the two latest steps is applied once, when the second of them arrives.
+   */
+  private moveTwoFinger(id: number, step: [number, number]): void {
+    const pinch = this.pinch;
+    if (!pinch) return;
+    const other = pinch.steps.find((s) => s.id !== id);
+    if (!other) {
+      // The same finger again (its partner is still): its steps add up until the partner moves.
+      const own = pinch.steps.find((s) => s.id === id);
+      pinch.steps = [{ id, step: own ? [own.step[0] + step[0], own.step[1] + step[1]] : step }];
+      return;
+    }
+    const [dx, dy] = sharedMotion(other.step, step);
+    pinch.steps = [];
+    if (dx !== 0 || dy !== 0) this.rotate(dx, dy);
+  }
+
   private movePinch(): void {
     const pinch = this.pinch;
     if (!pinch) return;
     const spread = this.spread();
     if (pinch.spread === 0) {
       // Both fingers started on one spot: the first spread becomes the reference, with no zoom.
-      this.pinch = { spread, distance: this.distance, last: spread };
+      this.pinch = { spread, distance: this.distance, last: spread, steps: [] };
       return;
     }
     if (this.modeValue === 'free' && this.free) {
@@ -908,12 +937,12 @@ export class CameraController {
 
   private onUp = (e: PointerEvent): void => {
     if (!this.pointers.has(e.pointerId)) return;
-    const click = this.pointers.size === 1 && this.pinch === null && this.moved < CLICK_SLOP_PX;
+    const click = this.pointers.size === 1 && this.pinch === null && this.moved < clickSlopPx(this.pointerType);
     this.release(e.pointerId);
     if (this.el.hasPointerCapture(e.pointerId)) this.el.releasePointerCapture(e.pointerId);
     if (!click) return;
     const cur = { t: e.timeStamp ?? 0, x: e.clientX, y: e.clientY };
-    if (isDoubleClick(this.lastClick, cur)) {
+    if (isDoubleClick(this.lastClick, cur, doubleClickPx(this.pointerType))) {
       this.lastClick = null;
       this.onDoubleClick(e.clientX, e.clientY);
     } else {

@@ -1,7 +1,6 @@
-import { useMemo, useState, type KeyboardEvent } from 'react';
+import { useMemo, type KeyboardEvent } from 'react';
 import { Bracketed } from './Bracketed';
 import { LockedIcon } from './icons';
-import { isNarrowScreen } from './layout';
 import { simStore, useSim } from './store';
 import { buildTree, type TreeNode } from './tree';
 
@@ -26,15 +25,21 @@ interface ItemProps {
   selectedId: number | null;
   /** The body the camera is locked on, or null in free or landed mode. */
   lockedId: number | null;
+  /** After the lock (the phone's sheet closes). */
+  onPicked?: () => void;
 }
 
 /** A row click (or Enter, or Space) flies to the body and locks the camera on it. */
-function TreeItem({ node, selectedId, lockedId }: ItemProps) {
+function TreeItem({ node, selectedId, lockedId, onPicked }: ItemProps) {
   const locked = node.id === lockedId;
   return (
     <li>
       <button
-        type="button" className="tree-row" data-id={node.id} onClick={() => lock(node.id)}
+        type="button" className="tree-row" data-id={node.id}
+        onClick={() => {
+          lock(node.id);
+          onPicked?.();
+        }}
         aria-current={node.id === selectedId ? 'true' : undefined} title={`Fly to ${node.name} and lock the camera`}
       >
         <span className={`dot${node.star ? ' is-star' : ''}`} style={{ background: node.color }} aria-hidden="true" />
@@ -44,7 +49,7 @@ function TreeItem({ node, selectedId, lockedId }: ItemProps) {
       {node.children.length > 0 && (
         <ul>
           {node.children.map((c) => (
-            <TreeItem key={c.id} node={c} selectedId={selectedId} lockedId={lockedId} />
+            <TreeItem key={c.id} node={c} selectedId={selectedId} lockedId={lockedId} onPicked={onPicked} />
           ))}
         </ul>
       )}
@@ -52,30 +57,34 @@ function TreeItem({ node, selectedId, lockedId }: ItemProps) {
   );
 }
 
-/** Left panel: the hierarchy as a nested list; a row click flies to the body, locks on it and selects it. */
-export function BodyTree() {
+/** The hierarchy as a nested list of rows (the desktop panel's content, and the phone's Bodies sheet). */
+export function BodyTreeList({ onPicked }: { onPicked?: () => void }) {
   const hierarchy = useSim((s) => s.hierarchy);
   const bodies = useSim((s) => s.bodies);
   const selectedId = useSim((s) => s.selectedId);
   const lockedId = useSim((s) => (s.cameraMode === 'locked' ? s.lockedId : null));
   const tree = useMemo(() => buildTree(hierarchy, bodies), [hierarchy, bodies]);
-  // Collapsed by default on a narrow screen; afterwards the user's toggle rules (the prop never changes).
-  const [initiallyOpen] = useState(() => !isNarrowScreen());
+  return tree.length > 0 ? (
+    <ul className="tree-list" onKeyDown={onListKey} aria-label="Bodies by orbit">
+      {tree.map((n) => (
+        <TreeItem key={n.id} node={n} selectedId={selectedId} lockedId={lockedId} onPicked={onPicked} />
+      ))}
+    </ul>
+  ) : (
+    <p className="panel-empty">Waiting for the simulation…</p>
+  );
+}
+
+/** Left panel: the hierarchy as a nested list; a row click flies to the body, locks on it and selects it. */
+export function BodyTree() {
+  const count = useSim((s) => s.hierarchy.length);
   return (
-    <details className="panel tree" open={initiallyOpen}>
+    <details className="panel tree" open>
       <summary>
         <span><Bracketed>Bodies</Bracketed></span>
-        <span className="panel-count num">{hierarchy.length}</span>
+        <span className="panel-count num">{count}</span>
       </summary>
-      {tree.length > 0 ? (
-        <ul className="tree-list" onKeyDown={onListKey} aria-label="Bodies by orbit">
-          {tree.map((n) => (
-            <TreeItem key={n.id} node={n} selectedId={selectedId} lockedId={lockedId} />
-          ))}
-        </ul>
-      ) : (
-        <p className="panel-empty">Waiting for the simulation…</p>
-      )}
+      <BodyTreeList />
     </details>
   );
 }

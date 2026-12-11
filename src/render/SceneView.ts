@@ -21,8 +21,8 @@ import {
 import { fallbackFocus } from './focus';
 import { labelOffsetPx } from './labels';
 import {
-  MergeClock, SINK_FLASH_ALPHA, SINK_FLASH_SIZE, ghostEndRadius, ghostRadius, mergeDurationMs, mergeOffset, mergeProgress,
-  sinkStart, tweenRadius,
+  MergeClock, SINK_FLASH_ALPHA, SINK_FLASH_SIZE, ghostEndRadius, ghostRadius, mergeOffset, mergeProgress, sinkDurationMs,
+  sinkEntrySlope, sinkStart, tweenRadius,
 } from './mergeAnimation';
 import { Overlays, type OrbitsMode } from './overlayObjects';
 import { hoverRing, pickBody, type PickCandidate } from './picking';
@@ -155,6 +155,8 @@ interface Flash {
   normal: Vec3;
   /** The impact site in world metres, used once the survivor is gone. */
   site: Vec3;
+  /** A sink-in started with it: small, dim and at the contact rim for its whole life, so it hides nothing. */
+  sink: boolean;
 }
 
 /**
@@ -166,6 +168,8 @@ interface MergeGhost {
   /** Merge clock (ms) at the start. */
   start: number;
   duration: number;
+  /** Entry slope of the sink curve (`sinkEntrySlope`): the approach speed carried into the sink. */
+  slope: number;
   /** Offset from the survivor's centre (m) where the sink starts (`sinkStart`). */
   offset: Vec3;
   radius: number;
@@ -179,6 +183,7 @@ interface RadiusTween {
   from: number;
   start: number;
   duration: number;
+  slope: number;
 }
 
 /**
@@ -496,7 +501,7 @@ export class SceneView {
       this.scene.add(sprite);
       const flash: Flash = {
         sprite, start: now, sizePx: flashSizePx(ev.energy), survivorId: ev.survivorId,
-        normal: [ev.nx, ev.ny, ev.nz], site: [ev.x, ev.y, ev.z],
+        normal: [ev.nx, ev.ny, ev.nz], site: [ev.x, ev.y, ev.z], sink: this.radiusTweens.has(ev.survivorId),
       };
       for (const old of addCapped(this.flashes, flash, FLASH_MAX)) this.disposeFlash(old);
     }
@@ -773,7 +778,7 @@ export class SceneView {
       const distance = group.position.distanceTo(this.camera.position);
       const tween = this.radiusTweens.size > 0 ? this.radiusTweens.get(id) : undefined;
       const radius = tween
-        ? tweenRadius(tween.from, frame.radii[i], mergeProgress(mergeNow - tween.start, tween.duration))
+        ? tweenRadius(tween.from, frame.radii[i], mergeProgress(mergeNow - tween.start, tween.duration), tween.slope)
         : frame.radii[i];
       group.scale.setScalar(
         this.scale === 'real' ? radius : displayRadius(radius, distance, fovY, heightPx, MIN_RADIUS_PX),
@@ -1044,9 +1049,9 @@ export class SceneView {
       }
       const group = this.index.has(f.survivorId) ? this.visuals.get(f.survivorId)?.group : undefined;
       const pos = f.sprite.position;
-      // While the survivor's sink-in plays, the flash is small, dim and at the contact rim (not pulled out in
-      // front), so the sinking body stays visible.
-      const sinking = this.radiusTweens.has(f.survivorId);
+      // A flash that came with a sink-in is small, dim and at the contact rim (not pulled out in front), so
+      // the sinking body stays visible.
+      const sinking = f.sink;
       if (group?.visible) {
         const r = group.scale.x;
         pos.set(group.position.x + f.normal[0] * r, group.position.y + f.normal[1] * r, group.position.z + f.normal[2] * r);
@@ -1106,23 +1111,34 @@ export class SceneView {
     const now = this.mergeClock.ms;
     const ai = this.index.get(ev.absorbedId);
     const ra = ai !== undefined ? f.radii[ai] : (this.infos.get(ev.absorbedId)?.radius ?? 0);
-    const duration = mergeDurationMs(ra, rs);
-    const tween = this.radiusTweens.get(ev.survivorId);
-    if (tween && tween.start === now) {
-      tween.duration = Math.max(tween.duration, duration); // a chain in one tick: one tween, the longest
-    } else {
-      // A merge during a running tween starts from the radius drawn now.
-      const from = tween ? tweenRadius(tween.from, rs, mergeProgress(now - tween.start, tween.duration)) : rs;
-      this.radiusTweens.set(ev.survivorId, { from, start: now, duration });
-    }
-    if (!this.visuals.has(ev.absorbedId) || this.mergeGhosts.has(ev.absorbedId)) return;
     const contact = rs + ra;
     // Last drawn offset, brought in to contact; not drawn last frame: at contact along the impact normal.
     const drawn: Vec3 = ai !== undefined
       ? [f.positions[3 * ai] - sx, f.positions[3 * ai + 1] - sy, f.positions[3 * ai + 2] - sz]
       : [ev.nx * contact, ev.ny * contact, ev.nz * contact];
+    const offset = sinkStart(drawn, drawn, contact);
+    // The on-screen approach speed (m of drawn offset per wall second): the merge's relative speed times the
+    // achieved warp, not a difference of drawn frames (one frame behind, and a skipped frame would inflate it).
+    const depth = Math.hypot(offset[0], offset[1], offset[2]);
+    const speed = ev.impactSpeed * f.achievedWarp;
+    const duration = sinkDurationMs(depth, speed);
+    const slope = sinkEntrySlope(depth, speed, duration);
+    const tween = this.radiusTweens.get(ev.survivorId);
+    if (tween && tween.start === now) {
+      if (duration > tween.duration) { // a chain in one tick: one tween, the longest
+        tween.duration = duration;
+        tween.slope = slope;
+      }
+    } else {
+      // A merge during a running tween starts from the radius drawn now.
+      const from = tween
+        ? tweenRadius(tween.from, rs, mergeProgress(now - tween.start, tween.duration), tween.slope)
+        : rs;
+      this.radiusTweens.set(ev.survivorId, { from, start: now, duration, slope });
+    }
+    if (!this.visuals.has(ev.absorbedId) || this.mergeGhosts.has(ev.absorbedId)) return;
     this.mergeGhosts.set(ev.absorbedId, {
-      survivorId: ev.survivorId, start: now, duration, offset: sinkStart(drawn, drawn, contact),
+      survivorId: ev.survivorId, start: now, duration, slope, offset,
       radius: ra, endRadius: ghostEndRadius(ra, rs), gone: false,
     });
   }
@@ -1148,7 +1164,7 @@ export class SceneView {
         this.mergeGhosts.delete(id);
         continue;
       }
-      const o = mergeOffset(this.ghostOffset, g.offset, t);
+      const o = mergeOffset(this.ghostOffset, g.offset, t, g.slope);
       const group = visual.group;
       group.position.set(survivor.group.position.x + o[0], survivor.group.position.y + o[1], survivor.group.position.z + o[2]);
       const r = ghostRadius(g.radius, g.endRadius, t);

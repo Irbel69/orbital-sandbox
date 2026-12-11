@@ -24,7 +24,7 @@ Orbital Sandbox is a 3D Newtonian gravity sandbox that runs in the browser, in t
 - **Time:** from 1 second per second up to 10 million years per second. A rewind scrubber holds one snapshot per second of play.
 - **Undo and redo** for every edit, delete and rewind.
 - **Share and save:** share a scene as a link, save it in the browser, or export and import it as a JSON file.
-- **Touch screens:** drag, pinch and double-tap gestures, plus on-screen buttons for undo, redo, help, hiding the interface, landing and circular orbits.
+- **Phones and touch screens:** a layout made for phones (the scene fills the screen; bodies, the catalog, the display toggles, the inspector and the time controls live in bottom sheets), drag, pinch, two-finger and double-tap gestures, and on-screen buttons for every keyboard action that matters.
 
 ## Scenarios
 
@@ -83,13 +83,19 @@ On a touch screen:
 
 | Gesture or button | Action |
 |---|---|
-| Tap a body | Select it |
+| Tap a body | Select it (the inspector peeks from the bottom; drag it up for the details) |
+| Tap the selected body | Fly there and lock the camera on it |
 | Double-tap a body | Lock the camera on it |
-| Drag | Orbit the locked body, or look around |
+| Drag | Orbit the locked body, or look around (on a phone, a swipe across the screen turns half a turn) |
 | Pinch | Zoom |
-| Top bar buttons | Undo, redo, help, hide the interface (a button in the corner brings it back) |
+| Two-finger drag | Orbit as well, so a pinch can be steered |
+| Tap or drag while placing | Tap: circular orbit. Drag: throw it |
+| Top bar buttons | Undo, redo; on a phone, the menu (scenarios, share and save, help, hide the interface) |
+| Phone tab bar | Bodies, Add (quick picks and the full catalog), View (the display toggles) |
+| Time strip | Play or pause, slower, faster; tap the warp and date for the warp slider and the rewind scrubber |
+| Sheets | Drag the handle up or down; swipe down or tap outside to close |
 | Inspector buttons | Lock the camera, land or take off, delete |
-| Circular orbit / Cancel | Shown while placing a body |
+| Circular orbit / Balance / Cancel | Shown while placing a body |
 
 ## How it works
 

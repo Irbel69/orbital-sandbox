@@ -19,6 +19,13 @@ import type { Vec3 } from '../sim/protocol';
 export const PX_PER_CIRCULAR = 100;
 /** A drag shorter than this (screen px) is a click: a circular orbit. */
 export const DRAG_DEAD_ZONE_PX = 4;
+/** The same for a finger: a tap moves a few px between down and up, and must still be a tap. */
+export const TOUCH_DRAG_DEAD_ZONE_PX = 12;
+
+/** The click/drag threshold for a pointer type (`PointerEvent.pointerType`). */
+export function dragDeadZonePx(pointerType: string | undefined): number {
+  return pointerType === 'touch' ? TOUCH_DRAG_DEAD_ZONE_PX : DRAG_DEAD_ZONE_PX;
+}
 /** Below this sine of the angle between the ray and the plane, the ray counts as parallel to it. */
 const MIN_RAY_SINE = 1e-9;
 
@@ -51,6 +58,8 @@ export type Placement =
     drag: Vec3;
     /** The drag's length on the screen (px): sets the speed. */
     dragPx: number;
+    /** A drag shorter than this (px) is a click; by pointer type (`dragDeadZonePx`), DRAG_DEAD_ZONE_PX if unset. */
+    deadZonePx?: number;
     /** Null until the worker's answer arrives. */
     frame: AimFrame | null;
     /** Released before `frame` arrived (a quick flick): the throw is fixed and commits when it does. */
@@ -64,7 +73,7 @@ export type PlacementEvent =
   | { type: 'start'; template: TemplateId; refId: number | null }
   /** The pointer moved to `screen`; `point` is where it meets the placement plane (null: it does not). */
   | { type: 'move'; point: Vec3 | null; screen: ScreenPoint }
-  | { type: 'down'; point: Vec3 | null; screen: ScreenPoint }
+  | { type: 'down'; point: Vec3 | null; screen: ScreenPoint; deadZonePx?: number }
   /** The pointer left the scene (over a panel, or out of the window): no ghost, but not a miss. */
   | { type: 'leave' }
   | { type: 'up' }
@@ -128,6 +137,7 @@ export function placementStep(
         state: {
           mode: 'aiming', template: s.template, refId: s.refId, position: ev.point, screen: ev.screen,
           drag: [0, 0, 0], dragPx: 0, frame: null, released: false,
+          ...(ev.deadZonePx === undefined ? {} : { deadZonePx: ev.deadZonePx }),
         },
         commit: null,
       };
@@ -204,7 +214,7 @@ export function dragVelocity(drag: Vec3, dragPx: number, frame: AimFrame): Vec3 
 
 /** True while the aim is a click, not a throw: a drag inside the dead zone, or with no direction on the plane. */
 export function isClickAim(a: Aiming): boolean {
-  return a.dragPx < DRAG_DEAD_ZONE_PX || !(Math.hypot(a.drag[0], a.drag[1], a.drag[2]) > 0);
+  return a.dragPx < (a.deadZonePx ?? DRAG_DEAD_ZONE_PX) || !(Math.hypot(a.drag[0], a.drag[1], a.drag[2]) > 0);
 }
 
 /** The velocity being aimed: 'circular' for a click, else the throw, or null until the frame is known. */

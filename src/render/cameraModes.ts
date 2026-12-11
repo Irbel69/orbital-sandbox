@@ -3,6 +3,7 @@
  * ecliptic world frame (z up); quaternions are [x, y, z, w] with three.js's conventions, and a camera looks
  * down its local −z with local +y up and +x right.
  */
+import { DOUBLE_CLICK_PX } from './gestures';
 import { clampElevation, logLerp, smoothstep, sphericalToCartesian } from './cameraMath';
 
 export type Vec3 = [number, number, number];
@@ -23,7 +24,6 @@ const MAX_FLY_SPEED = 1e21; // a kiloparsec (3e19 m) in well under a minute
 /** The landed camera's pitch stays this far from straight up or down. */
 export const MAX_LANDED_PITCH = Math.PI / 2 - 0.01;
 const DOUBLE_CLICK_MS = 400;
-const DOUBLE_CLICK_PX = 8;
 
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const dot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -341,11 +341,14 @@ export function blendOffset(a: Vec3, b: Vec3, t: number): Vec3 {
   return scale(dir, logLerp(la, lb, t));
 }
 
-/** True if the click `cur` follows `prev` closely enough in time (ms) and space (px) to be a double click. */
+/**
+ * True if the click `cur` follows `prev` closely enough in time (ms) and space (px, `maxPx`: a finger's
+ * second tap lands farther away, `doubleClickPx`) to be a double click.
+ */
 export function isDoubleClick(
-  prev: { t: number; x: number; y: number } | null, cur: { t: number; x: number; y: number },
+  prev: { t: number; x: number; y: number } | null, cur: { t: number; x: number; y: number }, maxPx = DOUBLE_CLICK_PX,
 ): boolean {
-  return prev !== null && cur.t - prev.t <= DOUBLE_CLICK_MS && Math.hypot(cur.x - prev.x, cur.y - prev.y) <= DOUBLE_CLICK_PX;
+  return prev !== null && cur.t - prev.t <= DOUBLE_CLICK_MS && Math.hypot(cur.x - prev.x, cur.y - prev.y) <= maxPx;
 }
 
 

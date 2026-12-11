@@ -3,7 +3,7 @@ import { templateById } from '../scenarios/templates';
 import type { PredictionMessage, SimClient } from '../sim/client';
 import type { Vec3 } from '../sim/protocol';
 import type { CollisionInfo } from '../sim/protocol';
-import { REF_GONE_NOTICE, aimVelocity, comovingPath, type Commit, type PlacementEvent } from './placement';
+import { REF_GONE_NOTICE, aimVelocity, comovingPath, dragDeadZonePx, type Commit, type PlacementEvent } from './placement';
 import type { SimState } from './store';
 import type { StoreApi } from 'zustand/vanilla';
 
@@ -95,7 +95,7 @@ export function attachPlacement(
     } catch {
       // The pointer is gone already; aiming still works while it stays over the canvas.
     }
-    dispatch({ type: 'down', point: hit.point, screen: [e.clientX, e.clientY] });
+    dispatch({ type: 'down', point: hit.point, screen: [e.clientX, e.clientY], deadZonePx: dragDeadZonePx(e.pointerType) });
   };
 
   const onUp = (): void => {
