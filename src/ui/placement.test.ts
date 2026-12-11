@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { TEMPLATES, type TemplateId } from '../scenarios/templates';
 import {
-  DRAG_DEAD_ZONE_PX, IDLE, PX_PER_CIRCULAR, aimVelocity, comovingPath, defaultPlacementOffset, dragVelocity, forecastLabel, isClickAim,
+  DRAG_DEAD_ZONE_PX, IDLE, TOUCH_DRAG_DEAD_ZONE_PX, dragDeadZonePx, PX_PER_CIRCULAR, aimVelocity, comovingPath, defaultPlacementOffset, dragVelocity, forecastLabel, isClickAim,
   placementStep, rayPlaneZ, templateForHotkey, type AimFrame, type Placement, type PlacementEvent,
 } from './placement';
 
@@ -116,6 +116,18 @@ describe('placementStep', () => {
       { type: 'move', point: [1, 40, 0], screen: [50, 0] }, { type: 'move', point: [1, 2, 0], screen: [50, 50] }, { type: 'up' },
     ]);
     expect(back.commits[0].velocity).toBe('circular');
+  });
+
+  it('a finger gets a wider dead zone: a 10 px wobble is still a tap, a mouse would throw', () => {
+    expect(dragDeadZonePx('touch')).toBe(TOUCH_DRAG_DEAD_ZONE_PX);
+    expect(dragDeadZonePx('mouse')).toBe(DRAG_DEAD_ZONE_PX);
+    expect(dragDeadZonePx(undefined)).toBe(DRAG_DEAD_ZONE_PX);
+    const wobble = (deadZonePx?: number) => run([
+      start, { type: 'down', point: [1, 2, 0], screen: [50, 50], deadZonePx }, { type: 'frame', frame },
+      { type: 'move', point: [1, 3, 0], screen: [60, 50] }, { type: 'up' },
+    ]).commits[0].velocity;
+    expect(wobble(TOUCH_DRAG_DEAD_ZONE_PX)).toBe('circular');
+    expect(wobble(DRAG_DEAD_ZONE_PX)).not.toBe('circular');
   });
 
   it('C commits a circular orbit at the ghost or at the aimed position', () => {

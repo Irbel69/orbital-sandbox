@@ -37,8 +37,8 @@ function setup(captureFails: (id: number) => boolean = () => false) {
   c.minDistance = 1;
   c.maxDistance = 1e6;
   let t = 0;
-  const fire = (type: string, pointerId: number, x: number, y = 0, button = 0) =>
-    handlers.get(type)?.({ pointerId, clientX: x, clientY: y, button, timeStamp: (t += 1000), preventDefault: () => {} });
+  const fire = (type: string, pointerId: number, x: number, y = 0, button = 0, pointerType?: string) =>
+    handlers.get(type)?.({ pointerId, clientX: x, clientY: y, button, pointerType, timeStamp: (t += 1000), preventDefault: () => {} });
   const tap = (x: number, y: number, timeStamp: number) => {
     handlers.get('pointerdown')?.({ pointerId: 9, clientX: x, clientY: y, button: 0, timeStamp, preventDefault: () => {} });
     handlers.get('pointerup')?.({ pointerId: 9, clientX: x, clientY: y, button: 0, timeStamp, preventDefault: () => {} });
@@ -167,6 +167,37 @@ describe('CameraController pointers', () => {
     expect(c.distance).toBe(500);
     expect(onZoom).toHaveBeenCalled();
     expect(c.azimuth).toBe(az);
+  });
+
+  it('two fingers dragged together turn the view (a pinch does not); a pinch can be steered', () => {
+    const { c, fire } = setup();
+    const az = c.azimuth;
+    fire('pointerdown', 1, 100, 100);
+    fire('pointerdown', 2, 200, 100);
+    // Both fingers 40 px right, one after the other (as touch events arrive): one 40 px orbit, no zoom.
+    fire('pointermove', 1, 140, 100);
+    fire('pointermove', 2, 240, 100);
+    expect(c.distance).toBe(1000);
+    expect(c.azimuth).toBeCloseTo(az - 40 * 0.005, 12);
+    // Spreading apart: the fingers share no motion, so it zooms without turning.
+    fire('pointermove', 1, 130, 100);
+    fire('pointermove', 2, 260, 100);
+    expect(c.azimuth).toBeCloseTo(az - 40 * 0.005, 12);
+    expect(c.distance).toBeLessThan(1000);
+  });
+
+  it('a touch tap that wobbles a few px is still a tap; a mouse press is a drag', () => {
+    const { fire, onClick } = setup();
+    const touch = (type: string, x: number, pointerType: string) =>
+      fire(type, 1, x, 0, 0, pointerType);
+    touch('pointerdown', 10, 'touch');
+    touch('pointermove', 17, 'touch');
+    touch('pointerup', 17, 'touch');
+    expect(onClick).toHaveBeenCalledTimes(1);
+    touch('pointerdown', 10, 'mouse');
+    touch('pointermove', 17, 'mouse');
+    touch('pointerup', 17, 'mouse');
+    expect(onClick).toHaveBeenCalledTimes(1);
   });
 
   it('lifting one finger of a pinch hands rotation to the other, and no click follows', () => {
