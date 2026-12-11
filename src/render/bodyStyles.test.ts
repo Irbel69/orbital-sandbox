@@ -119,3 +119,10 @@ describe('styleOfBody', () => {
     expect(styleOfBody({ name: 'Rocky planet 1' }).map).toBeUndefined();
   });
 });
+
+describe('gaseous styles', () => {
+  it('marks the gas and ice giants, and only them, as having no surface to melt', () => {
+    const gaseous = Object.entries(BODY_STYLES).filter(([, s]) => s.gaseous).map(([k]) => k).sort();
+    expect(gaseous).toEqual(['HotJupiter', 'IceGiant', 'Jupiter', 'Neptune', 'Saturn', 'Uranus']);
+  });
+});

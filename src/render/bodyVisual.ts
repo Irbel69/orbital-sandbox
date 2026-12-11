@@ -304,8 +304,11 @@ export function createBodyVisual(info: BodyInfo, ctx: BodyVisualContext): BodyVi
         m.needsUpdate = true;
       });
     }
-    heat = new HeatSpotSet();
-    patchSurface(m, sunDirView, heat, Boolean(style.nightMap));
+    // Gas and ice giants have no surface to melt: no heat spots (and no night lights to hide either).
+    if (!style.gaseous) {
+      heat = new HeatSpotSet();
+      patchSurface(m, sunDirView, heat, Boolean(style.nightMap));
+    }
     if (style.nightMap) {
       // Off until the map arrives: an emissive colour without a map would light the whole night side.
       m.emissive.set('#ffcc88');
