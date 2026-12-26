@@ -1,26 +1,44 @@
 # Orbital Sandbox
 
-![A Moon-sized body hits Earth and throws a ring of debris](docs/media/collision.gif)
+![Mars hits Earth: it sinks in, throws debris and leaves a molten crust](docs/media/collision.gif)
 
-Orbital Sandbox is a 3D Newtonian gravity sandbox that runs in the browser, in the spirit of Universe Sandbox. It opens on the real Solar System on 1 January 2000, with positions checked against NASA JPL Horizons. From there you can throw planets, drop a second star into the system, smash a moon into Earth and watch the debris spread, land on any body, rewind time, and send the whole scene to a friend as a link. The physics runs in a Web Worker with a fourth-order symplectic integrator, so orbits stay closed for thousands of years of simulated time while the page stays smooth.
+Orbital Sandbox is a 3D Newtonian gravity sandbox that runs in the browser, in the spirit of Universe Sandbox. It opens on the real Solar System on 1 January 2000, with positions checked against NASA JPL Horizons. From there you can throw planets, drop a second star or a black hole into the system, crash Mars into Earth and watch the crust melt and cool, land on any body, rewind time, and send the whole scene to a friend as a link. The physics runs in a Web Worker with a fourth-order symplectic integrator, so orbits stay closed for thousands of years of simulated time while the page stays smooth.
 
 **Live demo:** <https://irbel69.github.io/orbital-sandbox/>
 
 | | |
 |---|---|
-| ![The Solar System with Earth selected in the inspector](docs/media/solar-system.png) | ![Orbits and the habitable zone drawn around the Sun](docs/media/orbits.png) |
-| ![Debris after an impact on Earth](docs/media/collision.png) | ![The small galaxy scenario: 400 star clouds around a bright core](docs/media/small-galaxy.png) |
+| ![The Solar System with Earth selected in the inspector and the Milky Way behind](docs/media/solar-system.jpg) | ![Orbits and the habitable zone drawn around the Sun](docs/media/orbits.jpg) |
+| ![The body catalog: stars, planets, moons, small bodies and spacecraft](docs/media/catalog.jpg) | ![The small galaxy scenario: 400 star clouds around a bright core](docs/media/small-galaxy.jpg) |
+| ![Standing on Earth, with the Milky Way rising over the horizon](docs/media/earth-landed.jpg) | ![The International Space Station in orbit above the clouds](docs/media/spacecraft.jpg) |
 
-![Standing on Earth: the horizon under a blue sky](docs/media/earth-landed.png)
+## Collisions
+
+Bodies that touch merge into one, keeping their mass and momentum, and you can watch it happen:
+
+- The smaller body keeps its motion and **sinks into the larger one**, which grows as it takes it in.
+- An impact flashes, and an energetic one **throws out a cone of debris** that keeps orbiting.
+- Rocky planets and moons are left with a **molten patch** where they were hit, sized by the impactor. It turns with the planet, glows on the night side and burns away the clouds above it.
+- The patch **cools over simulated time** from white-hot to a dark crust split by glowing cracks. It stays on screen long enough to see at any time speed.
+
+| Just after Mars hits Earth | Cooling |
+|---|---|
+| ![A white-hot molten patch on Earth, next to the city lights of the night side](docs/media/collision.jpg) | ![The same patch later: dimmer, with a dark crust over glowing cracks](docs/media/collision-cooling.jpg) |
+
+Gas and ice giants, stars, black holes and spacecraft merge and flash, but get no molten patch.
+
+## On a phone
+
+![Three phone screens: a molten Earth, the inspector sheet and the body catalog](docs/media/phone.png)
 
 ## Features
 
 - **The real Solar System:** the Sun, the eight planets and the Moon at J2000. The ephemeris comes from JPL's approximate orbital elements and is checked against Horizons (see "How it works").
-- **Create and throw:** pick a template (asteroid, moon, rocky planet, gas giant, red dwarf, Sun-like star), click to put it on a circular orbit around whatever dominates there, or drag to throw it (100 px of drag is the circular speed, at any zoom or view angle). A dashed line predicts its path and marks where it will hit something, and the hint says what it will orbit or escape.
-- **Collisions:** bodies merge, keeping mass and momentum. Energetic impacts flash and throw out a cone of debris particles.
-- **Camera:** orbit a body, fly freely with WASD, or land on a surface and look around. The camera follows the body it is locked on.
+- **Create and throw:** pick one of 41 bodies from the catalog (stars, black holes, planets, moons, asteroids, spacecraft) or from the quick bar, click to put it on a circular orbit around whatever dominates there, or drag to throw it (100 px of drag is the circular speed, at any zoom or view angle). A dashed line predicts its path and marks where it will hit something, and the hint says what it will orbit or escape.
+- **Collisions:** merges that sink in, flash, throw debris and leave a molten patch (see above).
+- **Camera:** orbit a body, fly freely with WASD, or land on a surface and look around. The camera follows the body it is locked on, and can turn with its orbit (rotating frame).
 - **Overlays:** orbits (osculating conics), habitable zones, a polar grid, labels, trails, and icon or true scale.
-- **Inspector:** live orbital elements for the selected body. Edit its mass (kg, Earth, Jupiter or Sun masses), radius and speed.
+- **Inspector:** live orbital elements for the selected body. Edit its mass (kg, Earth, Jupiter or Sun masses), radius and speed, or lock it in place.
 - **Time:** from 1 second per second up to 10 million years per second. A rewind scrubber holds one snapshot per second of play.
 - **Undo and redo** for every edit, delete and rewind.
 - **Share and save:** share a scene as a link, save it in the browser, or export and import it as a JSON file.
@@ -68,8 +86,9 @@ The bindings follow the modern Universe Sandbox. Press **F1** or **?** in the ap
 | L / T | Labels / trails (in the simulation frame, around each body's parent, around the locked body, off) |
 | Space | Pause or resume |
 | , / . (or < / >) | Slower / faster |
-| 1–6 | Place a body: asteroid, moon, rocky planet, gas giant, red dwarf, Sun-like star. Then click for a circular orbit, drag to throw (100 px = circular speed), or C for a circular orbit at the pointer |
-| M (while placing) | Balance momentum: the rest of the system takes the opposite momentum, so nothing drifts (on by default for stars) |
+| 1–8 | Place a body from the quick bar (by default: asteroid, moon, rocky planet, gas giant, red dwarf, Sun-like star, black hole, comet). Then click for a circular orbit, drag to throw (100 px = circular speed), or C for a circular orbit at the pointer |
+| N | Open the catalog: search, place a body, or pin it to the quick bar |
+| M (while placing) | Balance momentum: the rest of the system takes the opposite momentum, so nothing drifts (on by default for stars and black holes) |
 | Delete or Backspace | Delete the selected body |
 | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y | Undo / redo an edit (add, delete, property change) or a rewind |
 | B | Rewind to the previous snapshot (one per second of play) and pause |
@@ -77,7 +96,7 @@ The bindings follow the modern Universe Sandbox. Press **F1** or **?** in the ap
 | Tab | Hide or show the interface |
 | F10 | Save a screenshot (PNG) |
 | F1 or ? | Show the controls |
-| Esc | Close help, cancel placing, deselect, or return to the locked body |
+| Esc | Close help or the catalog, cancel placing, deselect, or return to the locked body |
 
 On a touch screen:
 
@@ -105,9 +124,9 @@ The engine is plain TypeScript with no DOM or Three.js imports, in SI units, in 
 
 - **Integrator:** Yoshida's fourth-order symplectic scheme, built from leapfrog steps. Symplectic methods do not let energy drift away, so orbits stay closed over long runs. Over 1,000 eccentric orbits the energy error stays below 1e-8. The step size adapts to the fastest orbit in the scene, and each frame runs as many steps as its time budget allows.
 - **Hierarchy:** every body gets a parent: the heavier body with the smallest Hill sphere that contains it. The Moon's parent is Earth and Earth's is the Sun. The inspector's orbital elements, the orbit overlay and the smooth motion between frames all use this tree.
-- **Collisions and debris:** a sort-and-sweep broadphase finds overlaps along each step's swept path. Merges conserve mass and momentum. An impact above 10²⁴ J ejects massless debris particles in a cone around the impact normal, at 0.8–1.2 times the escape speed. The count grows with the logarithm of the energy, up to 5,000 particles alive at once.
+- **Collisions and debris:** a sort-and-sweep broadphase finds overlaps along each step's swept path. Merges conserve mass and momentum. An impact above 10²⁴ J ejects massless debris particles in a cone around the impact normal, at 0.8–1.2 times the escape speed. The count grows with the logarithm of the energy, up to 5,000 particles alive at once. The sink-in and the molten patch are drawn by the renderer only: in the physics the two bodies are one from the moment they touch.
 - **Ephemeris:** the Solar System scenario starts from JPL's approximate Keplerian elements. A test checks it against a JPL Horizons fixture: the Earth–Moon barycentre is within 1.3·10⁻⁵ AU at J2000, and Earth is within 4.6·10⁻⁵ AU after one simulated year.
-- **Tests:** 574 Vitest tests. They assert physical invariants (energy, momentum, Kepler's laws, the Horizons fixture), and every tolerance comes from a measurement noted next to it.
+- **Tests:** 756 Vitest tests. They assert physical invariants (energy, momentum, Kepler's laws, the Horizons fixture), and every tolerance comes from a measurement noted next to it.
 
 ### Worker architecture (`src/sim/`)
 
@@ -116,8 +135,8 @@ The simulation lives in a Web Worker, so the main thread only draws. The worker 
 ### Rendering (`src/render/`)
 
 - **Three.js** with a floating origin and a logarithmic depth buffer, so one scene can hold a landed camera 13 km above Earth and a galaxy 10²⁰ m across.
-- **Body visuals:** textured spheres oriented by their IAU pole and spin. Earth has clouds and night lights, atmospheres have a glow shell, and Saturn has its rings.
-- **Effects:** bloom on the Sun and impact flashes; a Milky Way sky in galactic orientation; trails sampled in the worker after every physics step (so they stay smooth at any warp) and stored in float64 relative to a reference body.
+- **Body visuals:** textured spheres oriented by their IAU pole and spin. Earth has clouds and night lights, atmospheres have a glow shell, and Saturn has its rings. Black holes have a shadow and a photon ring, and spacecraft are low-poly models built in code at real size.
+- **Effects:** bloom on the Sun and impact flashes; molten patches added to the surface shader, with their own cooling clock; a Milky Way sky in galactic orientation; trails sampled in the worker after every physics step (so they stay smooth at any warp) and stored in float64 relative to a reference body.
 - **Interface:** a React HUD backed by a zustand store. It never touches the scene during a frame.
 
 ## The 2022 original
